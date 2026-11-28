@@ -9,12 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  # SemVer and sha-<source> OCI tags are shared write-once destinations for
-  # this workflow; GHCR does not enforce tag immutability against other writers.
-  # Deployments consume only the exact digest. Current
-  # GitHub Actions queue:max retains up to its documented 100 pending runs
-  # instead of the default single pending run. Requests beyond that platform
-  # limit are cancelled and must be deliberately re-dispatched.
+  # queue: max holds up to 100 pending runs (the default holds one); runs past that are canceled:
+  # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
   group: release
   cancel-in-progress: false
   queue: max
@@ -62,8 +58,8 @@ jobs:
           cache-binary: false
           driver-opts: |
             image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
-          # Supplying this explicit safe flag resets the action's default
-          # network.host/security.insecure daemon entitlements.
+          # Any buildkitd-flags value resets the action's default insecure entitlements:
+          # https://github.com/docker/setup-buildx-action#inputs
           buildkitd-flags: --debug=false
 
       - name: Verify immutable pins
@@ -461,7 +457,7 @@ jobs:
     needs: publish-evidence
     runs-on: ubuntu-24.04
     permissions:
-      contents: read # Read the exact tagged source and verified release metadata.
+      contents: read
       packages: write # Create or verify only the two version/source tags for the proven digest.
     steps:
       - name: Checkout tagged source

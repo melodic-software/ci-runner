@@ -12,10 +12,6 @@ const advisoryReference =
 const referenceAtMain =
   /^\s*uses:\s+melodic-software\/ci-workflows\/(?<reference>[^\s@#]+)@main(?:\s+#.*)?$/u;
 
-// Which files call which ci-workflows composite or reusable, sorted, with
-// duplicates kept. This is the omitted-caller regression check: a lane that
-// quietly stops calling its shared action, or one that appears without review,
-// fails here.
 const expectedCiWorkflowsCallers = [
   ["pr-require-checks.yml", ".github/actions/actionlint"],
   ["pr-require-checks.yml", ".github/actions/check-comment-markers"],
@@ -102,10 +98,6 @@ function workflowFiles(directory) {
     .sort();
 }
 
-// Every ci-workflows reference runs at `@main`: first-party refs are not
-// pinned. The test asserts the expected callers are all present and none is
-// pinned. A SYNC-MANAGED file may still carry a SHA-pinned advisory reference
-// until the standards sync moves it.
 function ciWorkflowsCallers() {
   const callers = [];
 
@@ -114,7 +106,6 @@ function ciWorkflowsCallers() {
     const advisory = syncManagedMarker.test(source);
     const lines = source.split(/\r?\n/u);
     for (const [index, line] of lines.entries()) {
-      // A full-line YAML comment can link a ci-workflows file; it calls nothing.
       if (!line.includes(ciWorkflowsReference) || /^\s*#/u.test(line)) {
         continue;
       }
@@ -153,13 +144,6 @@ test("ci-workflows references run at main and every expected caller is present",
 test("pr-run-checks-go uses the exact reusable caller contract", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "pr-run-checks-go");
 
-  // `if` is admitted because the required-check contract gates every lane job
-  // on the contract-only predicate, pr-run-checks-go included: a `labeled`,
-  // `unlabeled` or `edited` event cannot change any Go result, so the lane is
-  // skipped and ci-status carries the recorded `ci-lanes` verdict forward. The
-  // predicate is asserted below so the caller cannot smuggle in an arbitrary
-  // condition. `name` is the display name the org naming convention requires
-  // on every job; every other key stays closed.
   assert.deepEqual(
     directMappingKeys(block),
     ["name", "if", "permissions", "uses", "with"],
@@ -236,8 +220,6 @@ test("ci-status is the stable gateway for every Go lane", () => {
   assert.ok(block.includes("    if: always()"));
 });
 
-// report-ci-status never fails on the contract or the draft policy; it reports
-// them as outputs. Without this step a failed contract leaves CI Status green.
 test("ci-status fails closed on the report-ci-status contract and draft outputs", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const report = block.findIndex((line) => line === "        id: report");

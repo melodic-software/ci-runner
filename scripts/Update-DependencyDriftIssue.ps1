@@ -5,14 +5,8 @@ param(
     [string] $ReviewPath = (Join-Path $PSScriptRoot '..\release\dependency-drift-review.json'),
     [Parameter(Mandatory)]
     [string] $RunUrl,
-    # docs/releases.md freshness policy: validate and promote within seven days.
     [int] $PromotionTargetDays = 7
 )
-
-# Keeps one open issue for drift the scheduled freshness check finds at or past
-# the promotion target, or past the hard fail: creates it, rewrites its body on
-# each run, and closes it on the first run with no such drift. Needs `gh` with
-# GH_TOKEN and GH_REPO set.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'

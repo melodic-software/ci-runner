@@ -11,8 +11,6 @@ const script = join(resolve(__dirname, "..", ".."), "scripts", "Update-Dependenc
 const title = "Dependency freshness: drift at or past the promotion target";
 const runUrl = "https://github.com/melodic-software/ci-runner/actions/runs/1";
 
-// A `gh` stand-in: logs each call's arguments (and any --body-file content)
-// and answers `issue list` with FAKE_ISSUES.
 const fakeGh = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >>"$FAKE_LOG"

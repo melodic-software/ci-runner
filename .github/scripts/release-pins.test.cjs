@@ -10,8 +10,6 @@ const test = require("node:test");
 const repositoryRoot = resolve(__dirname, "..", "..");
 const workflowDirectory = join(repositoryRoot, ".github", "workflows");
 
-// The pins are read from the repository so the tests survive the bumps they model.
-// First-party and official-vendor Actions run unpinned, so the pin tests use a third-party Action.
 const pinnedAction = readdirSync(workflowDirectory)
   .filter((name) => name.endsWith(".yml"))
   .map((name) => /docker\/build-push-action@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+/u.exec(readFileSync(join(workflowDirectory, name), "utf8"))?.[0])
@@ -19,8 +17,6 @@ const pinnedAction = readdirSync(workflowDirectory)
 const bumpedAction = `docker/build-push-action@${"a".repeat(40)} # v999.0.0`;
 const runnerFrom = /^FROM ghcr\.io\/actions\/actions-runner:\S+$/mu.exec(readFileSync(join(repositoryRoot, "Dockerfile"), "utf8"))?.[0];
 
-// Runs Test-ReleasePins.ps1 against a copy of the repository after `edit`
-// rewrites it the way a Dependabot bump would, leaving release/ untouched.
 function checkPins(edit) {
   const root = mkdtempSync(join(tmpdir(), "release-pins-"));
   try {
@@ -28,7 +24,6 @@ function checkPins(edit) {
       cpSync(join(repositoryRoot, path), join(root, path), {recursive: true});
     }
     edit(root);
-    // Print the bare exception message: pwsh's error view wraps and colors it.
     const command = "try { & $env:PINS_SCRIPT -RepositoryRoot $env:PINS_ROOT } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
     return spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
       encoding: "utf8",

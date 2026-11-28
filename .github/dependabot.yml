@@ -52,10 +52,8 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
-    # The `vendor-actions` group (non-major only) is the auto-merge lane armed
-    # by pr-automerge-dependabot.yml. A dependency joins the first group that
-    # matches it: a vendor major falls through to the reviewed `github-actions`
-    # group.
+    # A dependency joins the first group it matches, so a vendor major falls through to `github-actions`:
+    # https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
     groups:
       vendor-actions:
         patterns:

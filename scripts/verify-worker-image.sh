@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-# Helpers run in command substitutions; without this a failed assertion there
-# is swallowed and the verifier reports success.
 shopt -s inherit_errexit
 
 image="${1:?usage: verify-worker-image.sh IMAGE [DOCKERFILE]}"
 dockerfile="${2:-Dockerfile}"
 
-# The Dockerfile FROM line is the runner pin's single source (scripts/ReleasePinSources.ps1).
 expected_runner_version="$(sed --regexp-extended --silent \
   's/^FROM ghcr\.io\/actions\/actions-runner:([0-9]+\.[0-9]+\.[0-9]+)@sha256:[0-9a-f]{64}[[:space:]]*$/\1/p' "$dockerfile")"
 if [[ ! "$expected_runner_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -17,7 +14,6 @@ fi
 
 config="$(docker image inspect "$image" --format '{{json .Config}}')"
 
-# Test-ReleasePins.ps1 pins the image_env call sites; keep them out of the jq pass below.
 image_env() {
   local name="$1"
   jq --exit-status --raw-output --arg name "$name" '
@@ -139,8 +135,6 @@ cleanup_verifier_resources() {
 }
 trap cleanup_verifier_resources EXIT
 
-# Helpers run in a subshell, so teardown-array appends there are lost: the
-# caller creates and records containers, and the EXIT trap removes them.
 run_fixture_with_captured_output() {
   local container_id="$1" sidecar_destination="$2" exit_code logs
   [[ "$(docker inspect --format '{{.HostConfig.LogConfig.Type}}' "$container_id")" == local ]]
@@ -184,8 +178,6 @@ run_production_command_transport() {
     docker logs --timestamps "$container_id" >&2 || true
     return 1
   fi
-  # run.sh exits 0 even when the stub dies early; the exactly-one marker counts
-  # below catch that, so do not weaken them on the strength of this check.
   exit_code="$(docker inspect --format '{{.State.ExitCode}}' "$container_id")"
   if [[ "$exit_code" != 0 ]]; then
     docker logs --timestamps "$container_id" >&2 || true
@@ -264,8 +256,6 @@ jq --exit-status '
   (.io.writeBytes | type == "number")
 ' <<<"$resource_evidence" >/dev/null
 
-# Catches awk portability failures and proves empty/malformed io.stat is never
-# reported as a measured zero.
 fixture_script=
 read -r -d '' fixture_script <<'CONTAINER_SCRIPT' || true
   fixture="$(mktemp --directory)"

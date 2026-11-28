@@ -1,8 +1,3 @@
-# Go in this repository. Contract and schema:
-# https://github.com/melodic-software/claude-code-plugins/tree/main/docs/contracts/ecosystem-commands
-# The commands CI runs: the check-linux job of ci-workflows pr-run-checks-go.yml at main
-# (.github/workflows/pr-require-checks.yml:322-329 calls it with config .golangci.yml), and the
-# build-go-windows job (pr-require-checks.yml:331-353). Commands run from the repository root.
 enabled: true
 globs: ["*.go", "go.mod", "go.sum"]
 project-discovery: ["go.mod"]
@@ -22,4 +17,4 @@ gates:
     cmd: "go mod verify"
     trigger-globs: ["go.mod", "go.sum"]
     remediation: "The module cache does not match go.sum; clear the damaged module from the cache (go clean -modcache) and rerun."
-notes: "build-cmd is CI's Windows cross-compile, the product's runtime target; CI has no separate Linux build step, and test-cmd compiles every Linux package. CI writes the two executables under /tmp; build-cmd links them to /dev/null so a local build leaves no binary in the tree. CI also runs, with no local equivalent here: the check-windows job (golangci-lint and go test -race on a Windows runner), govulncheck against vuln.go.dev, and the scheduled fuzz-go job (pr-require-checks.yml:355). fix-cmd and code-fix-cmd take only *.go paths from <files>, as the lint skill filters them."
+notes: "build-cmd is CI's Windows cross-compile, the product's runtime target; CI has no separate Linux build step, and test-cmd compiles every Linux package. CI writes the two executables under /tmp; build-cmd links them to /dev/null so a local build leaves no binary in the tree. CI also runs, with no local equivalent here: the check-windows job (golangci-lint and go test -race on a Windows runner), govulncheck against vuln.go.dev, and the scheduled fuzz-go job (pr-require-checks.yml:297). fix-cmd and code-fix-cmd take only *.go paths from <files>, as the lint skill filters them."

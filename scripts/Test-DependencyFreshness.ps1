@@ -3,7 +3,6 @@ param(
     [string] $DependencyManifest = (Join-Path $PSScriptRoot '..\release\dependencies.json'),
     [string] $OutputPath = 'dependency-drift.json',
     [int] $HardFailAfterDays = 14,
-    # Minimum age before a runner release is adopted; critical/CVE releases skip it.
     [int] $RunnerCooldownDays = 3,
     [int] $RunnerMajorCooldownDays = 7
 )
@@ -164,8 +163,6 @@ $runnerAsset = $pinnedRunnerRelease.assets | Where-Object { $_.name -eq $runnerA
 if (-not $runnerAsset -or $runnerAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
     throw "Official runner release is missing a checksummed $runnerAssetName asset"
 }
-# The runner release notes publish each archive's SHA-256 independently of the
-# asset digest GitHub computes on upload; the two must agree.
 $runnerNotesDigest = [regex]::Match($pinnedRunnerRelease.body, '<!-- BEGIN SHA linux-x64 -->([0-9a-f]{64})<!-- END SHA linux-x64 -->')
 if (-not $runnerNotesDigest.Success) {
     throw "Official runner release notes do not publish a linux-x64 SHA-256: $($pinnedRunnerRelease.html_url)"

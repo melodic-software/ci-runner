@@ -47,9 +47,6 @@ foreach ($fragment in @(
     }
 }
 
-# Drift ages from the first unadopted release; a runner release younger than its
-# cooldown is not drift yet. Pinned artifacts and tags are re-resolved every run,
-# even when a newer release is pending.
 foreach ($fragment in @(
         'Get-FirstUnadoptedReleaseDate',
         'Get-ReleaseForVersion',
@@ -352,7 +349,6 @@ foreach ($workflow in $workflowFiles) {
         if ($reference.StartsWith('./')) {
             continue
         }
-        # First-party and official-vendor refs run unpinned (@main or a moving major tag).
         if (Test-UnpinnedOwner $reference) {
             continue
         }
@@ -386,7 +382,6 @@ foreach ($workflow in $workflowFiles) {
     }
 }
 
-# Every other external Action: a full SHA with a same-line release comment, one release per repository.
 $pinnedElsewhere = @($repositoryPins.Keys) + @($reusablePins.Keys | ForEach-Object { ($_ -split '/')[0..1] -join '/' })
 $null = Get-WorkflowActionPins (Join-Path $RepositoryRoot '.github\workflows') $pinnedElsewhere
 foreach ($reference in $reusablePins.Keys) {

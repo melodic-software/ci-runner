@@ -128,8 +128,6 @@ async function reconcileDraftAssets(api, release, input) {
     try {
       await api.uploadAsset(release.id, expected);
     } catch (error) {
-      // The upload request can succeed server-side while the runner loses its
-      // response. Re-read before deciding whether a retry is safe.
       current = await api.getRelease(release.id);
       const recovered = current.assets.find((asset) => asset.name === expected.name);
       if (!assetMatches(recovered, expected)) {
@@ -169,8 +167,8 @@ async function reconcileRelease(input, api) {
   invariant(release.draft === true, "same-tag release is neither an owned draft nor a verified published release");
   release = await reconcileDraftAssets(api, release, input);
 
-  // The tag is mutable until the draft becomes an immutable published release.
-  // Bind it again immediately before the one-way publication transition.
+  // The tag locks only when the immutable release is published, so bind it again right before:
+  // https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases
   await assertRemoteTag(api, input);
   try {
     release = await api.publishDraft(release.id, input);
@@ -209,7 +207,6 @@ function createGitHubAPI(options) {
     });
     const text = await response.text();
     if (!response.ok) {
-      // Authorization is a request header; only these response headers are reported.
       let detail = text;
       try {
         detail = JSON.parse(text).message ?? text;

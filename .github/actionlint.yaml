@@ -1,8 +1,7 @@
 paths:
   .github/workflows/release-publish-image.yml:
-    # actionlint v1.7.12 and its current main parser predate GitHub's official
-    # May 2026 concurrency.queue syntax. Test-ReleasePins.ps1 independently
-    # requires the exact `queue: max` value; no other diagnostic is suppressed.
+    # actionlint v1.7.12 does not parse GitHub's concurrency.queue key; nothing else is suppressed.
+    # https://github.com/rhysd/actionlint/issues/657
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/pr-review-hosted.yml:

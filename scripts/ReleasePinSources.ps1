@@ -1,8 +1,3 @@
-# Dot-source this file. Dependabot rewrites the Dockerfile FROM line and the
-# workflow `uses:` lines but cannot edit release/dependencies.json, so the runner
-# image and Action pins are read from the lines it rewrites. It also holds the
-# runner adoption rule the freshness monitor applies to those pins.
-
 function Get-RunnerBasePin([string] $Dockerfile) {
     $lines = Get-Content -LiteralPath $Dockerfile
     $from = @($lines | Select-String -Pattern '^FROM\s')
@@ -18,15 +13,11 @@ function Get-RunnerBasePin([string] $Dockerfile) {
     }
 }
 
-# First-party (melodic-software) and official-vendor Actions run unpinned: at @main or a
-# moving major tag. Only other owners carry a pin.
 function Test-UnpinnedOwner([string] $Reference) {
     $owner = ($Reference -split '/', 2)[0]
     $owner -cin @('melodic-software', 'actions', 'github', 'dependabot', 'microsoft', 'azure', 'Azure', 'anthropics', 'openai')
 }
 
-# One pin per third-party Action repository, from every `uses: owner/repo[/path]@<sha> # vX.Y.Z`
-# line outside the excluded repositories. Every use of a repository must agree.
 function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $ExcludedRepositories = @()) {
     $pins = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $WorkflowDirectory -Filter '*.yml' -File | Sort-Object Name) {
@@ -76,11 +67,6 @@ function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $Exclude
     @($pins.Values)
 }
 
-# Splits runner releases by minimum release age. A release newer than the pin is
-# eligible once it is $CooldownDays old, or $MajorCooldownDays when its major
-# version is newer than the pin's; until then it is held and is not drift. A
-# critical/CVE release is exempt from its own cooldown; it does not lift the
-# cooldown of other newer releases.
 function Get-RunnerAdoptionCandidates(
     [object[]] $Releases,
     [string] $PinnedVersion,
