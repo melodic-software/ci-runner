@@ -16,10 +16,8 @@ import (
 )
 
 const (
-	jobsFilename    = "jobs.json"
-	maximumJobState = 8 << 20
-	// Over-cap files still load so the next save compacts them instead of
-	// bricking the index.
+	jobsFilename        = "jobs.json"
+	maximumJobState     = 8 << 20
 	maximumJobStateLoad = 4 * maximumJobState
 )
 
@@ -144,8 +142,6 @@ func (c Catalog) ActiveJob(poolID, runnerName string) (string, bool) {
 		return "", false
 	}
 	for _, record := range c.Records {
-		// Skip tombstones like FindByJobID and FindByRunner: after a lost
-		// completion event a tombstoned record can still look active.
 		if record.PoolID != poolID || record.RunnerName != runnerName || record.TombstonedAt != nil {
 			continue
 		}
@@ -242,8 +238,6 @@ func (s *FileStore) loadUnlocked() (Catalog, error) {
 	return catalog, nil
 }
 
-// readCatalogBytes needs the store lock held: on Windows any open handle, whatever
-// its share mode, makes a concurrent save's MoveFileEx fail with a sharing violation.
 func readCatalogBytes(path string) (contents []byte, resultErr error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -350,8 +344,6 @@ func (s *FileStore) saveUnlocked(catalog Catalog) error {
 	}.WriteBytes(encoded)
 }
 
-// encodeWithinCapacity lets capacity outrank retention: an over-cap jobs.json
-// fails every later write and livelocks reconciliation.
 func encodeWithinCapacity(catalog *Catalog) ([]byte, []Record, error) {
 	var dropped []Record
 	for {
@@ -374,8 +366,6 @@ func encodeWithinCapacity(catalog *Catalog) ([]byte, []Record, error) {
 	}
 }
 
-// encodeCatalog is the one jobs.json encoding: every byte count compared
-// against the save cap must come from this shape.
 func encodeCatalog(catalog Catalog) ([]byte, error) {
 	encoded, err := json.MarshalIndent(catalog, "", "  ")
 	if err != nil {
@@ -407,7 +397,6 @@ func compactOldestTombstones(catalog *Catalog, overshootBytes, encodedBytes int)
 	return len(compactOldestFirst(catalog, tombstoned, overshootBytes, encodedBytes))
 }
 
-// terminalTime is the tier-2 eviction ordering timestamp.
 func terminalTime(record Record) time.Time {
 	if !record.FinalizedAt.IsZero() {
 		return record.FinalizedAt
@@ -457,8 +446,6 @@ func compactOldestCompleted(catalog *Catalog, overshootBytes, encodedBytes int) 
 	return compactOldestFirst(catalog, completed, overshootBytes, encodedBytes)
 }
 
-// compactOldestFirst sizes its drop count from the average encoded record so
-// the caller's re-encode loop usually converges in one pass.
 func compactOldestFirst(catalog *Catalog, oldestFirst []int, overshootBytes, encodedBytes int) (removed []Record) {
 	averageRecordBytes := max(encodedBytes/len(catalog.Records), 1)
 	dropCount := min(overshootBytes/averageRecordBytes+1, len(oldestFirst))

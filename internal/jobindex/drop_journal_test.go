@@ -41,8 +41,6 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 	}
 
 	catalog := Catalog{SchemaVersion: SchemaVersion}
-	// Keep the fixture comfortably under the drop-journal byte cap on Windows,
-	// where temp-dir artifact paths are longer than on Linux.
 	padding := strings.Repeat("v", 704)
 	recordCount := maximumJobState/len(padding) + 64
 	droppedRunners := make(map[string]Record, recordCount)
@@ -131,8 +129,6 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 		t.Fatal("expected artifact paths in journaled drops")
 	}
 
-	// Phase 2.1's audit treats journal paths as unreferenced once the catalog
-	// no longer maps them.
 	referenced := make(map[string]struct{})
 	for _, record := range reloaded.Records {
 		if record.LogPath != "" {

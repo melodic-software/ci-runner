@@ -117,8 +117,6 @@ func assignTimesFromCatalog(catalog Catalog) AssignTimesCatalog {
 	return times
 }
 
-// saveAssignTimesUnlocked returns failures so Upsert never claims success after
-// losing assignment evidence; the committed jobs.json record stays valid.
 func saveAssignTimesUnlocked(directory string, acl AccessController, catalog Catalog) error {
 	times := assignTimesFromCatalog(catalog)
 	if len(times.Entries) == 0 {
@@ -136,8 +134,6 @@ func saveAssignTimesUnlocked(directory string, acl AccessController, catalog Cat
 	if len(encoded) > maximumJobState {
 		return fmt.Errorf("assign-times sidecar exceeds the %d-byte cap", maximumJobState)
 	}
-	// The enclosing saveUnlocked flushes the state directory after this
-	// sidecar commits, so the shared sequence skips its own directory flush.
 	return statefs.DurableWrite{
 		Directory:        directory,
 		Target:           filepath.Join(directory, assignTimesFilename),

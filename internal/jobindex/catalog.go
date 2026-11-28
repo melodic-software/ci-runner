@@ -123,8 +123,6 @@ func Merge(existing Record, patch Patch, now time.Time) (Record, error) {
 		existing.TombstonedAt = &value
 		existing.Open = false
 	}
-	// A patch that moves no field leaves UpdatedAt alone, so Upsert can skip
-	// the durable save instead of rewriting the whole catalog.
 	if existing != original {
 		existing.UpdatedAt = now.UTC()
 	}

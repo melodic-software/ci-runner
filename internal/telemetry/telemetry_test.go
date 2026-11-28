@@ -118,8 +118,6 @@ func TestRecorderExportsAggregateFleetStateWithoutHighCardinalityIdentity(t *tes
 			PIDsPeak: 88, IOReadBytes: 2000000000, IOWriteBytes: 5500000000,
 		},
 	})
-	// A retried finalization is still an attempt but must not duplicate terminal
-	// histograms or OOM counters.
 	recorder.WorkerFinalized(ctx, "org", WorkerFinalization{
 		ExitObserved: true, ExitCode: 0, ResourceTier: "target_override",
 		ResourceEvidence: &WorkerResourceEvidence{Status: "complete", MemoryPeakBytes: 1986422374, OOMEvents: 9},
@@ -311,8 +309,6 @@ func TestRecorderOmitsUnavailableCheckpointAge(t *testing.T) {
 
 func TestOneShotBrokerTaskCanceledLogDoesNotOverrideSuccessfulContainerExit(t *testing.T) {
 	t.Parallel()
-	// TaskCanceledException is diagnostic text from the stock runner stopping
-	// its broker long-poll. It is intentionally absent from this classifier.
 	if got := ClassifyWorkerFinalization(WorkerFinalization{ExitObserved: true, ExitCode: 0}); got != WorkerFinalizationCompleted {
 		t.Fatalf("zero-exit finalization = %q, want completed", got)
 	}

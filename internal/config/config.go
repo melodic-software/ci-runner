@@ -715,8 +715,6 @@ func (c Config) Validate() error {
 	if c.DockerDesktop.StartTimeout.Duration <= 0 || c.DockerDesktop.StopTimeout.Duration <= 0 {
 		add(errors.New("dockerDesktop: startTimeout and stopTimeout must be positive"))
 	}
-	// Unlike the other Durations, zero is legal: Load defaults an omitted
-	// pullTimeout before Validate runs.
 	if c.WorkerImage.PullTimeout.Duration < 0 {
 		add(errors.New("workerImage.pullTimeout: must not be negative"))
 	}

@@ -19,11 +19,6 @@ import (
 	actionsscale "github.com/actions/scaleset"
 )
 
-// These tests run the client defaultOfficialFactory builds against a local
-// fake of the GitHub API and the Actions service. Any host that is not
-// github.com is treated as GHES, so the API lives at <host>/api/v3 and the
-// Actions service and message queue URLs come from the fake's own responses.
-
 const (
 	fakeScaleSetID   = 42
 	fakeScaleSetPath = "/tenant/_apis/runtime/runnerscalesets"
@@ -44,9 +39,6 @@ func (generatedKeySecretStore) PrivateKey(context.Context, string) (SecretMateri
 	return NewSecretMaterial(fakeAppPrivateKey()), nil
 }
 
-// fakeGitHub serves the token exchange, the scale-set lookup, the message
-// session, and the message queue. scaleSet and poll replace the default
-// handlers for the two endpoints the tests fail on purpose.
 type fakeGitHub struct {
 	scaleSet http.HandlerFunc
 	poll     http.HandlerFunc
@@ -107,8 +99,8 @@ func writeFakeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// fakeAdminJWT builds an unsigned-in-effect token at run time: the SDK only
-// parses its exp claim, unverified.
+// fakeAdminJWT's signature is never checked: the SDK parses the token unverified,
+// https://github.com/actions/scaleset/blob/v0.5.0/client.go#L1067-L1081
 func fakeAdminJWT() string {
 	segment := func(v any) string {
 		data, _ := json.Marshal(v)
@@ -127,8 +119,6 @@ func fakeServerDefinition(serverURL string) Definition {
 	}
 }
 
-// newFakeServerClient starts fake and returns an OfficialClient built by the
-// production factory, with no Factory override.
 func newFakeServerClient(t *testing.T, fake *fakeGitHub, requestTimeout time.Duration) (*OfficialClient, Definition) {
 	t.Helper()
 	fake.hits = map[string]int{}
