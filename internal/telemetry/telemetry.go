@@ -359,8 +359,8 @@ func (r *recorder) recordCapacityCheckpoint(ctx context.Context, pools []Capacit
 		case !pool.CapacityAcknowledged && pool.AcknowledgementPendingAgeValid:
 			r.acknowledgementPendingAge.Record(ctx, max(0, pool.AcknowledgementPendingAge.Seconds()), attrs)
 		case pool.CapacityAcknowledged:
-			// Expire the synchronous-gauge series so cumulative OTLP exporters do
-			// not keep reporting a stale pending age beside acknowledged=1.
+			// Record 0: a cumulative reader keeps exporting the last pending age otherwise,
+			// https://opentelemetry.io/docs/specs/otel/metrics/sdk/#metricreader
 			r.acknowledgementPendingAge.Record(ctx, 0, attrs)
 		}
 	}

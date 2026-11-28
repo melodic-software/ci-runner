@@ -93,8 +93,6 @@ func dropEntryFromRecord(record Record, droppedAt time.Time) DropEntry {
 	}
 }
 
-// appendDropJournal runs under saveUnlocked's lock (FileStore methods would
-// deadlock) and ignores failures so the journal cannot livelock index writes.
 func appendDropJournal(directory string, acl AccessController, dropped []Record, droppedAt time.Time) {
 	if len(dropped) == 0 {
 		return

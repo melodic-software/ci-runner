@@ -123,8 +123,6 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 	if previous != nil && previous.ScaleSetID > 0 {
 		current, err = target.api.GetRunnerScaleSetByID(ctx, int(previous.ScaleSetID))
 		if err != nil {
-			// Lookup by immutable name tells a deleted scale set from an
-			// auth/transport failure without creating a duplicate.
 			current, err = target.api.GetRunnerScaleSet(ctx, groupID, definition.ScaleSetName)
 		}
 	} else {
@@ -217,8 +215,6 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	if message.Statistics == nil {
 		return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "poll", Err: errors.New("message did not contain authoritative statistics")}
 	}
-	// Validate the whole batch before the first durable write, so a malformed
-	// completion cannot strand an earlier start in this message as active.
 	startedJobIDs := make(map[string]struct{}, len(message.JobStartedMessages))
 	for _, started := range message.JobStartedMessages {
 		if started == nil || strings.TrimSpace(started.JobID) == "" {
@@ -240,14 +236,10 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 			if _, alreadyActive := c.activeRunnerForJob(target.definition.TargetID, jobID); alreadyActive {
 				return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "validate job-completed event", Err: errors.New("anonymous completion conflicts with an active runner job")}
 			}
-			// A job canceled before assignment completes with no runner identity:
-			// valid, with no runner-index state, and must not block acknowledgement.
 			continue
 		}
 		identifiedCompletions = append(identifiedCompletions, completed)
 	}
-	// Persist lifecycle identity before either acquiring or acknowledging the
-	// message. Redelivery is expected, so the sink contract is idempotent.
 	for _, started := range message.JobStartedMessages {
 		if err := c.opts.Events.JobStarted(ctx, target.definition.TargetID, started.RunnerName, started.JobID, started.RunnerAssignTime); err != nil {
 			return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job-started event", Err: err}
@@ -258,21 +250,15 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 			return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job-completed event", Err: err}
 		}
 	}
-	// Update the in-memory map now: after the irreversible DeleteMessage, a failed
-	// AcquireJobs will not replay this message.
 	for _, started := range message.JobStartedMessages {
 		c.setActiveJob(target.definition.TargetID, started.RunnerName, started.JobID)
 	}
 	for _, completed := range identifiedCompletions {
 		c.clearActiveJob(target.definition.TargetID, completed.RunnerName)
 	}
-	// Preserve the official listener's acknowledge-before-acquire order; a failed
-	// acknowledgement acquires nothing, and redelivery is idempotent.
 	if err := target.session.DeleteMessage(context.WithoutCancel(ctx), message.MessageID); err != nil {
 		return Statistics{}, translateOfficialError("acknowledge message", err)
 	}
-	// Telemetry follows the acknowledgement; observing before DeleteMessage would
-	// double-count an acknowledgement failure and its replay.
 	jobStartObservedAt := time.Now().UTC()
 	for _, started := range message.JobStartedMessages {
 		visibilityLag := time.Duration(0)
@@ -298,8 +284,6 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	return Statistics{TotalAssignedJobs: target.statistics.TotalAssignedJobs}, nil
 }
 
-// validateJobCompletion reports whether completed has a runner identity to index;
-// a runner-less completion is valid only as a cancellation with a job ID and no assign time.
 func validateJobCompletion(completed *actionsscale.JobCompleted) (bool, error) {
 	if completed == nil {
 		return false, errors.New("job-completed event is nil")
@@ -365,8 +349,6 @@ func (c *OfficialClient) RunnerRegistered(ctx context.Context, poolID string, ru
 	}
 	runner, err := target.api.GetRunner(ctx, int(runnerID))
 	if err != nil {
-		// Only a parsed AgentNotFoundException proves the registration is gone;
-		// a generic 404 stays an error so cleanup fails closed.
 		if errors.Is(err, actionsscale.RunnerNotFoundError) {
 			return false, nil
 		}
@@ -545,11 +527,8 @@ func translateOfficialError(operation string, err error) error {
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		// The outer loop's context check stops a caller deadline; the client's own
-		// request deadline is a safe transport retry.
 		return &Error{Kind: ErrorTransport, Operation: operation, Err: err}
 	}
-	// A rate-limited 403 falls through to ErrorForbidden below.
 	var rateLimit *actionsscale.RateLimitError
 	if errors.As(err, &rateLimit) && rateLimit.StatusCode == http.StatusTooManyRequests {
 		return &Error{
@@ -633,8 +612,6 @@ func (f *defaultOfficialFactory) New(_ context.Context, definition Definition, k
 	return &officialAPIWrapper{Client: client}, nil
 }
 
-// hardenListenerTransport makes a half-open long-poll socket fail in under a
-// minute rather than the OS keepalive window (hours); inert on a live connection.
 func hardenListenerTransport(client *http.Client) {
 	transport, ok := client.Transport.(*http.Transport)
 	if !ok {
@@ -650,9 +627,8 @@ func hardenListenerTransport(client *http.Client) {
 	}
 }
 
-// requestTimeoutClient hides the *http.Client type from the SDK, which would
-// otherwise raise a message poll's timeout to MessagePollTimeout; every request,
-// the long poll included, stays capped at github.requestTimeout.
+// requestTimeoutClient hides *http.Client so the SDK cannot raise a message poll's timeout to
+// MessagePollTimeout: https://github.com/actions/scaleset/blob/v0.5.0/http_client.go#L543-L560
 type requestTimeoutClient struct{ *http.Client }
 
 type officialAPIWrapper struct{ *actionsscale.Client }

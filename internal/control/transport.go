@@ -15,8 +15,7 @@ import (
 )
 
 const (
-	maximumMessageSize = 64 << 10
-	// Release builds embed the tag without its leading "v".
+	maximumMessageSize                        = 64 << 10
 	legacyShutdownControllerVersion           = "0.1.7"
 	legacyShutdownIdentityFieldRejectionError = `decode control request: json: unknown field "expectedProcessId"`
 )
@@ -162,8 +161,6 @@ type Client struct {
 	dial func(context.Context) (net.Conn, error)
 }
 
-// legacyShutdownEnvelope is the shutdown wire shape through v0.1.7, sent only
-// after an older controller rejects the identity-bound request's added fields.
 type legacyShutdownEnvelope struct {
 	SchemaVersion int                   `json:"schemaVersion"`
 	RequestID     string                `json:"requestId"`

@@ -65,8 +65,6 @@ func (f *Fake) Ensure(ctx context.Context, definition Definition, previous *Iden
 	}
 	if identity, ok := f.Identities[definition.TargetID]; ok {
 		if previous == nil {
-			// Match OfficialClient: a nil prior with an existing session opens a
-			// new message session without deleting the scale set.
 			f.sessionSeq++
 			identity.ListenerID = fmt.Sprintf("listener-%s-%d", definition.TargetID, f.sessionSeq)
 			f.Identities[definition.TargetID] = identity

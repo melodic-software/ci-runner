@@ -494,8 +494,6 @@ func TestOfficialRunnerRegistrationRequiresExactIdentityAndNormalizesNotFound(t 
 	if _, err := client.Ensure(context.Background(), testDefinition(), nil); err != nil {
 		t.Fatal(err)
 	}
-	// The pinned client documents RunnerScaleSetID as optional on this lookup;
-	// the exact ID and name still prove the one-job registration identity.
 	api.runner = &actionsscale.RunnerReference{ID: 99, Name: "runner-1"}
 	registered, err := client.RunnerRegistered(context.Background(), "org", 99, "runner-1")
 	if err != nil || !registered {
@@ -539,8 +537,6 @@ func TestOfficialErrorClassification(t *testing.T) {
 
 func TestOfficialErrorPassesContextCancellationUnwrapped(t *testing.T) {
 	t.Parallel()
-	// A canceled long poll is the controller's own supersession: it must stay
-	// context.Canceled, never a classified *Error recorded as a poll failure.
 	for name, err := range map[string]error{
 		"bare":    context.Canceled,
 		"wrapped": fmt.Errorf("failed to get next message: %w", context.Canceled),
