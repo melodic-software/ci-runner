@@ -10,8 +10,7 @@ import (
 )
 
 const (
-	resourceEvidenceSchemaVersion = 2
-	// Version 1 images predate cpu.stat usage_usec; their records stay readable.
+	resourceEvidenceSchemaVersion       = 2
 	legacyResourceEvidenceSchemaVersion = 1
 	resourceEvidenceUsageField          = "cpu.stat.usage_usec"
 	maximumResourceEvidenceBytes        = 32 * 1024
@@ -164,8 +163,6 @@ func fallbackResourceEvidence(status, reason string) ResourceEvidence {
 	}
 }
 
-// uncapturedFields is Missing plus any field the record's schema version
-// predates, so telemetry never reports an absent v1 usage as a measured zero.
 func (e ResourceEvidence) uncapturedFields() []string {
 	fields := append([]string(nil), e.Missing...)
 	if e.CPU.UsageMicroseconds == nil && !slices.Contains(fields, resourceEvidenceUsageField) {

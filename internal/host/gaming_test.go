@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// blockingDesktop models `docker desktop status` while Docker Desktop is
-// stopped: it outlives any budget it is given, as the real probe does.
 type blockingDesktop struct{ calls int }
 
 func (d *blockingDesktop) Status(ctx context.Context) (DesktopStatus, error) {
@@ -20,8 +18,6 @@ func (d *blockingDesktop) Status(ctx context.Context) (DesktopStatus, error) {
 func (d *blockingDesktop) Start(context.Context) error { return nil }
 func (d *blockingDesktop) Stop(context.Context) error  { return nil }
 
-// failingDesktop models a probe that fails for its own reasons — executable
-// resolution, launch, or output parsing — rather than by exhausting its budget.
 type failingDesktop struct{ err error }
 
 func (d failingDesktop) Status(context.Context) (DesktopStatus, error) {
@@ -31,8 +27,6 @@ func (d failingDesktop) Status(context.Context) (DesktopStatus, error) {
 func (d failingDesktop) Start(context.Context) error { return nil }
 func (d failingDesktop) Stop(context.Context) error  { return nil }
 
-// slowDesktop answers, but only after a delay that exceeds the sibling probes'
-// budget — the real `docker desktop status` shape while Desktop is stopped.
 type slowDesktop struct {
 	delay  time.Duration
 	status DesktopStatus

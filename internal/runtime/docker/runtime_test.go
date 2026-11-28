@@ -59,8 +59,6 @@ func TestStartCreatesConstrainedSecretMinimalContainer(t *testing.T) {
 	if worker.State != model.WorkerStarting || worker.PoolID != "org" || worker.RunnerID != 99 {
 		t.Fatalf("worker = %#v", worker)
 	}
-	// Both worker producers report the limit the container actually holds, not the
-	// profile in force when it is read.
 	if worker.MemoryLimitBytes != 8<<30 {
 		t.Fatalf("memory limit = %d, want the requested 8GiB", worker.MemoryLimitBytes)
 	}
@@ -245,8 +243,6 @@ func TestStartBoundsHungImagePullByConfiguredTimeout(t *testing.T) {
 	if !errors.Is(startErr, context.DeadlineExceeded) {
 		t.Fatalf("Start error = %v, want context.DeadlineExceeded (through wrapping), proving ImagePullTimeout -- not the never-expiring caller context -- ended the pull", startErr)
 	}
-	// A generous multiple of the configured timeout, yet far below any production
-	// ImagePullTimeout (minutes), so only ImagePullTimeout firing can pass.
 	if elapsed > time.Second {
 		t.Fatalf("Start with a permanently hung image pull took %s, want well under 1s (configured ImagePullTimeout=%s)", elapsed, options.ImagePullTimeout)
 	}
@@ -832,8 +828,6 @@ func TestListReportsTheMemoryLimitEachWorkerWasStartedWith(t *testing.T) {
 	for _, worker := range workers {
 		limits[worker.ID] = worker.MemoryLimitBytes
 	}
-	// Workers report the creation-time limit, not the current profile; an unlimited
-	// container reads zero so reservations fall back to the profile.
 	if limits["large-profile"] != 4<<30 || limits["small-profile"] != 2<<30 || limits["unlimited"] != 0 {
 		t.Fatalf("memory limits = %#v", limits)
 	}
@@ -852,8 +846,6 @@ func TestListReportsNoMemoryLimitWhenTheEngineReportsANonPositiveOne(t *testing.
 		t.Fatal(err)
 	}
 
-	// A negative reading must never reach the unsigned reservation sum, where it
-	// would saturate the budget and collapse advertised capacity fleet-wide.
 	if len(workers) != 1 || workers[0].MemoryLimitBytes != 0 {
 		t.Fatalf("workers = %#v", workers)
 	}
@@ -873,8 +865,6 @@ func TestListReportsNoMemoryLimitWhenTheResponseCarriesNoHostConfig(t *testing.T
 		t.Fatal(err)
 	}
 
-	// A response without the resource section must read as no limit rather than
-	// panicking the reconcile on a nil dereference.
 	if len(workers) != 1 || workers[0].MemoryLimitBytes != 0 {
 		t.Fatalf("workers = %#v", workers)
 	}
@@ -1019,8 +1009,6 @@ func TestListKeepsWorkerStateWhenTheMemoryLimitCannotBeRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// An unreadable limit costs only reservation precision: the worker keeps its
-	// probed idle state rather than being forced to Starting.
 	if len(workers) != 1 || workers[0].State != model.WorkerIdle || workers[0].MemoryLimitBytes != 0 {
 		t.Fatalf("workers = %#v", workers)
 	}
@@ -1271,8 +1259,6 @@ func TestFinalizationTimeoutDefersResourceEvidenceUntilRealRetry(t *testing.T) {
 	artifacts := newDrainSignalingArtifacts(sink)
 	recorder := &recordingTelemetry{}
 	options := testOptions(artifacts)
-	// Bounds the retry's whole finalization tail, which must absorb CPU waits on a
-	// loaded host: a 20ms stall defeats 10ms but not 200ms.
 	options.FinalizationTimeout = 200 * time.Millisecond
 	options.Telemetry = recorder
 	runtime, err := New(engine, options)
@@ -1303,8 +1289,6 @@ func TestFinalizationTimeoutDefersResourceEvidenceUntilRealRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := runtime.watchForTest("retry-evidence-worker")
-	// The unblocked stream is a finite buffer that drains without waiting on
-	// container exit, so exit can be held until the drain has actually landed.
 	waitForSignal(t, artifacts.drained, "retry log stream did not drain")
 	engine.signalExit("retry-evidence-worker")
 	if err := waitForWatch(ctx, second); err != nil {
@@ -1544,8 +1528,6 @@ func (e *fakeEngine) ContainerInspect(_ context.Context, id string, _ client.Con
 		State:  &containertypes.State{Running: container.state == "running", ExitCode: container.exitCode},
 		Config: &containertypes.Config{Labels: cloneLabels(container.labels)},
 	}
-	// The real engine always sends HostConfig (Memory 0 when unlimited);
-	// omitHostConfig models the absent section the memory read must tolerate.
 	if !container.omitHostConfig {
 		response.HostConfig = &containertypes.HostConfig{
 			Resources: containertypes.Resources{Memory: container.memoryLimit},
@@ -1942,8 +1924,6 @@ func (r *blockingFinalizationTelemetry) WorkerFinalized(ctx context.Context, poo
 	r.recordingTelemetry.WorkerFinalized(ctx, poolID, value)
 }
 
-// captureLogs closes the log writer last, so that close is the drain signal.
-// Signaling exit before it lands races the finalization deadline.
 type drainSignalingArtifacts struct {
 	ArtifactSink
 	mu      sync.Mutex
@@ -1956,8 +1936,6 @@ func newDrainSignalingArtifacts(inner ArtifactSink) *drainSignalingArtifacts {
 	return &drainSignalingArtifacts{ArtifactSink: inner, drained: make(chan struct{})}
 }
 
-// arm makes the next log close signal; arming between finalization attempts
-// keeps an earlier attempt's close from satisfying the wait.
 func (s *drainSignalingArtifacts) arm() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2209,9 +2187,6 @@ func assertCallBefore(t *testing.T, calls []string, first, second string) {
 	}
 }
 
-// archiveLockEngine models Docker Engine holding the container lock while it
-// streams an archive: an inspect of that container waits until the stream is
-// drained or closed, and the stream fails once its request context ends.
 type archiveLockEngine struct {
 	*fakeEngine
 	lockMu   sync.Mutex

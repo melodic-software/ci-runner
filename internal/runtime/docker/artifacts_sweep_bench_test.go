@@ -12,9 +12,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 )
 
-// seedArtifactSweep writes a jobs.json holding records finalized artifact
-// records (the first expired of them past retention) plus padding tombstones,
-// and one log, diagnostic, and resource file per finalized record.
 func seedArtifactSweep(tb testing.TB, root string, records, expired, padding int, retention time.Duration) {
 	tb.Helper()
 	now := time.Now().UTC()

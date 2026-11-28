@@ -105,8 +105,6 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 	}); err != nil {
 		return nil, fmt.Errorf("index worker log: %w", err)
 	}
-	// ContainerLogs replays retained output on adopt or retry; a same-directory
-	// temporary file keeps an interrupted retry from destroying the prior artifact.
 	writer, err := statefs.DurableWrite{
 		Directory:        s.logDirectory,
 		Target:           path,
@@ -124,8 +122,6 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 			}
 			return nil
 		},
-		// The container streams for as long as it runs after the check above,
-		// so the destination is rechecked immediately before the replace.
 		BeforeReplace: func() error {
 			if err := ensureRegularOrMissing(path); err != nil {
 				return fmt.Errorf("recheck worker log destination: %w", err)
@@ -181,8 +177,6 @@ func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata Artifa
 			}
 			return nil
 		},
-		// An archive that cannot be hardened is withdrawn; a failed directory flush
-		// leaves hardened bytes in place for the unreferenced sweep to reclaim.
 		HardenAfterReplace: func(committedPath string) error {
 			if err := hardenAndVerify(s.acl, committedPath); err != nil {
 				_ = os.Remove(committedPath)
@@ -270,8 +264,6 @@ func (s *FileArtifactSink) WriteResourceEvidence(_ context.Context, metadata Art
 			}
 			return nil
 		},
-		// A retry short-circuits on an existing parseable file, so evidence that failed
-		// after commit is withdrawn rather than frozen as the worker's final state.
 		OnCommitFailure: func(committedPath string) { _ = os.Remove(committedPath) },
 		Labels: statefs.DurableWriteLabels{
 			CreateTemporary: "create temporary worker resource evidence",
@@ -333,8 +325,6 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 	if !due {
 		return nil
 	}
-	// A failed sweep also waits for CleanupEvery: a persistent error must not
-	// rerun the whole sweep on every reconcile tick.
 	err = s.cleanup(ctx, adopted, now)
 	s.mu.Lock()
 	s.lastCleanupAt = now
@@ -363,8 +353,6 @@ func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMet
 	return nil
 }
 
-// indexAdopted calls Upsert only for records the patch would change. Upsert
-// re-merges under the store lock, so the pre-merge only skips no-op loads.
 func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactMetadata) (map[string]struct{}, jobindex.Catalog, error) {
 	catalog, err := s.jobs.Load(ctx)
 	if err != nil && !errors.Is(err, jobindex.ErrNotFound) {
@@ -504,8 +492,6 @@ func (s *FileArtifactSink) runArtifactSweeps(ctx context.Context, referenced map
 		return err
 	}
 
-	// Candidates are oldest-first and total only shrinks, so the first kept
-	// candidate proves every later one is kept too.
 	var tombstones []jobindex.Patch
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
@@ -700,8 +686,6 @@ func saturatingSub(left, right uint64) uint64 {
 	return left - right
 }
 
-// A nil referenced set means nothing is referenced, not that the sweep should
-// be skipped.
 func (s *FileArtifactSink) sweepOrphans(referenced map[string]struct{}, now time.Time) error {
 	cutoff := now.Add(-s.policy.Retention)
 	return errors.Join(
@@ -837,7 +821,6 @@ func saturatingAdd(left, right uint64) uint64 {
 	return left + right
 }
 
-// removeIfPresentWithin returns the bytes it freed.
 func removeIfPresentWithin(root, path string) (uint64, error) {
 	if path == "" {
 		return 0, nil

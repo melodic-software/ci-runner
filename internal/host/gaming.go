@@ -36,8 +36,6 @@ type GamingManager struct {
 	DesktopProbeTimeout time.Duration
 }
 
-// The caller's own deadline still bounds the whole: a derived context expires no
-// later than its parent.
 func (m GamingManager) probe(ctx context.Context) (context.Context, context.CancelFunc) {
 	return budgeted(ctx, m.ProbeTimeout)
 }
@@ -107,8 +105,6 @@ func (m GamingManager) Inventory(ctx context.Context) GamingInventory {
 }
 
 func (m GamingManager) StopAll(ctx context.Context) error {
-	// A partial shutdown is never reported as success; Verify supplies the final
-	// authoritative health result.
 	var failures []error
 	if err := m.Desktop.Stop(ctx); err != nil {
 		failures = append(failures, fmt.Errorf("stop Docker Desktop: %w", err))
@@ -127,8 +123,6 @@ func (m GamingManager) Verify(ctx context.Context) (GamingVerification, error) {
 	status, err := m.Desktop.Status(statusContext)
 	cancelStatus()
 	if err != nil {
-		// Any probe error leaves the postcondition unobserved, not observed false:
-		// a launch, parse, or permission failure says as little as a timeout.
 		verification.DesktopUnverified = true
 		failures = append(failures, fmt.Errorf("query Docker Desktop status: %w", err))
 	} else {
