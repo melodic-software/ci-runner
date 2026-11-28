@@ -6,12 +6,10 @@ readonly state_directory=/home/runner/_runner_state
 readonly final_path="$state_directory/cgroup-terminal.json"
 readonly marker_prefix=ci-runner-resource-evidence-v1:
 readonly maximum_evidence_bytes=32768
-# Hook stdout goes to the job log; PID 1's stdout is Docker's log pipe, and one
-# PIPE_BUF-bounded write keeps the marker atomic there.
+# Hook stdout goes to the job log; PID 1's stdout is Docker's log pipe, where one write of at most PIPE_BUF bytes is
+# atomic: https://man7.org/linux/man-pages/man7/pipe.7.html
 readonly container_stdout=/proc/1/fd/1
 
-# Telemetry, not a security boundary: workflow code shares this identity, so
-# refuse a replaced state path and leave fallback classification to the host.
 if [[ ! -d "$state_directory" || -L "$state_directory" ]]; then
   exit 0
 fi

@@ -33,8 +33,6 @@ func TestWindowsMutexAttributesWin32MutexWait(t *testing.T) {
 	token <- struct{}{}
 	contender := &WindowsMutex{name: holder.name, sid: holder.sid, local: token}
 
-	// Longer than one mutexPollMS interval so the poll loop reaches its
-	// cancellation check rather than failing before the first wait completes.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*mutexPollMS*time.Millisecond)
 	defer cancel()
 	_, lockErr := contender.Lock(ctx)

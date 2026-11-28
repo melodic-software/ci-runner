@@ -141,8 +141,6 @@ func TestObservedQuiesceReasonIsOnTheWireOnlyWhileDraining(t *testing.T) {
 				t.Fatalf("quiesceReason present = %v, want %v in %s", got, test.wantOnWire, contents)
 			}
 
-			// A round trip proves the persisted key matches the struct tag: a
-			// mismatched tag would load an empty reason in the draining case.
 			loaded, err := store.LoadObserved(ctx)
 			if err != nil {
 				t.Fatalf("LoadObserved: %v", err)
