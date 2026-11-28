@@ -161,8 +161,6 @@ func (i Importer) Import(ctx context.Context, sourcePath, destinationPath string
 		return ImportResult{}, i.rollbackProtectedDestination(destinationPath, fmt.Errorf("secure protected secret: %w", err))
 	}
 
-	// Prove the envelope decrypts before deleting the only plaintext source; ACL
-	// hardening precedes this so a bad ACL cannot strand an unusable credential.
 	loaded, metadata, err := (Store{Protector: i.Protector}).LoadPrivateKey(destinationPath)
 	if err != nil {
 		return ImportResult{}, i.rollbackProtectedDestination(destinationPath, fmt.Errorf("verify protected secret before removing plaintext source: %w", err))
@@ -175,8 +173,6 @@ func (i Importer) Import(ctx context.Context, sourcePath, destinationPath string
 		return ImportResult{}, i.rollbackProtectedDestination(destinationPath, fmt.Errorf("import canceled before removing plaintext source: %w", err))
 	}
 
-	// Never fall back to deleting sourcePath by name: it may now name a
-	// replacement file. On failure keep the verified destination.
 	if err := source.CommitRemoval(); err != nil {
 		return ImportResult{}, fmt.Errorf("remove original plaintext source %q without deleting a replacement: %w; protected destination %q retained; manual cleanup required", sourcePath, err, destinationPath)
 	}
@@ -364,8 +360,8 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
-// publicKeyFingerprint matches GitHub's documented App-key fingerprint:
-// SHA-256 over the X.509 SubjectPublicKeyInfo DER, encoded with standard Base64.
+// publicKeyFingerprint matches GitHub's App-key fingerprint, Base64 of the SHA-256 of the DER public key:
+// https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps#verifying-private-keys
 func publicKeyFingerprint(key *rsa.PublicKey) (string, error) {
 	der, err := x509.MarshalPKIXPublicKey(key)
 	if err != nil {
@@ -375,8 +371,6 @@ func publicKeyFingerprint(key *rsa.PublicKey) (string, error) {
 	return base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
-// legacyPublicKeyFingerprint reads schema v1 envelopes, which recorded the same
-// SPKI SHA-256 digest as lowercase hex.
 func legacyPublicKeyFingerprint(key *rsa.PublicKey) (string, error) {
 	der, err := x509.MarshalPKIXPublicKey(key)
 	if err != nil {

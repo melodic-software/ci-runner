@@ -28,8 +28,6 @@ const (
 
 var restartRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
-// errLoadContent marks decode and size-limit failures from load(). Lock, open,
-// read, close, and unlock failures are returned without this marker.
 var errLoadContent = errors.New("state load content")
 
 type Locker interface {
@@ -46,8 +44,6 @@ type AccessController interface {
 func ReplaceFileAtomic(source, target string) error { return atomicReplace(source, target) }
 func SyncDirectory(path string) error               { return syncDirectory(path) }
 
-// unknownFieldPolicy: desired.json rejects unknown keys so typos fail loudly;
-// observed.json ignores them for rollback. Incompatible shapes bump schemaVersion.
 type unknownFieldPolicy int
 
 const (

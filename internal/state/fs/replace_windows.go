@@ -23,6 +23,6 @@ func atomicReplace(source, target string) error {
 	return nil
 }
 
-// MoveFileExW with MOVEFILE_WRITE_THROUGH supplies the Windows durability
-// boundary. Opening directories for fsync is neither portable nor required.
+// MoveFileExW with MOVEFILE_WRITE_THROUGH does not return until the move is on disk:
+// https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
 func syncDirectory(string) error { return nil }

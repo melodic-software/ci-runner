@@ -8,8 +8,6 @@ import (
 	"os"
 )
 
-// Refuse to emulate the identity-bound delete contract with a pathname-only
-// unlink; private-key import needs Windows DPAPI and BitLocker.
 func openPrivateKeySource(path string) (privateKeySource, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

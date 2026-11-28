@@ -11,8 +11,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// windowsPrivateKeySource's handle shares neither write nor delete access, so per
-// CreateFile's share-mode contract the path cannot change while it is open.
+// windowsPrivateKeySource's handle shares neither write nor delete access, so the path cannot be renamed, replaced or
+// deleted while it is open: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
 type windowsPrivateKeySource struct {
 	path string
 	file *os.File
@@ -97,8 +97,6 @@ func (s *windowsPrivateKeySource) CommitRemoval() error {
 		return err
 	}
 
-	// FILE_DISPOSITION_INFO is one Win32 BOOL. Deleting by handle avoids a second
-	// pathname lookup.
 	deleteFile := uint32(1)
 	if err := windows.SetFileInformationByHandle(
 		windows.Handle(s.file.Fd()),

@@ -6,8 +6,6 @@ import (
 	"os"
 )
 
-// privateKeySource stays open from validation through deletion. CommitRemoval
-// deletes only that opened object, never the original pathname.
 type privateKeySource interface {
 	io.Reader
 	CommitRemoval() error

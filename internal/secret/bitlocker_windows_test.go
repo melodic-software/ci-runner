@@ -126,8 +126,6 @@ func TestElevationLaunchErrorNamesTheExpiredDeadlineRatherThanTheOperator(t *tes
 	ctx, cancel := context.WithCancelCause(context.Background())
 	cancel(budgetExpired)
 
-	// exec kills the child on context expiry and then reports its exit status,
-	// which is why the live host saw a deadline kill surface as "exit status 1".
 	err := elevationLaunchError(ctx, errors.New("exit status 1"), nil)
 
 	if !errors.Is(err, budgetExpired) {

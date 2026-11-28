@@ -97,8 +97,8 @@ func (m *WindowsMutex) Lock(ctx context.Context) (func() error, error) {
 	}, nil
 }
 
-// acquireOnOwnedThread: a Win32 mutex belongs to its acquiring OS thread, and a
-// release from any other thread fails with ERROR_NOT_OWNER.
+// acquireOnOwnedThread: a Win32 mutex belongs to its acquiring OS thread, and a release from any other thread fails:
+// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-releasemutex
 func (m *WindowsMutex) acquireOnOwnedThread(ctx context.Context, result chan<- windowsMutexAcquisition) {
 	runtime.LockOSThread()
 	terminateOwnedThread := false
@@ -125,15 +125,13 @@ func (m *WindowsMutex) acquireOnOwnedThread(ctx context.Context, result chan<- w
 		result <- windowsMutexAcquisition{err: err}
 		return
 	}
-	// ERROR_ALREADY_EXISTS comes with a valid handle to another process's mutex
-	// (same DACL: the name is SID-salted); failing on it breaks serialization.
+	// ERROR_ALREADY_EXISTS comes with a valid handle to another process's mutex:
+	// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexw
 	handle, err := windows.CreateMutex(&attributes, false, name)
 	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		result <- windowsMutexAcquisition{err: fmt.Errorf("CreateMutexW: %w", err)}
 		return
 	}
-	// Timed from here, after the handle exists, so the reported duration covers
-	// only the kernel wait and never the earlier in-process token wait.
 	mutexWaitStarted := time.Now()
 	for {
 		waitResult, waitErr := windows.WaitForSingleObject(handle, mutexPollMS)
@@ -147,8 +145,8 @@ func (m *WindowsMutex) acquireOnOwnedThread(ctx context.Context, result chan<- w
 			var releaseFailure error
 			if err := windows.ReleaseMutex(handle); err != nil {
 				releaseFailure = fmt.Errorf("ReleaseMutex: %w", err)
-				// Exiting while still locked to this OS thread forces the runtime
-				// to terminate it, so Windows abandons rather than leaks the mutex.
+				// Exiting while still locked to this OS thread terminates it, so Windows abandons the mutex:
+				// https://pkg.go.dev/runtime#LockOSThread
 				terminateOwnedThread = true
 			}
 			closeFailure := closeWindowsHandle(handle)

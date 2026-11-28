@@ -55,8 +55,6 @@ func (WindowsBitLockerVerifier) VerifyProtected(ctx context.Context, path string
 		return parseBitLockerStatus(out)
 	}
 
-	// Elevate only a read-only status query that returns an exit code: the child gets
-	// no key, path, or writable output, so it cannot be a file-write confused deputy.
 	if err := verifyBitLockerElevated(ctx, powerShell, volume); err != nil {
 		detail := strings.TrimSpace(string(out))
 		if detail != "" {
@@ -140,8 +138,6 @@ func verifyBitLockerElevated(ctx context.Context, powerShell, volume string) err
 	return parseElevatedBitLockerExit(out)
 }
 
-// elevationLaunchError tells a context-expiry kill from a genuine launch failure;
-// both surface as a non-zero exit, so only ctx discriminates them.
 func elevationLaunchError(ctx context.Context, runErr error, out []byte) error {
 	if cause := context.Cause(ctx); cause != nil {
 		return fmt.Errorf("elevated Get-BitLockerVolume did not complete: %w", cause)
