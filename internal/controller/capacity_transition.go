@@ -2,8 +2,6 @@ package controller
 
 import "github.com/melodic-software/ci-runner/internal/model"
 
-// sequenceCapacityTransfer sends every decrease while holding increases at their last known
-// capacity, so a cross-pool reallocation never exposes one slot to two independent listeners.
 func sequenceCapacityTransfer(previous model.ObservedState, planned map[string]int) map[string]int {
 	current := make(map[string]int, len(previous.Pools))
 	for _, pool := range previous.Pools {

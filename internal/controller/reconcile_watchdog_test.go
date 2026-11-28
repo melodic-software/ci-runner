@@ -11,8 +11,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
-// blockingListener wedges the scale-set listener poll until its context is
-// cancelled, standing in for a half-open long-poll socket that never returns.
 type blockingListener struct {
 	*scaleset.Fake
 	entered chan struct{}

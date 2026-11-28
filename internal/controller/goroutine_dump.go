@@ -36,8 +36,6 @@ type Hardener interface {
 	Harden(string) error
 }
 
-// Top-level regular files under directory are bounded by the diagnostics retention and
-// total-cap sweeps.
 func dumpGoroutines(directory, reason string, at time.Time, acl Hardener) (string, error) {
 	path := filepath.Join(directory, fmt.Sprintf("controller-goroutines-%s-%s.txt", reason, at.UTC().Format("20060102T150405.000000000Z")))
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -64,8 +62,6 @@ func (r *Reconciler) writeGoroutineDump(ctx context.Context, reason string, at t
 	return path, nil
 }
 
-// heartbeatWatch captures one goroutine dump per heartbeat stall episode and
-// re-arms once the heartbeat is fresh again.
 type heartbeatWatch struct {
 	reconciler *Reconciler
 	threshold  time.Duration
@@ -80,7 +76,6 @@ func (r *Reconciler) newHeartbeatWatch(started time.Time) heartbeatWatch {
 func (w *heartbeatWatch) check(ctx context.Context, now time.Time) {
 	last := time.Unix(0, w.reconciler.heartbeat.Load())
 	if last.Before(w.started) {
-		// A process that has not persisted a heartbeat yet stalls from start.
 		last = w.started
 	}
 	if now.Sub(last) < w.threshold {

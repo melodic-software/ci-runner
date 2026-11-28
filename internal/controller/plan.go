@@ -101,8 +101,6 @@ func EffectiveMaximumConcurrentWorkers(resources config.Resources, desired model
 	return resources.MaximumConcurrentWorkers
 }
 
-// hostWorkerLimit is the cap BuildPlan enforces: EffectiveMaximumConcurrentWorkers, lowered to the
-// interactive cap while someone is using the host.
 func hostWorkerLimit(input PlanInput) int {
 	if interactiveCapActive(input) {
 		return input.Config.Resources.InteractiveMaximumConcurrentWorkers
@@ -110,16 +108,12 @@ func hostWorkerLimit(input PlanInput) int {
 	return EffectiveMaximumConcurrentWorkers(input.Config.Resources, input.Desired)
 }
 
-// interactiveCapActive holds the interactive cap until input has been idle for the threshold, so
-// short pauses do not flap it. A temporary override wins, and an unknown input age means unattended.
 func interactiveCapActive(input PlanInput) bool {
 	resources := input.Config.Resources
 	return resources.InteractiveMaximumConcurrentWorkers > 0 && input.Desired.TemporaryCapacityOverride == nil &&
 		input.InputIdle != nil && *input.InputIdle < resources.InteractiveIdleThreshold.Duration
 }
 
-// quiesce records why this plan drains. The first reason wins so a multi-pool reconcile
-// reports its highest-priority cause deterministically.
 func (p *Plan) quiesce(reason model.QuiesceReason) {
 	if p.QuiesceReason == "" {
 		p.QuiesceReason = reason
@@ -215,8 +209,6 @@ func BuildPlan(input PlanInput) Plan {
 		return plan
 
 	case model.ModeGaming:
-		// Gaming starts no worker (applyOutstandingAssignments plans none), so an assignment holds the
-		// host only while an existing worker can still take it.
 		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
 		if busyWorkers > 0 || (outstanding && hasRetainedWorker(input.Workers, plan.Remove)) {
 			plan.Phase = model.PhaseDraining
@@ -239,8 +231,6 @@ func BuildPlan(input PlanInput) Plan {
 		plan.Phase = model.PhasePowerSuspended
 		return plan
 	}
-	// Docker Desktop's start must precede the resource gate: a blocked gate must never prevent the
-	// start re-enable depends on. The gate still fails closed for worker scheduling below.
 	if !input.Desktop.DesktopRunning || !input.Desktop.EngineReachable {
 		plan.StartDesktop = true
 		plan.Phase = model.PhaseStarting
@@ -273,8 +263,6 @@ func BuildPlan(input PlanInput) Plan {
 		return plan
 	}
 
-	// Busy workers are immutable reservations. They consume global capacity
-	// before any target receives assigned-job or warm-idle capacity.
 	remaining := hostLimit - busyWorkers
 	gate := evaluateMemoryBasis(input)
 	if gate.budgetClamped {
@@ -349,8 +337,6 @@ func BuildPlan(input PlanInput) Plan {
 		memoryRemaining -= uint64(starts) * uint64(workerMemory)
 	}
 
-	// Reserve every authoritative assignment before allocating a single warm idle worker, so a
-	// high-priority pool's idle preference never consumes a slot assigned to another ready pool.
 	for _, target := range targets {
 		if !ready[target.ID] {
 			continue
@@ -362,8 +348,6 @@ func BuildPlan(input PlanInput) Plan {
 		}
 	}
 
-	// Priority applies only to optional warm-idle inventory after all assigned
-	// work has been reserved.
 	for _, target := range targets {
 		if !ready[target.ID] {
 			continue
@@ -400,13 +384,9 @@ func BuildPlan(input PlanInput) Plan {
 		if active < desired {
 			plan.Start = append(plan.Start, StartDecision{PoolID: target.ID, Count: desired - active})
 		}
-		// A single excess registered worker stays eligible as burst inventory instead of taking the pool
-		// to zero. Larger or explicit zero-capacity downscales still quiesce.
 		if active > desired {
 			excess := active - desired
 			if excess == 1 && hostLimit > 0 && target.MaxCapacity > 0 && !capacityDebt && ready[target.ID] && !assignmentOverCap[target.ID] {
-				// Begin with this pool's globally allocated worker demand. A later pass represents the retained
-				// excess worker only if the host-wide advertisement budget has capacity left.
 				plan.AdvertisedCapacity[target.ID] = desired
 				advertisable[target.ID] = true
 				burstCandidates = append(burstCandidates, burstCandidate{
@@ -428,8 +408,6 @@ func BuildPlan(input PlanInput) Plan {
 		}
 	}
 
-	// Retained excess workers share one host-wide advertisement budget: zero-warm pools first, then
-	// target priority. A zero-warm pool with no safe slot falls back to exact-runner quiescence.
 	advertisedBudget := hostLimit
 	for _, capacity := range plan.AdvertisedCapacity {
 		advertisedBudget -= capacity
@@ -457,8 +435,6 @@ func BuildPlan(input PlanInput) Plan {
 		}
 	}
 
-	// Listener capacity is the most assigned jobs the host can service (ARC's maxRunners), not a
-	// prestart count: extra host- and memory-bounded slots are advertised without starting workers.
 	if !capacityDebt {
 		serviceSlots := hostLimit - activeWorkers
 		for _, decision := range plan.Start {
@@ -474,8 +450,6 @@ func BuildPlan(input PlanInput) Plan {
 			additionalLimit = min(additionalLimit, advertisedBudget)
 			workerMemory := target.EffectiveWorker(input.Config.Resources.Worker).Memory
 			rawAffordable := affordableWorkerCount(memoryRemaining, workerMemory)
-			// Memory-backed capacity decreases immediately at the raw slot boundary. Growth needs extra
-			// headroom, while an advertised slot holds inside that Schmitt-trigger band.
 			held := min(additionalLimit, max(previousCapacityByPool[target.ID]-currentCapacity, 0))
 			held = min(held, rawAffordable)
 			memoryAfterHeld := memoryRemaining - uint64(held)*uint64(workerMemory)
@@ -487,8 +461,6 @@ func BuildPlan(input PlanInput) Plan {
 					input.Config.Resources.MemoryCapacityIncreaseMarginPct,
 				),
 			)
-			// The floor backstop stops advertised growth but never withdraws held capacity: withdrawal
-			// under a transient host-memory dip would flap listeners.
 			if gate.floorBlocked {
 				growth = 0
 			}
@@ -509,8 +481,6 @@ func BuildPlan(input PlanInput) Plan {
 	for _, target := range targets {
 		plan.MemoryAffordable[target.ID] = affordableWorkerCount(memoryRemaining, target.EffectiveWorker(input.Config.Resources.Worker).Memory)
 	}
-	// A degraded plan still reports the quiesce reason it computed: a controller
-	// that is both wedged and degraded is exactly when the reason is needed.
 	if len(plan.Problems) > 0 {
 		plan.Phase = model.PhaseDegraded
 	} else if plan.QuiesceReason != "" {
@@ -521,8 +491,6 @@ func BuildPlan(input PlanInput) Plan {
 	return plan
 }
 
-// applyOutstandingAssignments covers the gap between job acquisition and the hook reporting busy:
-// nonbusy workers are kept, and missing ones started up to the last nonzero acknowledged capacity.
 func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[string][]model.Worker, known map[string]struct{}, activeWorkers int) bool {
 	poolByID := make(map[string]PoolSnapshot, len(input.Pools))
 	reservations := make(map[string]int, len(input.Pools))
@@ -548,8 +516,6 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 	remaining := max(hostWorkerLimit(input)-activeWorkers, 0)
 	gate := evaluateMemoryBasis(input)
 	memoryRemaining := gate.remaining
-	// The static budget stays authoritative even for an invalid host observation; the legacy basis
-	// must not trust its synthetic zero headroom for work GitHub already assigned.
 	memoryObservationValid := gate.budgetActive ||
 		(input.Resources.TotalMemoryBytes > 0 &&
 			input.Resources.AvailableMemoryBytes <= input.Resources.TotalMemoryBytes)
@@ -570,12 +536,8 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 		workerMemory := target.EffectiveWorker(input.Config.Resources.Worker).Memory
 		start := min(max(0, serviceable-nonbusy), remaining)
 		if input.Desired.Mode == model.ModeGaming {
-			// Gaming never creates a worker or starts Docker Desktop: an assignment no existing worker
-			// covers stays queued on GitHub until the host leaves gaming mode.
 			start = 0
 		}
-		// An assignment can win the race with a fail-closed poll cancellation: invalid telemetry's
-		// synthetic zero headroom must not block work GitHub already assigned.
 		if memoryObservationValid {
 			start = min(start, affordableWorkerCount(memoryRemaining, workerMemory))
 		}
@@ -608,7 +570,7 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 func appendSafeRemovals(plan *Plan, workersByPool map[string][]model.Worker, known map[string]struct{}, desired map[string]int) {
 	for poolID, workers := range workersByPool {
 		if _, ok := known[poolID]; !ok {
-			continue // unknown nonbusy workers were already appended exactly once
+			continue
 		}
 		keep := 0
 		if desired != nil {
@@ -634,8 +596,6 @@ func appendSafeRemovals(plan *Plan, workersByPool map[string][]model.Worker, kno
 	}
 }
 
-// sortedTargetsByPriority returns a copy of targets ordered by ascending priority, breaking
-// ties by ID.
 func sortedTargetsByPriority(targets []config.Target) []config.Target {
 	sorted := append([]config.Target(nil), targets...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -647,7 +607,6 @@ func sortedTargetsByPriority(targets []config.Target) []config.Target {
 	return sorted
 }
 
-// hasRetainedWorker reports whether an active worker survives this plan's removals.
 func hasRetainedWorker(workers, removals []model.Worker) bool {
 	removed := make(map[string]struct{}, len(removals))
 	for _, worker := range removals {
@@ -723,8 +682,6 @@ func evaluateResourceGate(previous model.ResourceGateState, snapshot model.Resou
 	return state, false, ""
 }
 
-// memoryBasis is one plan's memory admission input. With a WorkerMemoryBudget, slots come from the
-// budget minus active reservations, and the host snapshot only backs a hard floor for new starts.
 type memoryBasis struct {
 	budgetActive  bool
 	budgetClamped bool
@@ -750,8 +707,6 @@ func evaluateMemoryBasis(input PlanInput) memoryBasis {
 	return basis
 }
 
-// activeWorkerReservations sums busy, starting, and idle reservations. A worker's reported limit
-// wins over its profile; no limit falls back to the pool profile, an unknown pool to the default.
 func activeWorkerReservations(cfg config.Config, workers []model.Worker) uint64 {
 	memoryByPool := make(map[string]config.ByteSize, len(cfg.GitHub.Targets))
 	for _, target := range cfg.GitHub.Targets {
@@ -775,8 +730,6 @@ func activeWorkerReservations(cfg config.Config, workers []model.Worker) uint64 
 	return total
 }
 
-// hostMemoryAtFloor reports host AvailablePhysical at or below the MinimumAvailableMemoryPct
-// reserve. Invalid observations are not judged here; evaluateResourceGate fails them closed.
 func hostMemoryAtFloor(snapshot model.ResourceSnapshot, policy config.Resources) bool {
 	if snapshot.TotalMemoryBytes == 0 || snapshot.AvailableMemoryBytes > snapshot.TotalMemoryBytes {
 		return false

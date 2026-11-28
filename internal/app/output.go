@@ -11,8 +11,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/state"
 )
 
-// CLI output has no secondary channel to report a write failure, so these helpers discard
-// writer errors deliberately, in one audited place.
 func write(w io.Writer, values ...any) {
 	_, _ = fmt.Fprint(w, values...)
 }

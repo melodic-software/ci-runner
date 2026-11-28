@@ -81,8 +81,6 @@ type EngineMemoryProbe interface {
 	EngineMemoryTotal(context.Context) (uint64, error)
 }
 
-// unknownEngineMemory is the default probe: total unknown, so a configured
-// budget is trusted as-is.
 type unknownEngineMemory struct{}
 
 func (unknownEngineMemory) EngineMemoryTotal(context.Context) (uint64, error) { return 0, nil }

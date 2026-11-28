@@ -67,8 +67,6 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		return err
 	}
 	defer func() {
-		// The controller cannot report a final sink-close failure through the
-		// same sink, and shutdown behavior must remain independent of logging.
 		_ = logs.Close()
 	}()
 	logEvent := func(code, message string) {
@@ -218,50 +216,28 @@ func loadConfiguration(path string) (config.Config, error) {
 	return cfg, nil
 }
 
-// reconcileStepMinRetryAttempts floors maxAttempts so a configured 0 or 1 cannot collapse
-// the Step deadline toward a single request.
 const reconcileStepMinRetryAttempts = 3
 
-// reconcileStepOpsPerTarget counts retryable calls per target per Step: ensure and statistics,
-// doubled by statistics' one-level not-found recovery (re-ensure, re-statistics).
 const reconcileStepOpsPerTarget = 4
 
-// reconcileStepJITOpsPerWorker counts CreateJITConfig calls per started worker per Step: one
-// in the pre-poll warm-pool pass, one in the post-poll assignment pass.
 const reconcileStepJITOpsPerWorker = 2
 
-// reconcileStepRetirementOpsPerWorker counts RemoveRunner calls per retired worker; it holds only
-// because reconciler.go caps retirements per Step at MaximumConcurrentWorkers.
 const reconcileStepRetirementOpsPerWorker = 1
 
-// reconcileStepRegistrationCheckOpsPerWorker counts RunnerRegistered calls per checked idle worker;
-// it holds only because reconciler.go caps checks per Step at MaximumConcurrentWorkers.
 const reconcileStepRegistrationCheckOpsPerWorker = 1
 
-// reconcileStepIdleConfirmationWaitsPerWorker counts IdleConfirmationWindow waits per registered
-// retirement: a fixed local wait, budgeted outside the margined GitHub retry budget.
 const reconcileStepIdleConfirmationWaitsPerWorker = 1
 
-// reconcileStepUnregisteredRemovalIdleConfirmationWaitsPerWorker adds the same wait per
-// unregistered removal; a Step can need both, and registrationCheckCap bounds this path.
 const reconcileStepUnregisteredRemovalIdleConfirmationWaitsPerWorker = 1
 
-// reconcileStepDesktopStartAttempts sums reconciler.go's two DesktopManager.Start call sites
-// (eager bootstrap, BuildPlan's StartDesktop fallback); both can fire in one Step.
 const reconcileStepDesktopStartAttempts = 2
 
-// reconcileStepWorkerImagePullBudget budgets one pull, not one per worker: starts run serially and
-// only the first Start that finds the image missing pulls it.
 func reconcileStepWorkerImagePullBudget(cfg config.Config) time.Duration {
 	return cfg.WorkerImage.PullTimeout.Duration
 }
 
-// reconcileStepJITBudgetFloorWorkers floors the JIT-start worker count because an operator can
-// raise the capacity override mid-Step, after the budget was sized from a snapshot.
 const reconcileStepJITBudgetFloorWorkers = 64
 
-// reconcileStepTimeout is a coarse backstop that must never interrupt a legitimate Step, so it sums
-// every worst-case term with saturating arithmetic; a larger backstop has no downside.
 func reconcileStepTimeout(cfg config.Config, effectiveMaxConcurrentWorkers int) time.Duration {
 	attempts := max(cfg.GitHub.Retry.MaxAttempts, reconcileStepMinRetryAttempts)
 	staticWorkerCap := max(cfg.Resources.MaximumConcurrentWorkers, 1)
@@ -286,15 +262,11 @@ func reconcileStepTimeout(cfg config.Config, effectiveMaxConcurrentWorkers int) 
 	return saturatingAddDuration(saturatingAddDuration(githubBudget, desktopBudget), idleConfirmationBudget)
 }
 
-// maxJitteredBackoff is the longest policy-compliant backoff: jitter applies after the cap, so size
-// deadlines from this, never from Retry.Maximum.
 func maxJitteredBackoff(cfg config.Config) time.Duration {
 	return cfg.GitHub.Retry.Maximum.Duration +
 		time.Duration(float64(cfg.GitHub.Retry.Maximum.Duration)*cfg.GitHub.Retry.JitterRatio)
 }
 
-// saturatingMulInt clamps to math.MaxInt instead of wrapping: the capacity override that feeds
-// reconcileStepTimeout is validated only as non-negative.
 func saturatingMulInt(left, right int) int {
 	if left <= 0 || right <= 0 {
 		return 0
@@ -306,8 +278,6 @@ func saturatingMulInt(left, right int) int {
 	return product
 }
 
-// saturatingAddInt adds two non-negative ints, clamping to math.MaxInt
-// instead of wrapping negative on overflow. See saturatingMulInt.
 func saturatingAddInt(left, right int) int {
 	if left < 0 || right < 0 {
 		return 0
@@ -319,7 +289,6 @@ func saturatingAddInt(left, right int) int {
 	return sum
 }
 
-// saturatingScaleDuration clamps to the largest time.Duration instead of overflowing.
 func saturatingScaleDuration(unit time.Duration, count int) time.Duration {
 	if unit <= 0 || count <= 0 {
 		return 0
@@ -330,7 +299,6 @@ func saturatingScaleDuration(unit time.Duration, count int) time.Duration {
 	return unit * time.Duration(count)
 }
 
-// saturatingAddDuration clamps to the largest time.Duration instead of overflowing.
 func saturatingAddDuration(left, right time.Duration) time.Duration {
 	if left < 0 || right < 0 {
 		return 0
@@ -342,8 +310,6 @@ func saturatingAddDuration(left, right time.Duration) time.Duration {
 	return sum
 }
 
-// reconcileStepDrainGrace bounds the wait for a cancelled Step to release stepMu: one in-flight call
-// or backoff, plus the detached observed-state writes that outlive cancellation.
 func reconcileStepDrainGrace(cfg config.Config) time.Duration {
 	return saturatingAddDuration(
 		saturatingAddDuration(cfg.GitHub.RequestTimeout.Duration, cfg.GitHub.Retry.Maximum.Duration),
@@ -351,26 +317,17 @@ func reconcileStepDrainGrace(cfg config.Config) time.Duration {
 	)
 }
 
-// errReconcileStepAbandoned exits the process when a timed-out Step keeps stepMu: only exit frees
-// it, and the scheduled task's restart-on-failure policy starts a fresh controller.
 var errReconcileStepAbandoned = errors.New("reconcile step did not release its lock within the watchdog drain grace period")
 
-// maxConsecutiveReconcileStepErrors is roughly ten minutes of failure at the default interval;
-// one clean Step resets the count.
 const maxConsecutiveReconcileStepErrors = 20
 
-// errReconcilePersistentlyFailing skips graceful shutdown: reconciler.Shutdown exercises the
-// failing subsystem and would hang or fail the same way.
 var errReconcilePersistentlyFailing = errors.New("every recent reconcile step completed with an error; exiting so the scheduled task restarts the controller")
 
-// stepOutcome separates a Step that blocked all new work from a per-target error.
 type stepOutcome struct {
 	err            error
 	newWorkBlocked bool
 }
 
-// reconcileFailureStreak counts only failures that blocked all new work, so one misconfigured
-// target cannot spend the scheduled task's bounded restart budget.
 type reconcileFailureStreak struct{ count int }
 
 func (s *reconcileFailureStreak) observe(outcome stepOutcome) bool {
@@ -402,8 +359,6 @@ func runControllerLoop(
 	shutdown := func(signal controller.ShutdownSignal, awaitServer bool) error {
 		_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "controller-draining", Message: signal.Reason})
 		shutdownErr := reconciler.Shutdown(context.Background())
-		// Close before canceling so this caller wins Server.Close's sync.Once and
-		// retains any listener/connection close error in the restart proof.
 		closeErr := server.Close()
 		stopServer()
 		if !awaitServer {
@@ -429,7 +384,6 @@ func runControllerLoop(
 		return errReconcilePersistentlyFailing
 	}
 	for {
-		// Re-queried every Step: the capacity override can change between Steps and sizes the JIT budget.
 		stepTimeout := reconcileStepTimeout(cfg, reconciler.EffectiveMaximumConcurrentWorkers(ctx))
 		stepContext, cancelStep := context.WithTimeout(context.Background(), stepTimeout)
 		stepDone := make(chan stepOutcome, 1)
@@ -454,12 +408,8 @@ func runControllerLoop(
 			}
 			return errors.Join(serveErr, shutdown(controller.ShutdownSignal{Reason: "control server exited unexpectedly"}, false))
 		case <-stepContext.Done():
-			// Bounded grace for the cancelled Step to release stepMu, so the next Step never queues behind
-			// a wedged one.
 			cancelStep()
 			_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-watchdog-timeout", Message: fmt.Sprintf("reconcile step exceeded its %s watchdog deadline and was cancelled", stepTimeout)})
-			// Never call shutdown() in this select: reconciler.Shutdown runs Step and would block on the
-			// stepMu being waited out. Record the signal and act once the Step has released.
 			var (
 				pendingSignal      controller.ShutdownSignal
 				pendingAwaitServer bool
@@ -489,12 +439,10 @@ func runControllerLoop(
 					return escalate
 				}
 			case <-time.After(stepDrainGrace):
-				// The Step never released stepMu; only process exit frees it.
 				_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-watchdog-stuck", Message: fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace)})
 				return errReconcileStepAbandoned
 			}
 			if haveSignal {
-				// The Step may still hold stepMu: wait the same grace before shutdown(), else exit.
 				select {
 				case outcome := <-stepDone:
 					if outcome.err != nil {
@@ -544,8 +492,6 @@ func runControllerLoop(
 	}
 }
 
-// completeControllerShutdown writes the restart receipt; any drain, close, or receipt-write failure
-// returns without the restart sentinel so the CLI fails closed.
 func completeControllerShutdown(
 	ctx context.Context,
 	shutdownErr error,
@@ -554,8 +500,6 @@ func completeControllerShutdown(
 	processID uint32,
 	version string,
 ) error {
-	// A degraded drain may still complete a restart, since the task restarts the controller either
-	// way; every other shutdown error fails closed.
 	if shutdownErr != nil && (!signal.Restart || !errors.Is(shutdownErr, controller.ErrShutdownDegraded)) {
 		return shutdownErr
 	}

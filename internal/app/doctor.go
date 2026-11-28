@@ -98,8 +98,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		}
 		detail := fmt.Sprintf("phase=%s version=%s heartbeat=%s age=%s maximumAge=%s", observed.Phase, displayValue(observed.Version), observed.HeartbeatAt.Format(time.RFC3339), age.Round(time.Second), maximumAge)
 		checks = append(checks, DoctorCheck{Name: "observed-state", Healthy: healthy, Detail: detail})
-		// A live control plane over a stale heartbeat is the #331 wedge: the
-		// process answers while its reconcile loop has stopped.
 		if liveStatus != nil && !liveStatus.ShuttingDown {
 			livenessLimit := controller.ReconcileLivenessLimit(a.dependencies.Config.Controller.ReconcileInterval.Duration)
 			checks = append(checks, DoctorCheck{
@@ -108,8 +106,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 				Detail:  fmt.Sprintf("heartbeatAge=%s maximumAge=%s", age.Round(time.Second), livenessLimit),
 			})
 		}
-		// desired=enabled while observed is still disabled is the #277 never-ready wedge; PhaseStarting
-		// is normal until the configured startup budget expires.
 		if desiredValid && desired.Mode == model.ModeEnabled && liveStatus != nil && !liveStatus.ShuttingDown {
 			startupGrace := a.dependencies.Config.Controller.StartupTimeout.Duration
 			neverReady := observed.Phase == model.PhaseDisabled
@@ -133,8 +129,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 			acknowledgementGrace := listenerAcknowledgementGrace(a.dependencies.Config)
 			acknowledgementPendingWithinGrace := found && !pool.CapacityAcknowledged && !pool.UpdatedAt.IsZero() &&
 				acknowledgementAge >= 0 && acknowledgementAge <= acknowledgementGrace
-			// Acknowledged zero while the planner wants workers is the #281 handshake wedge; planned
-			// quiesce/drain also advertises zero, so only a serving-ready pool counts.
 			acknowledgedZeroStarved := desiredValid && desired.Mode == model.ModeEnabled &&
 				observed.Phase == model.PhaseReady &&
 				pool.CapacityAcknowledged && pool.DesiredWorkers > 0 && pool.MaxCapacity == 0
@@ -150,8 +144,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		for _, problem := range observed.Problems {
 			checks = append(checks, DoctorCheck{Name: "problem/" + problem.Code, Healthy: false, Detail: problem.Message})
 		}
-		// resource-constrained with every pool at zero is total starvation —
-		// the #281 recurrence that sat all-PASS while the fleet served nothing.
 		if desiredValid && desired.Mode == model.ModeEnabled && observed.Phase == model.PhaseResourceConstrained {
 			starved := true
 			for _, pool := range observed.Pools {
@@ -180,12 +172,9 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 	if a.dependencies.Gaming == nil {
 		checks = append(checks, DoctorCheck{Name: "host-inventory", Healthy: false, Detail: "host inventory dependency is unavailable"})
 	} else {
-		// Gaming probes carry their own deadlines; an aggregate budget here would starve them.
 		gamingMode := desiredValid && desired.Mode == model.ModeGaming
 		inventory := a.dependencies.Gaming.Inventory(ctx)
 		dockerReachable = inventory.DockerReachable
-		// A stopped Docker Desktop is the state gaming mode is built to produce,
-		// so surfacing it is right but failing on it is not.
 		checks = append(checks, DoctorCheck{
 			Name:     "docker-desktop-cli",
 			Healthy:  inventory.DesktopStatus != "unknown",
@@ -204,7 +193,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 			if err != nil {
 				detail += ": " + err.Error()
 			}
-			// Unverified postconditions are observation gaps, so they WARN; an observed violation still fails.
 			unverified := verification.DesktopUnverified || verification.DockerUnverified || verification.WSLUnverified
 			checks = append(checks, DoctorCheck{
 				Name:     "gaming-postconditions",
@@ -222,8 +210,6 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 	if a.dependencies.Doctor == nil {
 		checks = append(checks, DoctorCheck{Name: "host-security-and-runtime", Healthy: false, Detail: "doctor inspector dependency is unavailable"})
 	} else {
-		// Pass the command context through: an aggregate budget would starve the per-probe deadlines
-		// and cap the elevated probe below human speed.
 		checks = append(checks, a.dependencies.Doctor.Inspect(ctx, DoctorInspection{
 			CheckDocker:     dockerReachable,
 			RequireDocker:   requireDocker,
@@ -259,12 +245,8 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-// listenerAcknowledgementConvergenceLegs counts the request paths an acknowledgement crosses:
-// the controller advertising capacity, then a later reconcile reading it back.
 const listenerAcknowledgementConvergenceLegs = 2
 
-// listenerAcknowledgementGrace budgets a full retry envelope per convergence leg: the heartbeat
-// stays fresh while a poll retries, so a shorter window hard-faults a healthy listener.
 func listenerAcknowledgementGrace(cfg config.Config) time.Duration {
 	return saturatingFreshnessDuration(
 		cfg.GitHub.RequestTimeout.Duration,
@@ -287,8 +269,6 @@ func validPhase(phase model.Phase) bool {
 	}
 }
 
-// observedFreshnessLimit bounds heartbeat staleness on a healthy host: one retry envelope per
-// target plus two reconcile intervals.
 func observedFreshnessLimit(cfg config.Config) time.Duration {
 	return saturatingFreshnessDuration(
 		cfg.GitHub.RequestTimeout.Duration,
@@ -301,7 +281,6 @@ func observedFreshnessLimit(cfg config.Config) time.Duration {
 	)
 }
 
-// saturatingFreshnessDuration returns retryUnits*(request+retryBackoff) + 2*reconcile, saturating.
 func saturatingFreshnessDuration(request, retryBackoff, reconcile time.Duration, retryUnits int) time.Duration {
 	const maximum = time.Duration(1<<63 - 1)
 	retryUnits = max(retryUnits, 1)
@@ -320,15 +299,12 @@ func saturatingFreshnessDuration(request, retryBackoff, reconcile time.Duration,
 	return result + 2*reconcile
 }
 
-// observedGamingViolation reports whether any postcondition was actually
-// checked and found unsatisfied, as opposed to merely unverified.
 func observedGamingViolation(verification host.GamingVerification) bool {
 	return (!verification.DesktopUnverified && !verification.DesktopStopped) ||
 		(!verification.DockerUnverified && !verification.DockerUnreachable) ||
 		(!verification.WSLUnverified && !verification.NoRunningWSL)
 }
 
-// postconditionState tells unverified apart from failed, which a bare false conflates.
 func postconditionState(satisfied, unverified bool) string {
 	if unverified {
 		return "unverified"

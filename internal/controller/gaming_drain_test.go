@@ -10,7 +10,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
-// phaseRecordingStore records the phase of every observed checkpoint the controller writes.
 type phaseRecordingStore struct {
 	StateStore
 
@@ -42,8 +41,6 @@ func (s *phaseRecordingStore) assertNeverDegraded(t *testing.T) {
 	}
 }
 
-// desiredFlippingInventory writes a new desired mode during its Nth List call, then blocks until the
-// safety watcher cancels the pass, the way an operator's request lands mid-pass.
 type desiredFlippingInventory struct {
 	*testRuntime
 	store  StateStore
@@ -80,10 +77,7 @@ func TestDesiredChangeMidPassNeverPersistsDegradedCheckpoint(t *testing.T) {
 		from, to model.Mode
 		flipAt   int
 	}{
-		// Disabled mode starts no worker, so List call 2 is the post-poll refresh.
 		{name: "after the poll", from: model.ModeDisabled, to: model.ModeGaming, flipAt: 2},
-		// Enabled mode lists three times through the warm start's admission; call 4 is the pre-poll
-		// refresh after that start.
 		{name: "before the poll", from: model.ModeEnabled, to: model.ModeDisabled, flipAt: 4},
 	}
 	for _, test := range tests {
@@ -116,7 +110,6 @@ func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	harness := newHarness(t, model.ModeGaming)
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
-	// The operator's `wsl --shutdown` killed the busy workers; GitHub still counts their jobs.
 	harness.desktop.status = model.DesktopStatus{}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
 	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
@@ -136,7 +129,6 @@ func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	if harness.desktop.startCount() != 0 || harness.runtime.startCount() != 0 || logs.hasCode("desktop-started") {
 		t.Fatalf("gaming started Docker Desktop %d times and %d workers", harness.desktop.startCount(), harness.runtime.startCount())
 	}
-	// A correctly gamed host carries no problem, so `host doctor` stays healthy; the log keeps the trail.
 	if result.Observed.Phase != model.PhaseGaming || len(result.Observed.Problems) != 0 {
 		t.Fatalf("phase = %s problems = %#v, want gaming with none", result.Observed.Phase, result.Observed.Problems)
 	}
@@ -166,7 +158,6 @@ func TestGamingDrainWaitsForRunningJobThenTearsDownWithoutDegrading(t *testing.T
 		t.Fatalf("busy drain = phase %s stops %d wsl %d", first.Observed.Phase, harness.desktop.stopCount(), harness.desktop.wslCount())
 	}
 
-	// The job finishes: its one-job worker exits and GitHub stops counting the assignment.
 	harness.runtime.mu.Lock()
 	harness.runtime.workers = nil
 	harness.runtime.mu.Unlock()

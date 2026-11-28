@@ -254,8 +254,6 @@ func TestReconcilerReportsPriorCheckpointAgeForFreshnessTelemetry(t *testing.T) 
 		if _, err := harness.controller.Step(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		// The bubble clock advances only while every goroutine is durably blocked, so this sleep
-		// ages the prior checkpoint by exactly 11s between the two synchronous Steps.
 		time.Sleep(11 * time.Second)
 		result, err := harness.controller.Step(context.Background())
 		if err != nil {
@@ -578,8 +576,6 @@ func TestDesktopBootstrapRecoversAfterTransientStartFailure(t *testing.T) {
 	if first.Observed.Phase != model.PhaseDegraded || harness.runtime.startCount() != 0 {
 		t.Fatalf("first observed = %#v; workers=%#v", first.Observed, harness.runtime.snapshot())
 	}
-	// The host resource observation stays valid through the failed desktop start, so recovery
-	// needs no invalid-observation hysteresis once the desktop comes up.
 	if first.Observed.ResourceGate.Blocked {
 		t.Fatalf("transient desktop start failure blocked the resource gate: %#v", first.Observed.ResourceGate)
 	}
@@ -592,8 +588,6 @@ func TestDesktopBootstrapRecoversAfterTransientStartFailure(t *testing.T) {
 	if second.Observed.Phase != model.PhaseReady || harness.runtime.startCount() != 1 {
 		t.Fatalf("second observed = %#v; workers=%#v", second.Observed, harness.runtime.snapshot())
 	}
-	// Three start sites fire while the desktop is down: the eager bootstrap and the pre- and post-poll
-	// StartDesktop fallbacks. Step one makes two failing attempts, step two one succeeding attempt.
 	if got := harness.desktop.startCount(); got != 4 {
 		t.Fatalf("Desktop starts = %d, want two failed attempts and one recovery plus the pre-poll fallback", got)
 	}
@@ -602,15 +596,13 @@ func TestDesktopBootstrapRecoversAfterTransientStartFailure(t *testing.T) {
 func TestStoppedDesktopPreservesResourceObservation(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	harness.desktop.status = model.DesktopStatus{} // stopped: engine unreachable
+	harness.desktop.status = model.DesktopStatus{}
 	harness.desktop.setStartError(errors.New("desktop unavailable"))
 
 	result, err := harness.controller.Step(context.Background())
 	if err == nil {
 		t.Fatal("expected the failed desktop start to surface an error")
 	}
-	// The host resource monitor reads physical RAM independent of Docker, so a stopped desktop must not
-	// zero it and trip the gate closed, blocking the StartDesktop bootstrap on re-enable (issue #66).
 	if result.Observed.ResourceGate.Blocked {
 		t.Fatalf("stopped desktop blocked the resource gate: %#v", result.Observed.ResourceGate)
 	}
@@ -724,8 +716,6 @@ func TestEnabledPoolShrinksThreeIdleWorkersToOneThroughTwoZeroPolls(t *testing.T
 func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	// Simulate a lowered cap after five idle workers started under a higher limit: WarmIdle=1 keeps
-	// one, so four must drain against MaximumConcurrentWorkers=2.
 	harness.controller.config.Resources.MaximumConcurrentWorkers = 2
 	harness.runtime.workers = []model.Worker{
 		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
@@ -766,8 +756,6 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 		t.Fatalf("first quiesce poll = %#v workers=%#v", first.Observed.Pools[0], harness.runtime.snapshot())
 	}
 
-	// Second step: quiescence confirms and four workers become eligible for retirement, but the cap
-	// must limit this Step to two deregisterRunner calls, deferring the other two.
 	second, err := harness.controller.Step(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -785,8 +773,6 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 		t.Fatalf("phase after capped step = %s, want still draining", second.Observed.Phase)
 	}
 
-	// Remaining steps: no step exceeds 2 deregistrations and the cumulative total lands on exactly 4.
-	// The step at which Phase reports Ready is deliberately not asserted.
 	const maxAdditionalSteps = 6
 	previousRemovals := countRemovals()
 	converged := false
@@ -823,20 +809,16 @@ func TestWorkerRetirementRotatesStartingWorkerToAvoidHeadOfLineBlocker(t *testin
 		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
 		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
 	}
-	// idle-1's deregistration always fails, simulating a persistent GitHub error for that one
-	// runner; every other runner's deregistration succeeds.
 	persistentErr := errors.New("persistent deregistration failure")
 	harness.controller.deps.ScaleSets = &runnerRemovalFailureClient{Client: harness.scaleSets, failRunnerID: 41, err: persistentErr}
 
 	if _, err := harness.controller.Step(context.Background()); err != nil {
 		t.Fatal(err)
-	} // first zero-capacity poll; not yet eligible for retirement
+	}
 
 	const maxSteps = 8
 	idle2Removed := false
 	for range maxSteps {
-		// Step returns the injected persistentErr by design, like a real retryable GitHub error; only
-		// an error other than the expected persistent one is unexpected here.
 		if _, err := harness.controller.Step(context.Background()); err != nil && !errors.Is(err, persistentErr) {
 			t.Fatal(err)
 		}
@@ -1621,8 +1603,6 @@ func TestFreshAdmissionSkipsNewlyOversizedStartAndContinuesSmallerPool(t *testin
 func TestFreshAdmissionJitterBoundsImmediateReruns(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	// Every read differs by a CPU fraction; odd reads fund one slot and even reads fund none, so each
-	// fresh admission declines a start the step's own plan admitted.
 	resources := &jitterResources{}
 	harness.controller.deps.Resources = resources
 	trace := &callTrace{}
@@ -1780,8 +1760,6 @@ func TestTransientScaleSetErrorUsesRetryPolicy(t *testing.T) {
 		if flaky.attemptCount() != 2 {
 			t.Fatalf("ensure attempts = %d", flaky.attemptCount())
 		}
-		// One transient failure means one policy backoff wait of Initial=1s, and inside the bubble
-		// that wait is the whole elapsed time of the Step.
 		if elapsed := time.Since(start); elapsed != time.Second {
 			t.Fatalf("retry backoff elapsed = %s, want one 1s policy wait", elapsed)
 		}
@@ -1968,14 +1946,10 @@ func TestStepProbesEngineMemoryOncePerVMLifecycle(t *testing.T) {
 		t.Fatalf("probe calls after second step = %d, want cached 1", probe.callCount())
 	}
 
-	// A desktop teardown recycles the VM: the cached probe must not validate
-	// the next VM, so a down step resets it and the next up step re-probes.
 	desktop.mu.Lock()
 	desktop.status = model.DesktopStatus{}
 	desktop.startErr = errors.New("start blocked for the test")
 	desktop.mu.Unlock()
-	// The blocked desktop start surfaces as a step error by design; only the
-	// probe accounting matters here.
 	_, _ = controller.Step(context.Background())
 	if probe.callCount() != 1 {
 		t.Fatalf("probe calls while engine down = %d, want no probe", probe.callCount())
@@ -2006,8 +1980,6 @@ func TestStepKeepsEngineMemoryProbeThroughUnknownDesktopStatus(t *testing.T) {
 		t.Fatalf("probe calls after first step = %d, want 1", probe.callCount())
 	}
 
-	// A failed status query is not a down observation, so the cache must survive: discarding it
-	// would leave the oversized budget unverified if the follow-up re-probe also failed.
 	desktop.mu.Lock()
 	desktop.statusErr = errors.New("status query timed out for the test")
 	desktop.mu.Unlock()
@@ -2016,8 +1988,6 @@ func TestStepKeepsEngineMemoryProbeThroughUnknownDesktopStatus(t *testing.T) {
 		t.Fatalf("cached probe after unknown status = %d, want the 8GiB probe retained", controller.engineMemoryTotal)
 	}
 
-	// With the cache retained, recovery must not re-probe, so a re-probe failure cannot strip
-	// the cross-check.
 	desktop.mu.Lock()
 	desktop.statusErr = nil
 	desktop.mu.Unlock()
@@ -2037,8 +2007,6 @@ func TestStepKeepsEngineMemoryProbeThroughUnknownDesktopStatus(t *testing.T) {
 
 func TestBudgetBasisStartBurstDoesNotDeflateFloorInput(t *testing.T) {
 	t.Parallel()
-	// Earlier starts already charge the static budget through the fresh worker inventory; deflating the
-	// host reading as well would let worker growth alone trip the binary floor mid-burst.
 	store := statepkg.NewMemoryStore()
 	now := time.Date(2026, 7, 9, 20, 0, 0, 0, time.UTC)
 	if err := store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now}); err != nil {
@@ -2049,8 +2017,6 @@ func TestBudgetBasisStartBurstDoesNotDeflateFloorInput(t *testing.T) {
 	cfg := validControllerConfig()
 	cfg.GitHub.Targets[0].WarmIdle = 3
 	cfg.Resources.WorkerMemoryBudget = config.ByteSize(36 << 30)
-	// 20GiB available against the 16GiB floor (25% of 64GiB): the 3x8GiB burst is admissible only if
-	// started workers are not also subtracted from the host reading.
 	controller, err := NewReconciler(cfg, "test-version", Dependencies{
 		ScaleSets:    scaleset.NewFake(),
 		Workers:      runtime,
@@ -2093,9 +2059,7 @@ type harness struct {
 	desktop    *testDesktop
 	scaleSets  *scaleset.Fake
 	jobs       *testJobLookup
-	// now is the fixture time captured at construction: real wall time outside a synctest bubble,
-	// the bubble clock (midnight UTC 2000-01-01) inside one, matching production's time.Now.
-	now time.Time
+	now        time.Time
 }
 
 func TestObservedStateRecordsWhyTheControllerDrainsAndClearsItOnRecovery(t *testing.T) {
@@ -2484,8 +2448,6 @@ func TestGenuinePollFailureRecordsStatisticsErrorWithUnderlyingCause(t *testing.
 	harness := newHarness(t, model.ModeEnabled)
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
-	// A forbidden classification is non-retryable (no backoff loop) and does not
-	// trigger the not-found recreate path, so the drain loop records it directly.
 	harness.scaleSets.Errors["statistics:1"] = &scaleset.Error{
 		Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "statistics",
 		Err: errors.New(`activity_id="act-123" github_request_id="req-xyz"`),
@@ -2511,8 +2473,6 @@ func TestGenuinePollFailureRecordsStatisticsErrorWithUnderlyingCause(t *testing.
 
 func TestPollSupersededConsultsOnlyTheResultError(t *testing.T) {
 	t.Parallel()
-	// The cadence watcher's cancellation sets the step cause for every queued result; a genuine
-	// failure from another pool must not inherit benign-supersession treatment from it.
 	if pollSuperseded(&scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "statistics", Err: errors.New("connection reset")}) {
 		t.Fatal("a genuine scale-set failure was classified as a benign supersession")
 	}
@@ -2555,7 +2515,6 @@ func (m staticResources) Snapshot(context.Context) (model.ResourceSnapshot, erro
 	return m.snapshot, m.err
 }
 
-// slowResources makes each sample take delay, so a synctest bubble clock gives Step a known wall duration.
 type slowResources struct {
 	ResourceMonitor
 	delay time.Duration
@@ -2617,8 +2576,6 @@ func (s *tracingScaleSet) RemoveRunner(ctx context.Context, poolID string, runne
 	return s.Client.RemoveRunner(ctx, poolID, runnerID)
 }
 
-// runnerRemovalFailureClient fails RemoveRunner for one runner ID and delegates every other call,
-// simulating one permanently stuck deregistration without a Fake field.
 type runnerRemovalFailureClient struct {
 	scaleset.Client
 	failRunnerID int64
@@ -2794,8 +2751,6 @@ func waitForSignal(t *testing.T, signal <-chan struct{}, message string) {
 	}
 }
 
-// requireStepStopped fails unless a Step the test canceled returned nil or the
-// cancellation itself.
 func requireStepStopped(t *testing.T, err error) {
 	t.Helper()
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -2988,8 +2943,6 @@ func (s *deadlineRecordingStateStore) lastDeadline() (time.Time, bool) {
 	return s.deadline, s.hasValue
 }
 
-// cancellingStateStore cancels the reconcile cycle from inside the observed write and reports
-// whether that write was still running on the cycle context.
 type cancellingStateStore struct {
 	StateStore
 	cancelCycle context.CancelFunc

@@ -61,7 +61,7 @@ func TestAdvertisedServiceCapacityRemainsMemoryBounded(t *testing.T) {
 	input := healthyInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 6
 	input.Config.GitHub.Targets[0].MaxCapacity = 6
-	input.Resources.AvailableMemoryBytes = 40 << 30 // 24 GiB above the floor funds three 8-GiB workers total.
+	input.Resources.AvailableMemoryBytes = 40 << 30
 
 	plan := BuildPlan(input)
 
@@ -142,8 +142,6 @@ func TestAdvertisedCapacityPendingHysteresisPreservesImmediateMultiSlotDecrease(
 		ID: "org", MaxCapacity: 0, CapacityAcknowledged: false,
 	}}
 	input.CapacityHysteresis = map[string]int{"org": 3}
-	// Three slots are in flight, but current headroom safely funds only one.
-	// The lower raw boundary must win over the pending hysteresis baseline.
 	input.Resources.AvailableMemoryBytes = 16*gibibyte + 2*8*gibibyte - 1
 
 	plan := BuildPlan(input)
@@ -493,7 +491,7 @@ func TestCPUBlockAndResumeHysteresis(t *testing.T) {
 func TestLegacyMemoryBlockedGateClearsImmediatelyOnValidLowCPU(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
-	input.Previous.ResourceGate = model.ResourceGateState{Blocked: true} // v0.1.7 persisted state had no reason.
+	input.Previous.ResourceGate = model.ResourceGateState{Blocked: true}
 	input.Resources.AvailableMemoryBytes = 20 << 30
 	input.Workers = []model.Worker{{ID: "idle", PoolID: "org", State: model.WorkerIdle}}
 
@@ -592,7 +590,7 @@ func TestResourceGateStateReasonJSONRoundTrip(t *testing.T) {
 func TestLowMemoryRetainsIdleWarmCapacityWithoutBlockingGate(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
-	input.Resources.AvailableMemoryBytes = 20 << 30 // Only 4 GiB remains above the 25% floor.
+	input.Resources.AvailableMemoryBytes = 20 << 30
 	input.Workers = []model.Worker{{ID: "idle", PoolID: "org", State: model.WorkerIdle}}
 	plan := BuildPlan(input)
 	if plan.Phase != model.PhaseReady || plan.ResourceGate.Blocked || plan.ResourceGate.HealthySince != nil {
@@ -662,7 +660,7 @@ func TestDormantLargeTargetDoesNotReduceOrdinaryAdmission(t *testing.T) {
 		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
 	})
 	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
-	input.Resources.AvailableMemoryBytes = 24 << 30 // Exactly one ordinary 8-GiB worker above the floor.
+	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
 	if len(plan.Start) != 1 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) {
@@ -683,7 +681,7 @@ func TestLargeTargetRequiresItsOwnMemoryHeadroom(t *testing.T) {
 		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
 	})
 	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
-	input.Resources.AvailableMemoryBytes = 39 << 30 // 23 GiB above the floor cannot fund CodeQL.
+	input.Resources.AvailableMemoryBytes = 39 << 30
 
 	plan := BuildPlan(input)
 	if plan.Phase != model.PhaseReady || plan.ResourceGate.Blocked || totalStarts(plan.Start) != 0 {
@@ -707,7 +705,7 @@ func TestMixedProfilesChargeExactMemory(t *testing.T) {
 		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
 	})
 	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
-	input.Resources.AvailableMemoryBytes = 48 << 30 // Exactly 8+24 GiB above the floor.
+	input.Resources.AvailableMemoryBytes = 48 << 30
 
 	plan := BuildPlan(input)
 	if len(plan.Start) != 2 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) || plan.Start[1] != (StartDecision{PoolID: "codeql", Count: 1}) {
@@ -726,7 +724,7 @@ func TestOversizedHighPriorityTargetDoesNotStarveSmallerTarget(t *testing.T) {
 		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
 	})
 	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
-	input.Resources.AvailableMemoryBytes = 24 << 30 // Only the ordinary 8-GiB profile fits.
+	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
 	if len(plan.Start) != 1 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) {
@@ -764,7 +762,7 @@ func TestUniformProfilesRetainSlotCompatibility(t *testing.T) {
 		ID: "personal", MaxCapacity: 1, WarmIdle: 1, Priority: 10,
 	})
 	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "personal", Ready: true})
-	input.Resources.AvailableMemoryBytes = 40 << 30 // Three uniform 8-GiB profiles above the floor.
+	input.Resources.AvailableMemoryBytes = 40 << 30
 
 	plan := BuildPlan(input)
 	if totalStarts(plan.Start) != 3 || plan.AdvertisedCapacity["org"] != 2 || plan.AdvertisedCapacity["personal"] != 1 {
@@ -1037,21 +1035,17 @@ func TestOrphanedBusyWorkerIsReportedAndPreserved(t *testing.T) {
 func TestBuildPlanStartsDesktopDespiteInvalidResourceObservation(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
-	input.Desktop = model.DesktopStatus{}      // desktop down: start is required
-	input.Resources = model.ResourceSnapshot{} // zeroed: resource gate fails closed
+	input.Desktop = model.DesktopStatus{}
+	input.Resources = model.ResourceSnapshot{}
 	plan := BuildPlan(input)
 	if !plan.StartDesktop || plan.Phase != model.PhaseStarting {
 		t.Fatalf("blocked resource gate suppressed the desktop start: StartDesktop=%v phase=%s", plan.StartDesktop, plan.Phase)
 	}
-	// The gate still fails closed -- it governs worker scheduling, which only runs
-	// once the desktop is up. StartDesktop is exempt so re-enable can recover.
 	if !plan.ResourceGate.Blocked {
 		t.Fatalf("expected the zeroed observation to still block the gate: %#v", plan.ResourceGate)
 	}
 }
 
-// budgetInput mirrors a live 3-pool host: 2GiB default workers, a static budget above the worst-case
-// reservation sum, and low AvailablePhysical that would clamp the legacy host-basis slot math.
 func budgetInput() PlanInput {
 	input := healthyInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 12
@@ -1079,8 +1073,6 @@ func TestBudgetBasisAdvertisesFullPoolMaxAcrossHeterogeneousPools(t *testing.T) 
 
 	plan := BuildPlan(input)
 
-	// Worst-case reservations 8*2GiB + 2*4GiB + 2*4GiB = 32GiB fit the 36GiB budget, while the host
-	// snapshot (17GiB available, 15% floor) would fund only 3 legacy slots.
 	if plan.AdvertisedCapacity["default"] != 8 || plan.AdvertisedCapacity["build"] != 2 || plan.AdvertisedCapacity["review"] != 2 {
 		t.Fatalf("advertised = %#v, want full pool max 8/2/2", plan.AdvertisedCapacity)
 	}
@@ -1111,8 +1103,6 @@ func TestBudgetBasisSubtractsAllActiveWorkersUpFrontWithoutDoubleCounting(t *tes
 
 	plan := BuildPlan(input)
 
-	// 8GiB budget minus 3 active 2GiB reservations funds exactly one start. Counting the idle worker
-	// again would fund zero; not subtracting busy workers up front would fund two.
 	if got := totalStarts(plan.Start); got != 1 {
 		t.Fatalf("starts = %d, want exactly 1", got)
 	}
@@ -1126,8 +1116,6 @@ func TestBudgetBasisSubtractsAllActiveWorkersUpFrontWithoutDoubleCounting(t *tes
 
 func TestBudgetBasisChargesWorkersTheMemoryLimitTheyWereStartedWith(t *testing.T) {
 	t.Parallel()
-	// Two workers started under the previous 4GiB profile outlive a restart onto 2GiB. Reserving the
-	// current profile would undercharge 4GiB of the 8GiB budget and fund two starts the VM cannot hold.
 	input := budgetInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 4
 	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
@@ -1150,8 +1138,6 @@ func TestBudgetBasisChargesWorkersTheMemoryLimitTheyWereStartedWith(t *testing.T
 
 func TestBudgetBasisChargesMixedProfileWorkersEachTheirOwnLimit(t *testing.T) {
 	t.Parallel()
-	// Each worker charges its own reservation: 4GiB and 1GiB reported limits, plus the 2GiB profile for the
-	// worker with none, leaving 1GiB of the 8GiB budget, short of a further 2GiB start.
 	input := budgetInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 4
 	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
@@ -1175,8 +1161,6 @@ func TestBudgetBasisChargesMixedProfileWorkersEachTheirOwnLimit(t *testing.T) {
 
 func TestBudgetBasisFallsBackToTheProfileWhenNoStartedLimitIsReported(t *testing.T) {
 	t.Parallel()
-	// A limitless container, or one whose limit could not be read, reports no
-	// memory limit. Those workers must keep reserving the effective profile.
 	input := budgetInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 4
 	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
@@ -1189,7 +1173,6 @@ func TestBudgetBasisFallsBackToTheProfileWhenNoStartedLimitIsReported(t *testing
 
 	plan := BuildPlan(input)
 
-	// 8GiB budget minus 2 profile reservations of 2GiB funds exactly two starts.
 	if got := totalStarts(plan.Start); got != 2 {
 		t.Fatalf("starts = %d, want 2 from the unchanged profile fallback", got)
 	}
@@ -1199,8 +1182,6 @@ func TestBudgetBasisFloorGateBlocksNewStartsAndGrowthWhenHostMemoryCritical(t *t
 	t.Parallel()
 	input := budgetInput()
 	input.Config.GitHub.Targets[0].WarmIdle = 4
-	// 9GiB available is at or below the 15% floor of 64GiB (9.6GiB): the backstop stops new
-	// starts and advertised growth but holds the previously acknowledged capacity.
 	input.Resources.AvailableMemoryBytes = 9 << 30
 	input.Previous.Pools = []model.PoolObservation{{ID: "default", MaxCapacity: 3, CapacityAcknowledged: true}}
 
@@ -1219,8 +1200,6 @@ func TestBudgetBasisFloorGateBlocksNewStartsAndGrowthWhenHostMemoryCritical(t *t
 
 func TestBudgetBasisFloorGateIsNotTrippedByWorkerDrivenMemoryDrop(t *testing.T) {
 	t.Parallel()
-	// 17GiB available mirrors the Phase 1 measured minimum under full worker
-	// load: worker-driven vmmem growth alone must never reach the floor.
 	input := budgetInput()
 	input.Previous.Pools = []model.PoolObservation{{ID: "default", MaxCapacity: 3, CapacityAcknowledged: true}}
 
@@ -1276,8 +1255,6 @@ func TestBudgetClampsToProbedEngineMemoryWithProblem(t *testing.T) {
 
 	plan := BuildPlan(input)
 
-	// Effective budget clamps from the configured 36GiB to the probed 8GiB:
-	// growth affords (8GiB - 0.5GiB margin) / 2GiB = 3 slots.
 	if plan.AdvertisedCapacity["default"] != 3 {
 		t.Fatalf("advertised = %d, want probe-clamped 3", plan.AdvertisedCapacity["default"])
 	}
@@ -1321,7 +1298,7 @@ func TestMemoryClampSignalFiresOnLegacyHostBasisToo(t *testing.T) {
 	input := healthyInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 6
 	input.Config.GitHub.Targets[0].MaxCapacity = 6
-	input.Resources.AvailableMemoryBytes = 40 << 30 // funds 2 advertised slots of 6
+	input.Resources.AvailableMemoryBytes = 40 << 30
 
 	plan := BuildPlan(input)
 
