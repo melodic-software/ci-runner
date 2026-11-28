@@ -193,8 +193,6 @@ func TestDoctorAdvisoryPendingRebootWarnsWithoutDegradingExitCode(t *testing.T) 
 	}
 }
 
-// verifyingGamingHost answers Verify, which fakeGamingHost refuses; doctor is the one caller
-// that legitimately verifies.
 type verifyingGamingHost struct {
 	inventory    host.GamingInventory
 	verification host.GamingVerification
@@ -430,8 +428,6 @@ func TestListenerAcknowledgementGraceBudgetsAFullRetryEnvelopePerConvergenceLeg(
 		t.Fatalf("listener acknowledgement grace = %s, want %s", got, want)
 	}
 
-	// Every retry-policy term must widen the window: a poll exhausting any of them is still
-	// legitimately retrying.
 	for _, test := range []struct {
 		name   string
 		mutate func(*config.Config)
@@ -440,8 +436,6 @@ func TestListenerAcknowledgementGraceBudgetsAFullRetryEnvelopePerConvergenceLeg(
 		{name: "larger-backoff-maximum", mutate: func(c *config.Config) {
 			c.GitHub.Retry.Maximum = config.Duration{Duration: 2 * time.Minute}
 		}},
-		// Jitter is applied after the backoff base is capped at Maximum, so a
-		// policy-compliant wait can exceed bare Maximum.
 		{name: "positive-jitter", mutate: func(c *config.Config) { c.GitHub.Retry.JitterRatio = 0.2 }},
 		{name: "longer-request-timeout", mutate: func(c *config.Config) {
 			c.GitHub.RequestTimeout = config.Duration{Duration: 2 * time.Minute}
@@ -498,7 +492,6 @@ func TestDoctorAllowsOnlyBoundedListenerAcknowledgementTransition(t *testing.T) 
 		wantMarker string
 	}{
 		{name: "within-grace", transition: now.Add(-15 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
-		// The one benign busy-fleet lag on record (alignment audit D4), pinned as an absolute case.
 		{name: "benign-busy-fleet-lag", transition: now.Add(-129 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
 		{name: "at-grace", transition: now.Add(-grace), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
 		{name: "past-grace", transition: now.Add(-grace - time.Second), wantCode: ExitDegraded, wantMarker: "[FAIL] github-listener/organization"},

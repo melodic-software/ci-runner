@@ -48,8 +48,6 @@ func (h *ControlHandler) Handle(ctx context.Context, request control.Request) co
 		return control.ErrorResponse(request.RequestID, "invalid-request", err)
 	}
 	if request.Operation == control.OperationGoroutineDump {
-		// Answered before status, which reads observed state under the state
-		// lock a wedged controller may be holding.
 		path, err := h.reconciler.writeGoroutineDump(ctx, "control-request", time.Now())
 		if err != nil {
 			return control.ErrorResponse(request.RequestID, "goroutine-dump-error", err)
@@ -94,7 +92,6 @@ func (h *ControlHandler) Handle(ctx context.Context, request control.Request) co
 		response.ForceStopTargets = toControlForceStopTargets(actual)
 		return response
 	case control.OperationShutdown:
-		// Continue through the two-phase shutdown reservation below.
 	}
 	if status.ProcessID != request.Shutdown.ExpectedProcessID || status.Version != request.Shutdown.ExpectedVersion {
 		return control.ErrorResponse(request.RequestID, "shutdown-state-changed", errors.New("controller process identity changed after shutdown preflight; shutdown was not accepted"))

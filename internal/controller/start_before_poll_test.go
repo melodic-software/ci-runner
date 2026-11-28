@@ -141,8 +141,6 @@ func TestPrePollRefreshFailureAdvertisesZeroCapacity(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	refreshErr := errors.New("pre-poll Docker inventory failed")
-	// Bootstrap inventory + two freshStartAllowed lists around the warm start,
-	// then the dedicated pre-poll refresh.
 	harness.runtime.listErr = refreshErr
 	harness.runtime.listErrAt = 4
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)

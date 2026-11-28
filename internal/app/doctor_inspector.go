@@ -20,12 +20,8 @@ import (
 
 const maximumDoctorACLEntries = 100_000
 
-// defaultElevatedProbeTimeout is sized for a person answering a UAC prompt, so it sits far above
-// controller.localProbeTimeout; controller.elevatedProbeTimeout overrides it per host.
 const defaultElevatedProbeTimeout = 2 * time.Minute
 
-// errElevatedProbeTimedOut names which deadline expired; a bare DeadlineExceeded cannot, and the
-// probe reports whatever cause its context carries.
 var errElevatedProbeTimedOut = errors.New("elevated host probe did not complete within its deadline, which spans answering the Administrator UAC prompt")
 
 type doctorACLVerifier interface {
@@ -162,8 +158,6 @@ func (i *LocalDoctorInspector) Inspect(ctx context.Context, request DoctorInspec
 	return append(checks, i.bitLockerCheck(ctx, request))
 }
 
-// bitLockerCheck runs last: it can block on a person answering UAC, and every other result is
-// recorded before the prompt takes the screen.
 func (i *LocalDoctorInspector) bitLockerCheck(ctx context.Context, request DoctorInspection) DoctorCheck {
 	switch {
 	case !request.IncludeElevated:
@@ -183,7 +177,6 @@ func (i *LocalDoctorInspector) bitLockerCheck(ctx context.Context, request Docto
 	return DoctorCheck{Name: "bitlocker", Healthy: true, Detail: "secret volume is fully encrypted and protection is on"}
 }
 
-// probe gives each check its own deadline so one check cannot spend another's budget.
 func (i *LocalDoctorInspector) probe(ctx context.Context) (context.Context, context.CancelFunc) {
 	return budgetedProbe(ctx, i.Config.Controller.LocalProbeTimeout.Duration, host.ErrProbeTimedOut)
 }
@@ -203,8 +196,6 @@ func budgetedProbe(ctx context.Context, budget time.Duration, cause error) (cont
 	return context.WithTimeoutCause(ctx, budget, cause)
 }
 
-// pendingRebootCheck is advisory: updates install but never auto-reboot while a session exists,
-// so a pending reboot is expected until the next drain window.
 func (i *LocalDoctorInspector) pendingRebootCheck() DoctorCheck {
 	check := DoctorCheck{Name: "pending-os-reboot", Advisory: true}
 	if i.PendingReboot == nil {

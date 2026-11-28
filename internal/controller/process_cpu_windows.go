@@ -10,6 +10,7 @@ func processCPUSeconds() float64 {
 		return 0
 	}
 	// Kernel and user times are durations in 100ns units, not dates, so Filetime.Nanoseconds does not apply.
+	// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesstimes
 	ticks := uint64(kernel.HighDateTime)<<32 | uint64(kernel.LowDateTime)
 	ticks += uint64(user.HighDateTime)<<32 | uint64(user.LowDateTime)
 	return float64(ticks) / 1e7

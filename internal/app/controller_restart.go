@@ -63,8 +63,6 @@ func (a *Application) stopController(ctx context.Context, restart bool) int {
 		return ExitRuntime
 	}
 	defer func() {
-		// Closing this observation handle cannot change a completed lifecycle
-		// decision, so preserve the command's existing exit-code semantics.
 		_ = handle.Close()
 	}()
 	restartRequestID := status.RestartRequestID
@@ -108,8 +106,6 @@ func (a *Application) stopController(ctx context.Context, restart bool) int {
 	exitCode, err := handle.Wait(ctx)
 	if err != nil {
 		writef(a.errOut, "wait for controller exit: %v\n", err)
-		// The wait ended without the drain completing; capture the controller's
-		// goroutines while its control plane may still answer.
 		dumpContext, cancelDump := a.localProbeContext(context.WithoutCancel(ctx))
 		path, dumpErr := a.dependencies.Control.GoroutineDump(dumpContext)
 		cancelDump()
@@ -133,8 +129,6 @@ func (a *Application) stopController(ctx context.Context, restart bool) int {
 	cancelReceipt()
 	receiptVerified := receiptErr == nil && receipt.SchemaVersion == 1 && !receipt.CompletedAt.IsZero() &&
 		receipt.RequestID == restartRequestID && receipt.ProcessID == status.ProcessID && receipt.Version == status.Version
-	// A verified receipt, not the exit code, authorizes the task start: the receipt is written only
-	// after a complete drain, while an external termination can clobber the exit code.
 	if exitCode != ControllerRestartExitCode {
 		if receiptVerified {
 			writef(a.out, "Controller exited with code %d instead of dedicated restart code %d, but the exact durable completion receipt is verified; starting the scheduled task.\n", exitCode, ControllerRestartExitCode)
@@ -164,8 +158,8 @@ func (a *Application) stopController(ctx context.Context, restart bool) int {
 	return a.startControllerTaskAndWait(ctx, buildinfo.Version, status.ProcessID)
 }
 
-// startControllerTaskAndWait retries the task up to four times: with MultipleInstances=IgnoreNew,
-// a /Run while the prior instance is still finishing is a silent no-op.
+// startControllerTaskAndWait retries up to four times: with MultipleInstances=IgnoreNew, a /Run while the prior
+// instance is still finishing is a silent no-op. https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-multipleinstances
 func (a *Application) startControllerTaskAndWait(ctx context.Context, expectedVersion string, previousProcessID uint32) int {
 	interval := a.dependencies.Config.Controller.ShutdownPollInterval.Duration
 	timeout := a.dependencies.Config.Controller.StartupTimeout.Duration

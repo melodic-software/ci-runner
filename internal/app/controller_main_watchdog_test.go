@@ -23,8 +23,7 @@ func desktopLifecycleConfig(requestTimeout, backoffMax time.Duration, maxAttempt
 		},
 		Resources:     config.Resources{MaximumConcurrentWorkers: maxConcurrentWorkers},
 		DockerDesktop: config.DockerDesktop{StartTimeout: config.Duration{Duration: desktopStart}, StopTimeout: config.Duration{Duration: desktopStop}},
-		// Matches the recommended production default.
-		WorkerImage: config.WorkerImage{PullTimeout: config.Duration{Duration: 20 * time.Minute}},
+		WorkerImage:   config.WorkerImage{PullTimeout: config.Duration{Duration: 20 * time.Minute}},
 	}
 }
 
@@ -53,8 +52,6 @@ func TestReconcileStepTimeoutClearsConfiguredRetryBudget(t *testing.T) {
 			cfg := githubRetryConfig(tc.requestTO, tc.backoffMax, tc.maxAttempts, tc.targets, tc.maxConcurrentWorkers)
 			cfg.GitHub.Retry.JitterRatio = tc.jitterRatio
 			got := reconcileStepTimeout(cfg, tc.maxConcurrentWorkers)
-			// The watchdog must strictly exceed the worst-case Step: target sweep, JIT, and retirement
-			// retry loops, each a full jittered retry budget.
 			ops := reconcileStepOpsPerTarget*tc.targets + reconcileStepJITOpsPerWorker*tc.maxConcurrentWorkers + reconcileStepRetirementOpsPerWorker*tc.maxConcurrentWorkers
 			maxJitteredBackoff := tc.backoffMax + time.Duration(float64(tc.backoffMax)*tc.jitterRatio)
 			budget := time.Duration(ops*tc.maxAttempts) * (tc.requestTO + maxJitteredBackoff)
@@ -86,8 +83,6 @@ func TestReconcileStepTimeoutAccountsForJitteredBackoff(t *testing.T) {
 		t.Fatalf("reconcileStepTimeout with jitterRatio=1 = %s, want > jitterRatio=0 baseline %s", got, baseline)
 	}
 
-	// At jitterRatio=1 each backoff doubles to 2x Maximum, scaled by the 1.5x margin. JIT ops sit at
-	// reconcileStepJITBudgetFloorWorkers, since maxConcurrentWorkers=1 is below it.
 	ops := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
 	extraRetryBudget := time.Duration(ops*attempts) * backoffMax
 	wantDelta := extraRetryBudget + extraRetryBudget/2
@@ -95,7 +90,6 @@ func TestReconcileStepTimeoutAccountsForJitteredBackoff(t *testing.T) {
 		t.Fatalf("reconcileStepTimeout delta across jitterRatio 0->1 = %s, want exactly %s", diff, wantDelta)
 	}
 
-	// The watchdog must clear one worst-case jittered attempt.
 	worstCaseJitteredAttempt := requestTO + 2*backoffMax
 	if got <= worstCaseJitteredAttempt {
 		t.Fatalf("reconcileStepTimeout = %s, want > single worst-case jittered attempt delay %s", got, worstCaseJitteredAttempt)
@@ -115,7 +109,6 @@ func TestReconcileStepTimeoutIncludesRetirementRetryBudget(t *testing.T) {
 	cfg := githubRetryConfig(requestTO, backoffMax, attempts, targets, maxConcurrentWorkers)
 	got := reconcileStepTimeout(cfg, maxConcurrentWorkers)
 
-	// Retirement must add to the target sweep and JIT starts; JIT ops sit at the floor here.
 	preFixOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers)
 	preFixRetryBudget := time.Duration(preFixOps*attempts) * (requestTO + backoffMax)
 	preFixGithubBudget := preFixRetryBudget + preFixRetryBudget/2
@@ -125,7 +118,6 @@ func TestReconcileStepTimeoutIncludesRetirementRetryBudget(t *testing.T) {
 
 	fullOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
 	fullRetryBudget := time.Duration(fullOps*attempts) * (requestTO + backoffMax)
-	// desktopStart/desktopStop are 0, so the only desktop-category term is the image-pull budget.
 	want := fullRetryBudget + fullRetryBudget/2 + reconcileStepWorkerImagePullBudget(cfg)
 	if got != want {
 		t.Fatalf("reconcileStepTimeout = %s, want exactly %s (target sweep + JIT starts + retirements + registration checks, all margined 1.5x, plus the configured image-pull term)", got, want)
@@ -145,7 +137,6 @@ func TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget(t *testing.T) 
 	cfg := githubRetryConfig(requestTO, backoffMax, attempts, targets, maxConcurrentWorkers)
 	got := reconcileStepTimeout(cfg, maxConcurrentWorkers)
 
-	// Registration checks must add to the sweep, JIT starts, and retirements; JIT ops sit at the floor.
 	preFixOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers
 	preFixRetryBudget := time.Duration(preFixOps*attempts) * (requestTO + backoffMax)
 	preFixGithubBudget := preFixRetryBudget + preFixRetryBudget/2
@@ -155,7 +146,6 @@ func TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget(t *testing.T) 
 
 	fullOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
 	fullRetryBudget := time.Duration(fullOps*attempts) * (requestTO + backoffMax)
-	// desktopStart/desktopStop are 0, so the only desktop-category term is the image-pull budget.
 	want := fullRetryBudget + fullRetryBudget/2 + reconcileStepWorkerImagePullBudget(cfg)
 	if got != want {
 		t.Fatalf("reconcileStepTimeout = %s, want exactly %s (target sweep + JIT starts + retirements + registration checks, all margined 1.5x, plus the configured image-pull term)", got, want)
@@ -174,14 +164,12 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 
 	got := reconcileStepTimeout(smallGitHubRetryCfg, 1)
 
-	// The watchdog must clear the GitHub-only budget by two Starts plus one Stop at full timeout.
 	desktopWorstCase := reconcileStepDesktopStartAttempts*startTimeout + stopTimeout
 	if got < githubOnlyBudget+desktopWorstCase {
 		t.Fatalf("reconcileStepTimeout = %s, want >= github-only budget %s + desktop worst case %s (= %s)",
 			got, githubOnlyBudget, desktopWorstCase, githubOnlyBudget+desktopWorstCase)
 	}
 
-	// The watchdog must never be shorter than one policy-compliant desktop start.
 	if got <= startTimeout {
 		t.Fatalf("reconcileStepTimeout = %s, want > single desktop StartTimeout %s", got, startTimeout)
 	}
@@ -260,7 +248,6 @@ func TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride(t *testing.T) {
 	const attempts = 6
 	const targets = 1
 	const staticCap = 1
-	// The override must exceed the JIT floor, or both sides floor to the same value and show no delta.
 	const override = reconcileStepJITBudgetFloorWorkers + 50
 
 	cfg := githubRetryConfig(requestTO, backoffMax, attempts, targets, staticCap)
@@ -271,8 +258,6 @@ func TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride(t *testing.T) {
 		t.Fatalf("reconcileStepTimeout with effectiveMaxConcurrentWorkers=%d (override) = %s, want > effectiveMaxConcurrentWorkers=%d (static cap) budget %s", override, overrideBudget, staticCap, staticBudget)
 	}
 
-	// Only JIT ops scale with the override; retirement and registration checks stay on the static
-	// cap, and the static side of the delta is anchored at the JIT floor.
 	jitOpsDelta := reconcileStepJITOpsPerWorker * (override - reconcileStepJITBudgetFloorWorkers)
 	wantDelta := time.Duration(jitOpsDelta*attempts) * (requestTO + backoffMax)
 	wantDelta = wantDelta + wantDelta/2
@@ -300,8 +285,6 @@ func TestReconcileStepTimeoutIncludesIdleConfirmationWindowBudget(t *testing.T) 
 		t.Fatalf("reconcileStepTimeout delta across Drain.IdleConfirmationWindow 0->%s = %s, want exactly %s (%d workers)", idleConfirmationWindow, diff, wantDelta, maxConcurrentWorkers)
 	}
 
-	// Concretely: a small GitHub retry budget must not let the watchdog trip
-	// mid-drain on a policy-compliant idle-confirmation wait.
 	if got <= idleConfirmationWindow {
 		t.Fatalf("reconcileStepTimeout = %s, want > single idle-confirmation window %s", got, idleConfirmationWindow)
 	}
@@ -319,14 +302,12 @@ func TestReconcileStepTimeoutBudgetsBothIdleConfirmationRemovalPathsAdditively(t
 
 	got := reconcileStepTimeout(cfg, maxConcurrentWorkers)
 
-	// Worst case: both idle-confirmation budgets spent back to back in one Step.
 	singlePathBudget := time.Duration(maxConcurrentWorkers) * idleConfirmationWindow
 	bothPathsWorstCase := 2 * singlePathBudget
 	if got <= bothPathsWorstCase {
 		t.Fatalf("reconcileStepTimeout = %s, want > both-paths worst case %s (a Step spending both this Step's registered-retirement and unregistered-removal idle-confirmation budgets must not be cancelled mid-drain)", got, bothPathsWorstCase)
 	}
 
-	// The single-path floor holds pre- and post-fix; the 2x assertion above is the meaningful one.
 	if got <= singlePathBudget {
 		t.Fatalf("reconcileStepTimeout = %s, want > single-path idle-confirmation budget %s", got, singlePathBudget)
 	}
@@ -435,8 +416,6 @@ func TestReconcileStepTimeoutIncludesNotFoundRecoveryOpsPerTarget(t *testing.T) 
 	oneTarget := reconcileStepTimeout(githubRetryConfig(requestTO, backoffMax, attempts, 1, maxConcurrentWorkers), maxConcurrentWorkers)
 	twoTargets := reconcileStepTimeout(githubRetryConfig(requestTO, backoffMax, attempts, 2, maxConcurrentWorkers), maxConcurrentWorkers)
 
-	// Each additional target adds reconcileStepOpsPerTarget more retryable
-	// operations, margined 1.5x, same as the golden-path delta tests above.
 	perTargetOps := time.Duration(reconcileStepOpsPerTarget*attempts) * (requestTO + backoffMax)
 	wantDelta := perTargetOps + perTargetOps/2
 	if diff := twoTargets - oneTarget; diff != wantDelta {

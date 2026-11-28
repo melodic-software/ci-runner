@@ -68,8 +68,6 @@ func (p BackoffPolicy) delay(attempt int, err error) time.Duration {
 }
 
 func cryptoJitter(base time.Duration, ratio float64) time.Duration {
-	// Draw uniformly from [-ratio,+ratio]. A crypto source avoids shared PRNG
-	// state and correlated clients; failure safely falls back to no jitter.
 	const buckets = int64(1_000_001)
 	n, err := cryptorand.Int(cryptorand.Reader, big.NewInt(buckets))
 	if err != nil {

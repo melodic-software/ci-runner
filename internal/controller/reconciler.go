@@ -22,8 +22,6 @@ import (
 
 var ErrUnsafeObservedState = errors.New("observed state could not be loaded; refusing to reconcile persistent scale-set identities")
 
-// maxImmediateReruns bounds a Step's reruns for host readings that changed a fresh admission: memory
-// hovering at a slot boundary can flip it on every read. The final attempt skips the start and polls.
 const maxImmediateReruns = 3
 
 var (
@@ -59,8 +57,6 @@ type Reconciler struct {
 	version string
 	deps    Dependencies
 
-	// stepMu serializes side effects; stateMu guards short-lived control state and capacityMu the
-	// pending-capacity map. Neither may be held across an adapter call or listener poll.
 	stepMu     sync.Mutex
 	stateMu    sync.Mutex
 	capacityMu sync.Mutex
@@ -73,38 +69,21 @@ type Reconciler struct {
 	shuttingDown      bool
 	pendingCapacity   map[string]int
 
-	// engineMemoryTotal caches the engine VM MemTotal for the current VM lifecycle. Only step() touches
-	// it, under stepMu; the poll-cadence goroutine gets a copy in pollCadenceState.
-	engineMemoryTotal uint64
-	// inputIdle is read once per Step, under stepMu, so input arriving mid-Step cannot flip an
-	// admission already planned; the poll-cadence goroutine reads its own.
-	inputIdle *time.Duration
-	// finalAdmissionAttempt is set by Step, under stepMu, once its resource-driven reruns are spent.
+	engineMemoryTotal     uint64
+	inputIdle             *time.Duration
 	finalAdmissionAttempt bool
 
-	// registrationCheckCursor rotates which idle workers get their registration verified past
-	// registrationCheckCap. Only step() touches it, under stepMu, so it needs no other lock.
 	registrationCheckCursor uint64
 
-	// retirementCursor rotates which plan.Remove worker is tried first, so a persistently failing
-	// deregistration cannot starve the rest. Only step() touches it, under stepMu.
 	retirementCursor uint64
 
-	// staleHandshakeCycles counts consecutive step() outcomes that superseded a poll or deferred retirement
-	// as stale. Past handshakeStaleCycleLimit, ensure opens a new message session with a nil prior.
 	staleHandshakeCycles int
 	reregisterListeners  bool
 
-	// heartbeat holds the UnixNano HeartbeatAt of the last persisted observed
-	// state; WatchHeartbeat reads it without taking any reconciler lock.
-	heartbeat atomic.Int64
-	// lastTickNanos holds the wall duration of the previous Step, published in the next observed state.
+	heartbeat     atomic.Int64
 	lastTickNanos atomic.Int64
-	// capLogged is the interactive-cap state last written to the log. Step and the poll-cadence
-	// goroutine both report through it, so each transition is logged once.
-	capLogged atomic.Int32
-	// gateLogged is the resource-gate state last written to the log, shared the same way.
-	gateLogged atomic.Int32
+	capLogged     atomic.Int32
+	gateLogged    atomic.Int32
 }
 
 const handshakeStaleCycleLimit = 3
@@ -239,13 +218,9 @@ func (r *Reconciler) Step(ctx context.Context) (result ReconcileResult, resultEr
 		cancel(nil)
 
 		if errors.Is(cause, errReconcileInputsChanged) && ctx.Err() == nil {
-			// Re-run immediately; waiting the normal reconciliation interval could leave stale nonzero
-			// capacity visible for an entire long poll.
 			continue
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			// Keep any NewWorkBlocked / observed checkpoint the inner step already produced, so the failure
-			// streak can still restart a wedged process after a canceled startup inventory (#277).
 			return result, ctxErr
 		}
 		if cause != nil && err == nil {
@@ -295,23 +270,15 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 	desired, err := r.deps.State.LoadDesired(ctx)
 	var desiredLoadErr error
 	if errors.Is(err, statepkg.ErrNotFound) {
-		// Missing local intent fails safe. Provisioning may create an initial
-		// desired file, but it must never overwrite one after installation.
 		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now}
 		if err := r.deps.State.SaveDesired(ctx, desired); err != nil {
-			// Nothing was reconciled: a persistent state-directory failure here is globally blocking, so
-			// the exit escalation must see it as such.
 			return ReconcileResult{NewWorkBlocked: true}, fmt.Errorf("initialize desired state: %w", err)
 		}
 	} else if err != nil {
-		// A desired-state read failure must fail capacity closed. Preserve the file as evidence and continue
-		// with transient disabled intent so any listener can acknowledge zero capacity.
 		desiredLoadErr = fmt.Errorf("load desired state: %w", err)
 		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now}
 	}
 	if r.ShuttingDown() {
-		// Process replacement drains transiently without changing the user's
-		// persisted intent. The replacement process can resume that intent.
 		desired.Mode = model.ModeDisabled
 		desired.TemporaryCapacityOverride = nil
 	}
@@ -334,8 +301,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			if quarantineErr := quarantiner.QuarantineObserved(ctx); quarantineErr != nil {
 				return ReconcileResult{NewWorkBlocked: true}, errors.Join(ErrUnsafeObservedState, err, quarantineErr)
 			}
-			// Preserve the corrupt source until SaveObserved replaces it, and reconstruct the scale set solely
-			// to advertise zero. No worker or Desktop lifecycle mutation is allowed in this pass.
 			observedLoadErr = err
 			previous = model.ObservedState{}
 			recoveryOnly = true
@@ -375,7 +340,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 
 	observationFailed := observedTransientLoadErr
 	r.inputIdle = r.readInputIdle()
-	// Seed from the checkpoint so a transition across a controller restart is still logged.
 	r.capLogged.CompareAndSwap(capStateUnknown, capStateOf(previous.Presence.InteractiveCapActive))
 	r.gateLogged.CompareAndSwap(gateStateUnknown, gateStateOf(previous.ResourceGate))
 	r.noteInteractiveCap(ctx, PlanInput{Config: r.config, Desired: desired, InputIdle: r.inputIdle}, now)
@@ -384,8 +348,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		observationFailed = true
 		record("power-monitor-error", "power observation failed; new work is blocked", "", true, powerErr)
 	}
-	// No deadline of its own: the Step watchdog bounds this watcher, and a per-request deadline would
-	// expire it during a normal multi-attempt listener poll (RetryValue can span minutes).
 	watchContext, stopWatch := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
 	go func(watchedDesired model.DesiredState, watchedPower model.PowerSnapshot, forcedZero bool) {
@@ -403,8 +365,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		record("desktop-status-error", "Docker Desktop status failed; new work is blocked", "", true, desktopErr)
 	}
 
-	// A known stopped/unreachable engine cannot answer Docker inventory calls, so enabled mode must
-	// bootstrap Desktop first. An unknown Desktop status or power state still fails closed.
 	if desired.Mode == model.ModeEnabled && desktopStatusKnown && powerErr == nil {
 		_, powerAllowed := evaluatePowerGate(previous.PowerGate, power, r.config.Power, now)
 		if powerAllowed && (!desktop.DesktopRunning || !desktop.EngineReachable) {
@@ -447,11 +407,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			workers = latest
 		}
 	}
-	// Host RAM/CPU readings do not depend on Docker: keep a valid observation while the desktop is known
-	// down, since an invalid one would block the StartDesktop bootstrap that re-enable depends on.
 	desktopKnownDown := desktopStatusKnown && !desktop.DesktopRunning && !desktop.EngineReachable
 	if observationFailed && !desktopKnownDown {
-		resources = model.ResourceSnapshot{} // invalid observation fails closed in BuildPlan
+		resources = model.ResourceSnapshot{}
 	}
 	jobStateKnown := true
 	if enriched, lookupErr := r.enrichWorkerJobs(ctx, workers); lookupErr != nil {
@@ -513,8 +471,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		r.clearStaleHandshake()
 	}
 
-	// Plan from the last authoritative statistics and send that capacity with this poll. A withdrawal
-	// rerun carries the in-flight baseline so it holds a still-affordable remainder.
 	provisional := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: r.pendingCapacitySnapshot(), Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
@@ -563,16 +519,12 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			}
 		}
 	}
-	// Pre-poll start succeeded but the follow-up refresh failed: zero every advertised slot so a
-	// transient Docker listing failure cannot acknowledge new work without worker visibility.
 	if prePollRefreshFailed {
 		for poolID := range pollPlan.AdvertisedCapacity {
 			pollPlan.AdvertisedCapacity[poolID] = 0
 		}
 	}
 	if superseded(ctx) {
-		// The pre-poll work ran on a canceled context; its problems describe the cancellation, not the
-		// host, and the rerun replaces this pass before any checkpoint would be read.
 		return ReconcileResult{}, context.Cause(ctx)
 	}
 	checkpoint := r.pollCheckpoint(previous, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
@@ -582,8 +534,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 	)
 	if containsReadyPool(pools) {
 		checkpointErr := r.persistPollCheckpoint(ctx, checkpoint)
-		// Bounded by the Step watchdog. A per-request deadline would expire this cadence watcher
-		// during a normal multi-attempt poll retry sequence.
 		pollWatchContext, stop := context.WithCancel(ctx)
 		stopPollWatch = stop
 		pollWatchDone = make(chan pollCadenceResult, 1)
@@ -645,8 +595,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		if result.err != nil {
 			pool.Ready = false
 			if pollSuperseded(result.err) {
-				// The cadence watcher cancels the open poll on purpose when safety inputs change and Step
-				// reruns; that context.Canceled is routine control flow, not a scale-set failure.
 				continue
 			}
 			record("scale-set-statistics-error", safeScaleSetMessage("poll", result.err), pool.TargetID, scaleset.Retryable(result.err), result.err)
@@ -678,12 +626,8 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			r.noteStaleHandshake()
 		}
 		if errors.Is(cause, errReconcileInputsChanged) {
-			// Step reruns immediately; a checkpoint here would overwrite the
-			// in-flight advertised/pending capacity the rerun is meant to carry.
 			return ReconcileResult{}, cause
 		}
-		// No serving checkpoint ran (no ready pool, or a canceled poll with no problems): persist degraded
-		// so a wedged ensure or Statistics call cannot keep observed.json looking healthy.
 		if len(operationProblems) == 0 {
 			operationProblems = append(operationProblems, problem(time.Now().UTC(), "reconcile-canceled", "reconciliation was canceled before a serving checkpoint; new work is blocked", "", true))
 		}
@@ -700,8 +644,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		record("reconcile-checkpoint-error", "controller heartbeat checkpoint failed during the listener poll", "", true, cadenceResult.checkpointErr)
 	}
 
-	// Refresh after capacity was advertised: an assignment accepted just before zero capacity must be
-	// observed as busy and protected before any conditional removal.
 	if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
 		if latest, listErr := r.deps.Workers.List(ctx); listErr != nil {
 			jobStateKnown = false
@@ -718,8 +660,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		}
 	}
 
-	// Verify only exact, job-free idle identities: a missing registration marks unusable capacity, and
-	// lookup errors and active workers stay preserved. Checks are capped and rotated per Step.
 	if jobStateKnown {
 		var candidates []int
 		for index := range workers {
@@ -779,13 +719,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		}
 	}
 
-	// Cap deregisterRunner calls at the watchdog's per-Step budget (MaximumConcurrentWorkers) and defer
-	// the rest: plan.Remove's idle-worker count is not bounded by that cap.
 	retirementDeregistrationCap := max(r.config.Resources.MaximumConcurrentWorkers, 1)
 	retirementDeregistrations := 0
 
-	// Rotate which plan.Remove worker is tried first each Step, so one persistently failing
-	// deregistration cannot spend the budget every Step and starve the workers behind it.
 	removalOrder := make([]int, len(plan.Remove))
 	if n := len(removalOrder); n > 0 {
 		start := int(r.retirementCursor % uint64(n))
@@ -944,9 +880,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 	})
 	alignAdvertisedCapacity(postPlan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if superseded(ctx) {
-		// Inputs changed after the poll-time check: the remaining calls ran on a canceled context, so a
-		// degraded checkpoint here would report the cancellation as a host failure. Return before
-		// the pool loop clears pending capacity, so the rerun still holds this poll's in-flight value.
 		if staleThisStep {
 			r.noteStaleHandshake()
 		}
@@ -972,8 +905,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			DesiredWorkers:            postPlan.DesiredWorkers[target.ID], UpdatedAt: updatedAt,
 		})
 	}
-	// A log line (not a problem) keeps the routine legacy-basis clamp from flipping the fleet
-	// phase while still leaving a queryable trail.
 	for _, target := range r.config.GitHub.Targets {
 		if postPlan.MemoryClamped[target.ID] {
 			note("memory-clamped-capacity", "the memory term or host-floor backstop clamped worker starts or advertised capacity below host and pool limits", target.ID)
@@ -1042,8 +973,6 @@ func alignAdvertisedCapacity(planned map[string]int, acknowledged map[string]int
 	}
 }
 
-// probeEngineMemory probes at most once per VM lifecycle: after Desktop and engine are up, and again
-// after any down observation. An UNKNOWN status keeps the cache; a probe failure only warns.
 func (r *Reconciler) probeEngineMemory(ctx context.Context, desktopStatusKnown bool, desktop model.DesktopStatus, note func(code, message, poolID string)) {
 	if r.config.Resources.WorkerMemoryBudget == 0 {
 		return
@@ -1098,8 +1027,6 @@ func (r *Reconciler) statistics(ctx context.Context, target config.Target, ident
 	if !scaleset.IsKind(err, scaleset.ErrorNotFound) {
 		return scaleset.Statistics{}, identity, err
 	}
-	// The persisted scale set was deleted externally. Recreate this host's own
-	// identity, then retry the statistics call once through normal backoff.
 	recreated, ensureErr := r.ensure(ctx, target, nil)
 	if ensureErr != nil {
 		return scaleset.Statistics{}, identity, errors.Join(err, ensureErr)
@@ -1181,8 +1108,6 @@ func (r *Reconciler) rememberDrainCapacity(poolID string, capacity int) {
 	r.drainCapacity[poolID] = capacity
 }
 
-// seedPendingCapacity records the affordable remainder an open listener poll must hold after a
-// withdrawal supersession, so a rerun cannot re-advertise capacity the host no longer funds.
 func (r *Reconciler) seedPendingCapacity(capacity map[string]int) {
 	r.capacityMu.Lock()
 	defer r.capacityMu.Unlock()
@@ -1277,8 +1202,6 @@ func (r *Reconciler) executePlannedStarts(
 				record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
 				break
 			}
-			// JIT creation is a network operation. Re-read every safety and admission input immediately
-			// before the irreversible container start.
 			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, decision.PoolID, pools, previous, desired, power, resources, desktop, *reservedMemory)
 			if admissionErr != nil || safetyChanged {
 				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
@@ -1304,8 +1227,6 @@ func (r *Reconciler) executePlannedStarts(
 				SeccompProfile: r.config.SeccompProfileForTarget(decision.PoolID),
 			})
 			if startErr != nil {
-				// Start is intentionally not retried: it may have created a running
-				// container before returning an error. The next inventory reconciles it.
 				record("worker-start-error", "one-job worker start failed; inventory will reconcile before retry", decision.PoolID, true, startErr)
 				if !RunnerStartMayBeActive(startErr) {
 					cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
@@ -1375,8 +1296,6 @@ func (r *Reconciler) freshStartAllowed(
 	}
 	workers = enriched
 
-	// The host monitor may lag this Step's starts: the legacy basis reserves their profiles against it,
-	// while the budget basis already charges them and must not deflate the floor reading.
 	if r.config.Resources.WorkerMemoryBudget == 0 {
 		resources.AvailableMemoryBytes = availableAfterMemoryReservation(resources.AvailableMemoryBytes, reservedMemory)
 	}
@@ -1393,7 +1312,6 @@ func (r *Reconciler) freshStartAllowed(
 	if reservedMemory > 0 || r.finalAdmissionAttempt || (resources == baselineResources && desktop == baselineDesktop) {
 		return false, false, nil
 	}
-	// Only a decline the baseline readings would have admitted means the changed readings matter.
 	input.Resources, input.Desktop = baselineResources, baselineDesktop
 	return false, plansStart(BuildPlan(input), poolID), nil
 }
@@ -1447,8 +1365,6 @@ const ObservedPersistTimeout = 5 * time.Second
 // A new detached persist call site therefore has to raise this count.
 const StepDetachedPersistDrain = 3 * ObservedPersistTimeout
 
-// persistObserved writes observed state on a context detached from cycle cancellation, bounded by
-// its own timeout, so the degraded phase and problems explaining a cancellation still land.
 func (r *Reconciler) persistObserved(ctx context.Context, observed model.ObservedState) error {
 	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), ObservedPersistTimeout)
 	defer cancel()
@@ -1471,8 +1387,6 @@ func (r *Reconciler) persistPollCheckpoint(ctx context.Context, observed model.O
 			AcknowledgementPendingAge: observed.HeartbeatAt.Sub(pool.UpdatedAt), AcknowledgementPendingAgeValid: acknowledgementAgeValid,
 		})
 	}
-	// Publish gauges only after the durable checkpoint lands so telemetry cannot
-	// claim CapacityAcknowledged diverged from observed.json on a save failure.
 	r.deps.Telemetry.RecordCapacityCheckpoint(ctx, observed.HeartbeatAt, pools)
 	return nil
 }
@@ -1492,8 +1406,6 @@ func capStateOf(active bool) int32 {
 	return capStateReleased
 }
 
-// noteInteractiveCap logs a change of interactive-cap state, so cap-active intervals can be
-// rebuilt from the controller log without a live host status.
 func (r *Reconciler) noteInteractiveCap(ctx context.Context, input PlanInput, now time.Time) {
 	active := interactiveCapActive(input)
 	if r.capLogged.Swap(capStateOf(active)) == capStateOf(active) {
@@ -1531,8 +1443,6 @@ func gateStateOf(gate model.ResourceGateState) int32 {
 	}
 }
 
-// noteResourceGate logs a change of resource-gate state or blocking reason with the sample that
-// caused it. observed.json keeps only the latest sample, so this line is the durable record.
 func (r *Reconciler) noteResourceGate(ctx context.Context, gate model.ResourceGateState, resources model.ResourceSnapshot, now time.Time) {
 	state := gateStateOf(gate)
 	if r.gateLogged.Swap(state) == state {
@@ -1577,13 +1487,10 @@ func sameAdmissionIntent(left, right model.DesiredState) bool {
 	return *left.TemporaryCapacityOverride == *right.TemporaryCapacityOverride
 }
 
-// superseded reports that this pass was canceled because its inputs changed; Step reruns it at once.
 func superseded(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), errReconcileInputsChanged)
 }
 
-// pollSuperseded reports whether a listener poll error is the controller's own designed supersession.
-// Only the result's own error counts: the shared step cause must not mask another pool's failure.
 func pollSuperseded(err error) bool {
 	return errors.Is(err, context.Canceled)
 }
@@ -1616,9 +1523,6 @@ func containsActiveWorker(workers []model.Worker) bool {
 	return false
 }
 
-// gamingTeardownConfirmed gates gaming teardown. A pool still holding assignments cannot reach two
-// zero-assignment confirmations, because gaming starts no worker for them, so its acknowledged zero
-// suffices; the fresh inventory check that follows still defers teardown while any worker is active.
 func gamingTeardownConfirmed(targets []config.Target, pools []PoolSnapshot, acknowledged map[string]bool, confirmations map[string]int) bool {
 	for _, target := range targets {
 		if !acknowledged[target.ID] || (confirmations[target.ID] < 2 && findPool(pools, target.ID).TotalAssignedJobs == 0) {
@@ -1628,8 +1532,6 @@ func gamingTeardownConfirmed(targets []config.Target, pools []PoolSnapshot, ackn
 	return true
 }
 
-// mayHaveManagedWorkers is false only when Desktop and its engine are both known stopped. Every
-// unknown or contradictory state still requires inventory and fails closed without it.
 func mayHaveManagedWorkers(desktop model.DesktopStatus, statusKnown bool) bool {
 	return !statusKnown || desktop.DesktopRunning || desktop.EngineReachable
 }

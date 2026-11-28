@@ -23,8 +23,6 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
-		// Inside the bubble the window is sized to a few cadence ticks rather than the production
-		// minute; only their ratio matters.
 		harness.controller.config.Controller.ReconcileInterval.Duration = 100 * time.Millisecond
 		harness.controller.config.Resources.CPUHysteresisWindow.Duration = 300 * time.Millisecond
 		now := harness.now
@@ -42,8 +40,6 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 			result, _ := harness.controller.Step(context.Background())
 			done <- result
 		}()
-		// Wait for the zero-capacity listener poll to durably block; by then the
-		// recovery-start checkpoint has been written.
 		synctest.Wait()
 
 		checkpoint, err := harness.store.LoadObserved(context.Background())
@@ -53,8 +49,6 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		if checkpoint.ResourceGate.HealthySince == nil || !checkpoint.ResourceGate.HealthySince.Equal(now) {
 			t.Fatalf("healthy recovery start was not checkpointed before the long poll: %#v", checkpoint.ResourceGate)
 		}
-		// Blocking on done lets the bubble auto-advance the cadence ticker past
-		// the hysteresis window, firing recovery without a manual clock advance.
 		result := <-done
 		if result.Observed.Phase != model.PhaseReady || result.Observed.ResourceGate.Blocked {
 			t.Fatalf("resource gate did not recover: %#v", result.Observed)
@@ -100,8 +94,6 @@ func TestPowerRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
-		// Window sized to a few cadence ticks of bubble time (see the resource
-		// recovery test); only the window/interval ratio is under test here.
 		harness.controller.config.Controller.ReconcileInterval.Duration = 100 * time.Millisecond
 		harness.controller.config.Power.StableACWindow.Duration = 300 * time.Millisecond
 		harness.controller.config.Power.Policy = config.PowerACOnly
@@ -123,8 +115,6 @@ func TestPowerRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 			done <- result
 		}()
 		synctest.Wait()
-		// Blocking on done lets the cadence ticker advance the bubble clock past
-		// the stable-AC window, firing recovery without a manual clock advance.
 		result := <-done
 		if result.Observed.Phase != model.PhaseReady {
 			t.Fatalf("power gate did not recover: %#v", result.Observed)
@@ -207,7 +197,6 @@ func TestPollCadenceLogsInteractiveCapActivationOnce(t *testing.T) {
 			codes = append(codes, event.Code)
 		}
 	}
-	// The cadence watcher logs the activation when it sees it, before withdrawing capacity.
 	if fmt.Sprint(codes) != "[interactive-cap-activated listener-poll-superseded]" {
 		t.Fatalf("cap and poll events = %v, want activation logged once before the poll restart", codes)
 	}
@@ -251,7 +240,6 @@ func TestPollCadenceLogsResourceGateBlockOnce(t *testing.T) {
 			codes = append(codes, event.Code)
 		}
 	}
-	// The cadence watcher logs the block when it sees it, before withdrawing capacity.
 	if fmt.Sprint(codes) != "[resource-gate-blocked listener-poll-superseded]" {
 		t.Fatalf("gate and poll events = %v, want block logged once before the poll restart", codes)
 	}
@@ -324,15 +312,11 @@ func TestHeartbeatCheckpointDoesNotRestartStableLongPoll(t *testing.T) {
 			_, err := harness.controller.Step(ctx)
 			done <- err
 		}()
-		// Wait for the stable listener poll to durably block, then discard the
-		// initial reconcile checkpoint so only cadence-driven saves remain.
 		synctest.Wait()
 		for len(notifying.saved) > 0 {
 			<-notifying.saved
 		}
 
-		// Blocking here lets the cadence ticker fire; a heartbeat past the
-		// initial checkpoint proves the loop ran without a manual clock advance.
 		checkpoint := waitForObserved(t, notifying.saved, func(observed model.ObservedState) bool {
 			return observed.HeartbeatAt.After(now)
 		}, "heartbeat was not checkpointed on the reconcile cadence")
@@ -445,8 +429,6 @@ func TestPendingZeroToOneCapacityHoldsInsideMemoryBandBeforeAcknowledgement(t *t
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// With an 8 GiB worker and 25% increase margin, 26 GiB available is the
-	// first-slot upper boundary above the 16 GiB reserve floor.
 	resources := &mutableResources{snapshot: model.ResourceSnapshot{
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 26 << 30, CPUUtilizationPercent: 10,
 	}}
@@ -466,8 +448,6 @@ func TestPendingZeroToOneCapacityHoldsInsideMemoryBandBeforeAcknowledgement(t *t
 		<-notifying.saved
 	}
 
-	// Move below the growth threshold but remain above the raw one-slot
-	// boundary. The in-flight one is the hysteresis state until this poll acks.
 	resources.set(model.ResourceSnapshot{
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 25 << 30, CPUUtilizationPercent: 10,
 	})
@@ -575,8 +555,6 @@ func TestSupersededListenerPollIsNotRecordedAsStatisticsError(t *testing.T) {
 	}()
 	waitForSignal(t, blocking.entered, "memory-funded listener poll did not begin")
 
-	// Withdraw memory below the advertised capacity: watchPollCadence cancels the open long poll and
-	// Step reruns. The canceled poll must not surface as a scale-set failure.
 	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10})
 
 	select {
@@ -707,8 +685,6 @@ func TestPendingWithdrawalRerunPreservesRawAffordableRemainder(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 8 GiB worker, 16 GiB reserve floor (25% of 64 GiB), 25% increase margin: 34 GiB available
-	// affords two slots from scratch, so the pending poll starts by advertising 2.
 	resources := &mutableResources{snapshot: model.ResourceSnapshot{
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 34 << 30, CPUUtilizationPercent: 10,
 	}}
@@ -722,8 +698,6 @@ func TestPendingWithdrawalRerunPreservesRawAffordableRemainder(t *testing.T) {
 	}()
 	waitForSignal(t, blocking.entered, "pending zero-to-two listener poll did not begin")
 
-	// 25 GiB available raw-affords one slot but sits inside the fresh-growth dead band, so a rerun that
-	// forgets the in-flight baseline collapses to 0 instead of holding the pending slot.
 	resources.set(model.ResourceSnapshot{
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 25 << 30, CPUUtilizationPercent: 10,
 	})
@@ -733,7 +707,6 @@ func TestPendingWithdrawalRerunPreservesRawAffordableRemainder(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("pending withdrawal did not restart the listener poll")
 	}
-	// [2 1] means the rerun held the raw-affordable remainder, while [2 0] means it collapsed to zero.
 	if got := blocking.capacitiesSnapshot(); fmt.Sprint(got) != "[2 1]" {
 		t.Fatalf("advertised capacities = %v, want [2 1]", got)
 	}
@@ -801,8 +774,6 @@ func TestFailedLongPollPreservesCadenceAcknowledgementTransitionAge(t *testing.T
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
-		// Cadence ticks re-checkpoint the still-pending pool during the age advance; the transition
-		// timestamp must survive them and the eventual poll failure.
 		harness.controller.config.Controller.ReconcileInterval.Duration = 10 * time.Second
 		started := harness.now
 		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
@@ -835,8 +806,6 @@ func TestFailedLongPollPreservesCadenceAcknowledgementTransitionAge(t *testing.T
 		if !transitionAt.Equal(started) {
 			t.Fatalf("transition started at %s, want %s", transitionAt, started)
 		}
-		// Age the clock past the transition so a bug that resets UpdatedAt to
-		// now would diverge from started, then fail the poll.
 		time.Sleep(30 * time.Second)
 		close(blocking.release)
 		got := <-done
@@ -923,7 +892,6 @@ func TestMemoryFundingSlotsHonorsStaticBudget(t *testing.T) {
 	if got := memoryAffordableAdvertisedCapacity(advertised, resources, workers, cfg, 40<<30)["org"]; got != 3 {
 		t.Fatalf("budget-affordable capacity = %d, want 3", got)
 	}
-	// Without the budget, 20 GiB available against a 16 GiB floor funds zero 8 GiB slots.
 	cfg.Resources.WorkerMemoryBudget = 0
 	if !advertisedCapacityExceedsMemoryFunding(advertised, resources, workers, cfg, 0) {
 		t.Fatal("host-headroom mode did not withdraw unfundable advertised capacity")
@@ -982,8 +950,6 @@ func (s *notifyingStateStore) SaveObserved(ctx context.Context, observed model.O
 	return nil
 }
 
-// checkpointParkingRecorder parks the reconcile goroutine inside the matching recorder call. Gauges
-// publish after the durable save, so a test woken by SaveObserved would race the recorder.
 type checkpointParkingRecorder struct {
 	telemetry.Recorder
 	matches  func([]telemetry.CapacityCheckpointPool) bool
@@ -1017,8 +983,6 @@ func (r *checkpointParkingRecorder) RecordCapacityCheckpoint(ctx context.Context
 	}
 }
 
-// Callers release once the parked state has been observed and defer a second call, so a failed
-// assertion unwinds instead of wedging until the package timeout.
 func (r *checkpointParkingRecorder) release() {
 	r.releases.Do(func() { close(r.released) })
 }

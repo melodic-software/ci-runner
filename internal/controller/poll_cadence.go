@@ -20,21 +20,15 @@ type pollCadenceState struct {
 	operationProblems []model.Problem
 	forcedZero        bool
 	checkpointErr     error
-	// engineMemoryTotal is a by-value snapshot of the reconciler's cached
-	// probe; the cadence goroutine must not read the mutable field.
 	engineMemoryTotal uint64
 }
 
 type pollCadenceResult struct {
 	observed      model.ObservedState
 	checkpointErr error
-	// superseded is true when this watcher canceled the open listener poll
-	// because advertised capacity had to be withdrawn or restored from zero.
-	superseded bool
+	superseded    bool
 }
 
-// pollCheckpoint persists local liveness and gate progress without claiming that an
-// in-flight listener capacity change has already been acknowledged.
 func (r *Reconciler) pollCheckpoint(
 	previous model.ObservedState,
 	pools []PoolSnapshot,
@@ -104,8 +98,6 @@ func (r *Reconciler) controllerCost() model.ControllerCost {
 	}
 }
 
-// pendingCapacitySnapshot returns the last unacknowledged capacity per pool a superseded poll
-// had in flight, so the rerun holds that remainder instead of re-evaluating it as fresh growth.
 func (r *Reconciler) pendingCapacitySnapshot() map[string]int {
 	r.capacityMu.Lock()
 	defer r.capacityMu.Unlock()
@@ -200,15 +192,6 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 				if ctx.Err() == nil {
 					result.checkpointErr = checkpointErr
 				}
-				// Restarting the poll is reserved for changes the open listener poll
-				// must not outlive: a withdrawal below the advertised capacity fails
-				// closed immediately, and a pool leaving zero restores availability
-				// without waiting out the long poll. A nonzero capacity that merely
-				// grows tracks the memory-headroom slot estimate, which oscillates
-				// around worker-size boundaries; canceling for those moves restarts
-				// the poll faster than it can complete and starves the worker-start
-				// phase behind it, so the larger capacity waits for the next poll.
-				// Start admission re-verifies live memory before every container.
 				withdrawn := capacityDecreased(state.advertised, plan.AdvertisedCapacity) ||
 					advertisedCapacityExceedsMemoryFunding(state.advertised, resources, workers, r.config, state.engineMemoryTotal)
 				restored := capacityRestoredFromZero(state.advertised, plan.AdvertisedCapacity)
@@ -306,8 +289,6 @@ func memoryAffordableAdvertisedCapacity(advertised map[string]int, resources mod
 	return result
 }
 
-// memoryFundingSlots reports how many default-profile worker slots the current memory basis
-// can still fund. Budget mode counts reserved active workers plus slots from the static remainder.
 func memoryFundingSlots(resources model.ResourceSnapshot, workers []model.Worker, cfg config.Config, engineMemoryTotal uint64) int {
 	gate := evaluateMemoryBasis(PlanInput{
 		Config: cfg, Workers: workers, Resources: resources, EngineMemoryTotalBytes: engineMemoryTotal,
