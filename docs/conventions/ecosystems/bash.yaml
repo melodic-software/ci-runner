@@ -1,11 +1,3 @@
-# Shell in this repository. Contract and schema:
-# https://github.com/melodic-software/claude-code-plugins/tree/main/docs/contracts/ecosystem-commands
-# The two CI lanes: ShellCheck with standards' .shellcheckrc and no severity filter
-# (.github/workflows/pr-require-checks.yml:95-108; the ci-workflows shellcheck composite's run.sh
-# passes --rcfile, falling back to standards' file when the repository has none, and sets
-# --severity only when asked; locally STANDARDS_DIR names a standards checkout, else the ghq root), and shfmt -d with the .editorconfig style
-# (pr-require-checks.yml:110-121). Both run and either failure fails the command. Commands run
-# from the repository root.
 enabled: true
 globs: ["*.sh", "*.bash"]
 project-discovery: []
@@ -17,4 +9,4 @@ code-fix-cmd: null
 opt-in: "shellcheck always applies to shell files; shfmt reads the shell style in .editorconfig"
 install-hint: "shellcheck at the version ci-workflows' shellcheck action pins: https://github.com/koalaman/shellcheck/releases | shfmt at the version ci-workflows' shfmt action pins: https://github.com/mvdan/sh/releases"
 gates: []
-notes: "test-cmd is CI's test-policy-contracts node step (pr-require-checks.yml:317), because .github/scripts/verify-existing-release.test.cjs runs .github/scripts/verify-existing-release.sh. CI's build-worker-image job also runs scripts/verify-worker-image.sh and the worker/*.sh scripts inside a built image (pr-require-checks.yml:418-449); that needs a Docker daemon, so no record runs it."
+notes: "test-cmd is CI's test-policy-contracts node step (pr-require-checks.yml:259), because .github/scripts/verify-existing-release.test.cjs runs .github/scripts/verify-existing-release.sh. CI's build-worker-image job also runs scripts/verify-worker-image.sh and the worker/*.sh scripts inside a built image (pr-require-checks.yml:360-391); that needs a Docker daemon, so no record runs it."

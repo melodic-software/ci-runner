@@ -1,7 +1,3 @@
-# The tag and multi-platform index digest are intentionally both pinned. The
-# official image is Ubuntu 24.04 and contains the exact runner binary named by
-# the tag. This line is the runner pin's single source: Dependabot rewrites it,
-# and scripts/ReleasePinSources.ps1 reads it for every release check.
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 
 ARG POWERSHELL_VERSION=7.6.9
@@ -13,14 +9,6 @@ USER root
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Keep the compatibility layer deliberately small. Versioned language runtimes
-# belong in their official setup actions so hosted and self-hosted workflows use
-# the same declarations. PowerShell is installed from Microsoft's checksummed
-# release asset because it is not in Ubuntu's first-party repository. The
-# GitHub CLI is installed from its checksummed official release asset at the
-# hosted-image manifest version; Ubuntu's archive carries a years-stale gh.
-# bubblewrap and socat are fleet-only: the Claude review lanes need them and
-# hosted Ubuntu 24.04 lacks them (docs/worker-image.md).
 RUN apt-get update \
  && apt-get install --yes --no-install-recommends \
       bubblewrap \
@@ -67,8 +55,6 @@ COPY --chmod=0555 worker/job-completed.sh /usr/local/libexec/ci-runner-job-compl
 COPY --chmod=0555 worker/capture-cgroup.sh /usr/local/libexec/ci-runner-capture-cgroup
 COPY --chmod=0555 worker/entrypoint.sh /usr/local/bin/ci-runner-entrypoint
 
-# actions/setup-dotnet otherwise selects /usr/share/dotnet on Linux. Keep SDK,
-# global-tool, and NuGet writes inside the disposable non-root runner home.
 ENV DOTNET_INSTALL_DIR=/home/runner/.dotnet \
     DOTNET_ROOT=/home/runner/.dotnet \
     NUGET_PACKAGES=/home/runner/.nuget/packages \
@@ -78,16 +64,9 @@ ENV DOTNET_INSTALL_DIR=/home/runner/.dotnet \
     ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/libexec/ci-runner-job-completed.sh \
     ImageOS=ubuntu24
 
-# No base-image labels: Dependabot rewrites only the FROM line, and release
-# provenance records the resolved base digest.
 LABEL org.opencontainers.image.source="https://github.com/melodic-software/ci-runner" \
       org.opencontainers.image.description="Ephemeral one-job GitHub Actions worker for ci-runner"
 
-# The upstream user is uid/gid 1001 and has passwordless sudo, matching the
-# official Actions runner container. The controller must not override this,
-# mount host paths, attach devices, expose the Docker socket, or use privileged
-# mode. It supplies the one-job JIT configuration only through the documented
-# ACTIONS_RUNNER_INPUT_JITCONFIG environment variable.
 USER runner
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/local/bin/ci-runner-entrypoint"]

@@ -20,7 +20,6 @@ function release(version, ageDays, body = "") {
   };
 }
 
-// Calls Get-RunnerAdoptionCandidates with the repository defaults (3 days, 7 for a major).
 function candidates(pinned, releases) {
   const command = [
     ". $env:PIN_SOURCES",
