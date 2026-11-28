@@ -238,8 +238,6 @@ func TestJSONLogSinkCloseRemainsBoundedWhenFileWorkerNeverRecovers(t *testing.T)
 	sink.writeTimeout = 10 * time.Millisecond
 	sink.closeTimeout = 10 * time.Millisecond
 
-	// Keep the worker stalled for the remainder of the test. Close must not
-	// rely on the test eventually releasing this injected storage stall.
 	sink.mu.Lock()
 	if err := sink.Write(context.Background(), controller.LogEvent{Code: "permanent-stall"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("stalled write error = %v, want deadline exceeded", err)
@@ -304,8 +302,6 @@ func TestJSONLogSinkHealthReportsQueueTimeoutWithoutBlocking(t *testing.T) {
 	sink.closeTimeout = 2 * time.Millisecond
 	sink.mu.Lock()
 
-	// One request stalls in the worker and the next queue-capacity requests
-	// fill the buffer. Each caller returns on its own delivery deadline.
 	for range structuredLogQueueCapacity + 1 {
 		_ = sink.Write(context.Background(), controller.LogEvent{Code: "fill-queue"})
 	}

@@ -121,8 +121,6 @@ func (s *JSONLogSink) Write(ctx context.Context, event controller.LogEvent) erro
 	request := structuredLogWriteRequest{event: event, result: make(chan error, 1)}
 
 	for {
-		// Hold the lifecycle lock only around a nonblocking send, so Close can take the
-		// writer lock and start its deadline even when worker and queue are stalled.
 		s.lifecycle.RLock()
 		if s.closed {
 			s.lifecycle.RUnlock()
@@ -185,14 +183,13 @@ func (s *JSONLogSink) write(event controller.LogEvent) error {
 		event.At = now
 	}
 	record := struct {
-		At       time.Time `json:"at"`
-		Code     string    `json:"code"`
-		Message  string    `json:"message"`
-		Cause    string    `json:"cause,omitempty"`
-		Source   string    `json:"source,omitempty"`
-		PoolID   string    `json:"poolId,omitempty"`
-		WorkerID string    `json:"workerId,omitempty"`
-		// ResourceGate holds only closed-vocabulary reasons, numbers, and times, so it needs no redaction.
+		At           time.Time                         `json:"at"`
+		Code         string                            `json:"code"`
+		Message      string                            `json:"message"`
+		Cause        string                            `json:"cause,omitempty"`
+		Source       string                            `json:"source,omitempty"`
+		PoolID       string                            `json:"poolId,omitempty"`
+		WorkerID     string                            `json:"workerId,omitempty"`
 		ResourceGate *controller.ResourceGateLogFields `json:"resourceGate,omitempty"`
 	}{
 		At: event.At.UTC(), Code: redactLogValue(event.Code), Message: redactLogValue(event.Message),
@@ -206,8 +203,6 @@ func (s *JSONLogSink) write(event controller.LogEvent) error {
 	}
 	if len(encoded) > maximumStructuredLogEvent {
 		record.Code = truncateLogValue(record.Code, 256)
-		// Message and Cause each cap at a quarter of the ceiling so the worst case,
-		// with the small fields and JSON overhead, fits after the single retry below.
 		record.Message = truncateLogValue(record.Message, maximumStructuredLogEvent/4)
 		record.Cause = truncateLogValue(record.Cause, maximumStructuredLogEvent/4)
 		record.Source = truncateLogValue(record.Source, 256)

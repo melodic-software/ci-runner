@@ -16,8 +16,6 @@ const completeResourceEvidence = `{
   "io": {"readBytes": 2000000000, "writeBytes": 5500000000}
 }`
 
-// legacyResourceEvidence is the exact schema-version-1 shape older worker
-// images write; a controller upgrade must keep adopting it.
 const legacyResourceEvidence = `{
   "schemaVersion": 1,
   "source": "cgroup-v2",
@@ -56,11 +54,9 @@ func TestParseResourceEvidenceKeepsLegacySchemaReadable(t *testing.T) {
 	if evidence.CPU.UsageMicroseconds != nil || evidence.CPU.ThrottledPeriods != 7 {
 		t.Fatalf("legacy resource evidence = %#v", evidence)
 	}
-	// v1 never captured usage: telemetry must see it as uncaptured, not zero.
 	if missing := evidence.uncapturedFields(); len(missing) != 1 || missing[0] != resourceEvidenceUsageField {
 		t.Fatalf("legacy uncaptured fields = %v", missing)
 	}
-	// A re-persisted v1 record must stay byte-compatible with v1 readers.
 	content, err := marshalResourceEvidence(evidence)
 	if err != nil {
 		t.Fatal(err)

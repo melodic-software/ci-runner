@@ -264,13 +264,11 @@ func (r *Runtime) List(ctx context.Context) ([]model.Worker, error) {
 		worker, inspectErr := r.workerFromContainer(ctx, item.ID, item.Labels, string(item.State), item.Created)
 		if inspectErr != nil {
 			r.opts.OnError(inspectErr)
-			worker.State = model.WorkerStarting // unknown state is never assumed idle
+			worker.State = model.WorkerStarting
 		}
 		workers = append(workers, worker)
 		adopted = append(adopted, metadataFromLabels(item.ID, item.Labels))
 	}
-	// Persist every active/exited managed container as adopted before retention
-	// is allowed to inspect the catalog or any watcher can finalize a container.
 	if err := r.opts.Artifacts.AdoptAndCleanup(ctx, adopted); err != nil {
 		err = fmt.Errorf("adopt workers before artifact cleanup: %w", err)
 		r.opts.OnError(err)
@@ -370,8 +368,6 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	if _, err := r.engine.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		attached.Close()
 		attachedClosed = true
-		// ContainerStart is not transactional: the engine may have started the process,
-		// so force-removal could cancel a job. Watch it and let inventory reconcile.
 		r.ensureWatch(created.ID, &wait)
 		return model.Worker{}, &controller.WorkerStartError{Err: fmt.Errorf("start worker container: %w", err), RunnerMayBeActive: true}
 	}
@@ -379,15 +375,11 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	if err := writeJITConfiguration(attached.Conn, jit); err != nil {
 		attached.Close()
 		attachedClosed = true
-		// The runner may have received a complete line before the stream reported
-		// an error. Never force-remove an ambiguity after ContainerStart.
 		return model.Worker{}, &controller.WorkerStartError{Err: err, RunnerMayBeActive: true}
 	}
 	if err := attached.CloseWrite(); err != nil {
 		attached.Close()
 		attachedClosed = true
-		// CloseWrite may fail after EOF reached the entrypoint. The container is
-		// already watched and must be treated as potentially assigned.
 		return model.Worker{}, &controller.WorkerStartError{Err: fmt.Errorf("close JIT configuration stream: %w", err), RunnerMayBeActive: true}
 	}
 	attached.Close()
@@ -395,8 +387,6 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	return model.Worker{ID: created.ID, AdapterID: created.ID, PoolID: request.PoolID, Name: request.Name, RunnerID: runnerID, State: model.WorkerStarting, StartedAt: startedAt, MemoryLimitBytes: int64(request.Limits.Memory)}, nil
 }
 
-// workerSecurityOpt returns nil for Docker's built-in default profile, or the
-// inline seccomp option for a named embedded profile.
 func workerSecurityOpt(profile string) ([]string, error) {
 	if profile == "" {
 		return nil, nil
@@ -486,8 +476,6 @@ func (r *Runtime) ensureImage(ctx context.Context) error {
 	} else if !cerrdefs.IsNotFound(err) {
 		return fmt.Errorf("inspect pinned worker image: %w", err)
 	}
-	// The caller's deadline is the generously sized reconcile Step watchdog, so a
-	// stalled registry pull needs its own bound to fail fast.
 	pullCtx, cancel := context.WithTimeout(ctx, r.opts.ImagePullTimeout)
 	defer cancel()
 	pull, err := r.engine.ImagePull(pullCtx, r.opts.Image, client.ImagePullOptions{Platforms: []ocispec.Platform{{OS: "linux", Architecture: "amd64"}}})
@@ -519,8 +507,6 @@ func (r *Runtime) workerFromContainer(ctx context.Context, id string, labels map
 		worker.State = model.WorkerExited
 		return worker, nil
 	}
-	// Read the limit before the state probe: a worker whose state read fails still
-	// counts active and must carry it. An unreadable limit reserves the pool profile.
 	memoryLimit, memoryErr := r.readWorkerMemoryLimit(ctx, id)
 	worker.MemoryLimitBytes = memoryLimit
 	state, err := r.readWorkerState(ctx, id)
@@ -545,8 +531,6 @@ func (r *Runtime) workerFromContainer(ctx context.Context, id string, labels map
 	return worker, nil
 }
 
-// readWorkerMemoryLimit inspects because the list summary carries no resource
-// fields. Zero or negative means unlimited; callers fall back to the profile.
 func (r *Runtime) readWorkerMemoryLimit(ctx context.Context, id string) (int64, error) {
 	result, err := r.engine.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
@@ -636,8 +620,6 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		finalization.Duration = time.Since(telemetryStartedAt)
 		r.opts.Telemetry.WorkerFinalized(context.Background(), telemetryMetadata.PoolID, finalization)
 
-		// Telemetry is published first so callers cannot observe completion before
-		// the corresponding finalization signal exists.
 		r.mu.Lock()
 		delete(r.watches, id)
 		close(watch.done)
@@ -683,8 +665,6 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 	if waitErr != nil {
 		inspect, err := r.engine.ContainerInspect(r.ctx, id, client.ContainerInspectOptions{})
 		if cerrdefs.IsNotFound(err) {
-			// A concurrent cleanup can remove a stopped worker between inventory and
-			// wait: missing evidence, not an adapter failure or an inferred zero peak.
 			finalization.ResourceEvidence = &telemetry.WorkerResourceEvidence{Status: "missing"}
 			finalization.RecordResourceEvidence = true
 			return
@@ -717,8 +697,6 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		r.opts.OnError(err)
 		watch.err = errors.Join(watch.err, err)
 		cancelLogs()
-		// Keep the watch registered while its log writer is active, so List cannot
-		// start concurrent retries against the same artifact path.
 		result := <-logDone
 		markerEvidence = result.evidence
 		if result.err != nil {
@@ -735,8 +713,6 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		r.opts.OnError(evidenceErr)
 		watch.err = errors.Join(watch.err, evidenceErr)
 	}
-	// Evidence and diagnostics are independent: attempt both even when either fails,
-	// retaining the container unless the complete artifact set can be finalized.
 	if err := r.captureDiagnostics(finalizeCtx, id, metadata); err != nil {
 		r.opts.OnError(err)
 		watch.err = errors.Join(watch.err, err)
@@ -765,8 +741,6 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		}
 	}
 	if watch.err != nil {
-		// The exited container is the durable retry source for logs and _diag.
-		// List adopts it again after restart, then a fresh watcher retries.
 		return
 	}
 	if _, err := r.engine.ContainerRemove(finalizeCtx, id, client.ContainerRemoveOptions{RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
@@ -807,9 +781,8 @@ func (r *Runtime) captureLogs(ctx context.Context, id string) logCaptureResult {
 	}
 }
 
-// captureDiagnostics takes metadata read before the copy: Docker holds the
-// container lock while it streams the archive, so a Docker call on the same
-// container before the stream is drained deadlocks until ctx expires.
+// Metadata is read before the copy: Docker holds the container lock until the archive is fully read:
+// https://github.com/moby/moby/blob/docker-v29.6.1/daemon/archive_unix.go
 func (r *Runtime) captureDiagnostics(ctx context.Context, id string, metadata ArtifactMetadata) (resultErr error) {
 	result, err := r.engine.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: r.opts.DiagnosticPath})
 	if err != nil {
@@ -827,8 +800,6 @@ func (r *Runtime) captureResourceEvidence(ctx context.Context, id string, metada
 		evidence = *marker
 		evidence.Missing = append([]string(nil), marker.Missing...)
 	} else if err := ctx.Err(); err != nil {
-		// A finalization timeout is an attempt failure, not missing data: publishing an
-		// immutable fallback would block the real evidence a retry can still read.
 		return evidence, false, fmt.Errorf("terminal worker resource evidence context expired: %w", err)
 	} else {
 		result, err := r.engine.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: r.opts.ResourceEvidencePath})
@@ -839,8 +810,6 @@ func (r *Runtime) captureResourceEvidence(ctx context.Context, id string, metada
 			if shutdownErr := r.ctx.Err(); shutdownErr != nil && errorCausedOnlyBy(err, shutdownErr) {
 				return evidence, false, fmt.Errorf("copy terminal worker resource evidence: %w", err)
 			}
-			// An idle-teardown worker never ran the job-completed hook, so an absent path
-			// is routine scale-down; reporting it would mask real transport failures.
 			if !cerrdefs.IsNotFound(err) {
 				r.opts.OnError(fmt.Errorf("copy terminal worker resource evidence; preserving bounded fallback: %w", err))
 			}
@@ -916,8 +885,6 @@ func wrapIfError(operation string, err error) error {
 	return fmt.Errorf("%s: %w", operation, err)
 }
 
-// errorCausedOnlyBy sees through wrapping and errors.Join but never hides an
-// unrelated failure that happened alongside a controller shutdown.
 func errorCausedOnlyBy(err, cause error) bool {
 	if err == nil || cause == nil {
 		return false

@@ -11,8 +11,6 @@ const (
 	maximumResourceEvidenceLogLineSize = maximumResourceEvidenceBytes + len(resourceEvidenceLogMarker) + 64
 )
 
-// Workflow code can emit the same marker, so this is capacity telemetry rather
-// than an attestation; the completion hook's last schema-valid marker wins.
 type resourceEvidenceLogObserver struct {
 	destination io.Writer
 	line        []byte

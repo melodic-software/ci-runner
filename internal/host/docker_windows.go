@@ -37,10 +37,6 @@ func (d DockerDesktopCLI) Status(ctx context.Context) (DesktopStatus, error) {
 	}
 	out, err := d.runner().Run(ctx, executable, "desktop", "status", "--format", "json")
 	if err != nil {
-		// A canceled or expired context kills the probe process, which also
-		// surfaces as *exec.ExitError; that is an aborted probe, not evidence the
-		// desktop is stopped, and misreading it would let a timed-out probe skip
-		// the Docker worker inventory. Propagate the context error instead.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return DesktopStatusUnknown, ctxErr
 		}
@@ -48,8 +44,6 @@ func (d DockerDesktopCLI) Status(ctx context.Context) (DesktopStatus, error) {
 		if !errors.As(err, &exitErr) {
 			return DesktopStatusUnknown, err
 		}
-		// A non-zero exit means Docker Desktop is not running, a factual state rather
-		// than a hard error; a concrete state named in the output still wins.
 		if status, parseErr := parseDesktopStatus(out); parseErr == nil {
 			return status, nil
 		}
@@ -82,8 +76,6 @@ type engineClient interface {
 	Close() error
 }
 
-// newLocalEngineClient mirrors internal/runtime/docker's newLocalClient rather
-// than sharing its Engine type, keeping the two packages decoupled.
 func newLocalEngineClient() (engineClient, error) {
 	return client.New(client.WithHost(localDockerEngineHost), client.WithUserAgent("ci-runner-host"))
 }
@@ -111,8 +103,6 @@ func (d DockerEngineInspector) EngineReachable(ctx context.Context) (bool, error
 	if err != nil {
 		return false, fmt.Errorf("create Docker engine client: %w", err)
 	}
-	// A close error is dropped: folding it in would break the exact (false, nil)
-	// unreachable contract GamingManager depends on.
 	defer func() { _ = apiClient.Close() }()
 	if _, err := apiClient.Info(ctx, client.InfoOptions{}); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -154,8 +144,6 @@ func containerFromSummary(item containertypes.Summary) Container {
 	}
 }
 
-// containerDisplayName strips the Engine API's leading "/" from each
-// container name, matching what `docker ps` displays.
 func containerDisplayName(names []string) string {
 	trimmed := make([]string, len(names))
 	for i, name := range names {

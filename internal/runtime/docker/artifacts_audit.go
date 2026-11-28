@@ -286,8 +286,6 @@ func buildReferencedFromInventory(logDirectory, diagnosticDirectory string, adop
 	return referenced
 }
 
-// degradedArtifactMetadata matches Runtime.metadata when ContainerInspect fails;
-// retries can publish under this base name, so it stays referenced too.
 func degradedArtifactMetadata(containerID string) ArtifactMetadata {
 	return ArtifactMetadata{ContainerID: containerID}
 }

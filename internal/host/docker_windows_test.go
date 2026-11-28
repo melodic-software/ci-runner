@@ -54,8 +54,6 @@ func (r *recordingCommandRunner) Run(_ context.Context, name string, args ...str
 
 func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
 	t.Parallel()
-	// A genuine *exec.ExitError rather than a sentinel, so errors.As takes the path a
-	// stopped Docker Desktop's non-zero exit takes in the wild.
 	exitErr := exec.CommandContext(context.Background(), "cmd", "/c", "exit 1").Run()
 	var asExit *exec.ExitError
 	if !errors.As(exitErr, &asExit) {
@@ -100,8 +98,6 @@ func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
 
 func TestDockerDesktopStatusPreservesContextCancellation(t *testing.T) {
 	t.Parallel()
-	// A killed probe also surfaces as *exec.ExitError; reading it as stopped would
-	// let a timed-out watchdog or shutdown probe skip the Docker worker inventory.
 	exitErr := exec.CommandContext(context.Background(), "cmd", "/c", "exit 1").Run()
 	var asExit *exec.ExitError
 	if !errors.As(exitErr, &asExit) {
@@ -137,8 +133,6 @@ func TestEngineReachableTrueWhenInfoSucceeds(t *testing.T) {
 
 func TestEngineReachableFalseWithoutErrorWhenEngineDown(t *testing.T) {
 	t.Parallel()
-	// A connection failure against the pinned npipe endpoint (Docker Desktop
-	// not running) is a factual "not reachable" answer, not a hard error.
 	fake := &fakeEngineClient{infoErr: errors.New("open //./pipe/docker_engine: the system cannot find the file specified")}
 	reachable, err := inspectorWith(fake).EngineReachable(context.Background())
 	if err != nil {
@@ -151,8 +145,6 @@ func TestEngineReachableFalseWithoutErrorWhenEngineDown(t *testing.T) {
 
 func TestEngineReachablePropagatesContextCancellation(t *testing.T) {
 	t.Parallel()
-	// A done context must propagate rather than read as unreachable, so a timed-out
-	// probe cannot be misread as a known-down engine.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	fake := &fakeEngineClient{infoErr: errors.New("context canceled")}

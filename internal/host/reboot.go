@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// plannedOtherRestart is shutdown.exe /d p:0:0 (Other, planned). /c requires
-// /d first; omitting it makes Windows reject the restart after drain.
 const plannedOtherRestart = "p:0:0"
 
 func rebootArgs(delay time.Duration, comment string) []string {
