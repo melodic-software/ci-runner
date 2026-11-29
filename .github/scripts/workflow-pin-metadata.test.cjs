@@ -213,9 +213,14 @@ test("ci-status is the stable gateway for every Go lane", () => {
   assert.deepEqual(directList(block, "needs"), expectedNeeds);
 
   const results = block
-    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result \}\}/u.exec(line)?.[1])
+    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1])
     .filter((name) => name !== undefined);
   assert.deepEqual(results, expectedNeeds, "ci-status must aggregate every declared dependency once");
+  const skipPasses = block
+    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result == 'skipped' && 'success' \|\| needs\.\1\.result \}\}/u.exec(line)?.[1])
+    .filter((name) => name !== undefined);
+  assert.deepEqual(skipPasses, ["fuzz-go", "review-dependencies"], "only lanes that skip by event may pass a skip");
+  assert.ok(!block.some((line) => line.includes("treat-skipped-as")), "every other skipped lane must fail");
   assert.ok(block.includes("    name: CI Status"));
   assert.ok(block.includes("    if: always()"));
 });

@@ -201,8 +201,8 @@ jobs:
       - name: Check machine-specific paths
         uses: melodic-software/ci-workflows/.github/actions/check-machine-paths@main
         with:
-          # These files assert the official image's fixed in-container runner
-          # home. They contain no host/user path; keep the exception exact.
+          # These files assert the official image's fixed runner home, not a host path:
+          # https://github.com/melodic-software/ci-runner/blob/main/docs/worker-image.md
           exclude: >-
             :(exclude)docs/worker-image.md
             :(exclude)scripts/Test-ReleasePins.ps1
@@ -438,8 +438,8 @@ jobs:
         with:
           step-name: Aggregate lane results
           draft: allow
-          # These bots open pull requests that close no issue; exempts only the linkage check.
-          # Exact logins, never `*[bot]`, so a new bot is not silently skipped.
+          # These bots open pull requests that close no issue; exact logins exempt only linkage:
+          # https://github.com/melodic-software/ci-workflows/blob/main/.github/actions/pr-require-checks/check-contract/README.md
           exempt-authors: 'dependabot[bot],melodic-standards-sync[bot]'
           results: >-
             ${{ needs.markdownlint.result }}
@@ -459,12 +459,9 @@ jobs:
             ${{ needs.test-policy-contracts.result }}
             ${{ needs.pr-run-checks-go.result }}
             ${{ needs.build-go-windows.result }}
-            ${{ needs.fuzz-go.result }}
+            ${{ needs.fuzz-go.result == 'skipped' && 'success' || needs.fuzz-go.result }}
             ${{ needs.build-worker-image.result }}
-            ${{ needs.review-dependencies.result }}
-          # fuzz-go and review-dependencies skip by event, so a skip passes
-          # (the composite defaults to `fail`).
-          treat-skipped-as: pass
+            ${{ needs.review-dependencies.result == 'skipped' && 'success' || needs.review-dependencies.result }}
           rerun-contract-only-siblings: 'true'
       - name: Fail on the contract or draft policy
         if: ${{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}
