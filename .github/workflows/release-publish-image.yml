@@ -94,10 +94,7 @@ jobs:
         run: node --test .github/scripts/*.test.cjs
 
       - name: Lint workflow syntax and shell
-        # See CI: current actionlint predates GitHub's official queue:max key.
-        run: >-
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
-          -ignore 'unexpected key "queue" for "concurrency" section'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
 
       - name: Check out the standards zizmor config
         id: standards

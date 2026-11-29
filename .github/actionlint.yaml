@@ -4,7 +4,3 @@ paths:
     # https://github.com/rhysd/actionlint/issues/657
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
-  .github/workflows/pr-review-hosted.yml:
-    # Synced from standards (claude-review-hosted-caller); same parser gap.
-    ignore:
-      - 'unexpected key "queue" for "concurrency" section'
