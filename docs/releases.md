@@ -7,7 +7,10 @@ mutable `latest` tag.
 ## Release output
 
 A strict SemVer Git tag on a commit reachable from `main` runs the hosted
-`Release` workflow. An active tag ruleset permits only organization owners to
+`Release` workflow. Before creating the tag, run
+`gh workflow run release-publish-image.yml -R melodic-software/ci-runner --ref main`
+and wait for it to pass: a dispatch runs only the `Verify` job, so a freshness,
+audit or test failure surfaces without reserving a tag. An active tag ruleset permits only organization owners to
 create matching `v*` tags and blocks every other actor from creating, updating,
 or deleting them. Build-metadata suffixes are rejected because OCI tag syntax
 cannot preserve `+`. GitHub applies skip-check directives to tag-push events
