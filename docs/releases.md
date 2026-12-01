@@ -46,7 +46,11 @@ past the 14-day window) and has no release assets; `v0.1.39` is reserved by a
 failed official-source dependency freshness check
 ([run 46696328185](https://github.com/melodic-software/ci-runner/actions/runs/46696328185):
 Buildx 0.38.2, BuildKit 0.34.2, syft 1.57.0, hosted PowerShell 7.6.9 and gh
-2.103.3, and Node.js 26.13.0 past the 14-day window) and has no release assets.
+2.103.3, and Node.js 26.13.0 past the 14-day window) and has no release assets;
+`v0.1.40` is reserved by a pedantic zizmor `undocumented-permissions` finding
+on four sync-managed workflows
+([run 46698728027](https://github.com/melodic-software/ci-runner/actions/runs/46698728027))
+and has no release assets.
 
 Pull-request and branch CI delegates native Linux and Windows analysis, Linux
 race and module checks, Windows ordinary tests, and vulnerability analysis to
