@@ -24,6 +24,7 @@ RUN apt-get update \
       unzip \
       zip \
       zlib1g-dev \
+      zsh \
       zstd \
  && curl --fail --location --proto '=https' --tlsv1.2 \
       --output /tmp/powershell.tar.gz \

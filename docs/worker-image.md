@@ -65,7 +65,9 @@ The derived layer contains only:
   GitHub-hosted runners and cross-environment cache entries can match;
 - bubblewrap (`bwrap`, not setuid) and socat, for the Claude review lanes'
   sandbox; `bwrap` can create namespaces only on a target whose
-  `seccompProfile` is `userns`.
+  `seccompProfile` is `userns`;
+- zsh, for the dotfiles render lane's `zsh -n` syntax check of rendered zsh
+  files.
 
 .NET, Node.js, Python, and other versioned toolchains are deliberately absent.
 Workflows install them with their official setup actions exactly as hosted jobs
@@ -88,6 +90,9 @@ skip apt only when both are on PATH; without them each of 34 fleet review jobs
 spent 6 to 18 s in `apt-get update` and install and depended on
 `archive.ubuntu.com` being reachable
 ([#532](https://github.com/melodic-software/ci-runner/issues/532)).
+zsh joined for the same reason: the dotfiles `Test (render)` job installed it
+with `apt-get` on every run, and one such install hung with no output until the
+job's 30-minute timeout cancelled it.
 Before migrating a hosted lane to the fleet, verify the lane's tool dependencies against this
 image; a real gap is a reviewed Dockerfile addition and release, never an
 in-lane workaround.
