@@ -1,25 +1,25 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-11-08T00:00:00.0000000Z",
+  "resolvedAt": "2026-12-01T00:00:00.0000000Z",
   "go": {
     "version": "1.27.4",
     "source": "https://go.dev/dl/?mode=json"
   },
   "node": {
-    "version": "26.13.0",
-    "source": "https://nodejs.org/dist/v26.13.0/"
+    "version": "26.14.0",
+    "source": "https://nodejs.org/dist/v26.14.0/"
   },
   "buildx": {
-    "version": "0.38.2",
-    "linuxAmd64Sha256": "7992ec09413b80ff57ba4e081f56fc833d7bac1d5e71143c6c809e7e6065f6d6",
-    "source": "https://github.com/docker/buildx/releases/tag/v0.38.2"
+    "version": "0.39.1",
+    "linuxAmd64Sha256": "903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4",
+    "source": "https://github.com/docker/buildx/releases/tag/v0.39.1"
   },
   "buildKit": {
-    "version": "0.34.2",
-    "image": "moby/buildkit:v0.34.2",
-    "digest": "sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe",
-    "linuxAmd64Digest": "sha256:97719ccb2ac86fb44fd36f330a6d302f63dddd5326f3ada24f9c05ccac0d9098",
-    "source": "https://github.com/moby/buildkit/releases/tag/v0.34.2"
+    "version": "0.35.1",
+    "image": "moby/buildkit:v0.35.1",
+    "digest": "sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
+    "linuxAmd64Digest": "sha256:7583a0667093d941826bcd1d2878d6a360dfd08a82c93e6d6a6f6cce78801e12",
+    "source": "https://github.com/moby/buildkit/releases/tag/v0.35.1"
   },
   "buildKitSbomScanner": {
     "version": "1.12.1",
@@ -34,22 +34,22 @@
     "source": "https://github.com/actions/scaleset/releases/tag/v0.5.0"
   },
   "powerShell": {
-    "version": "7.6.9",
-    "linuxX64ArchiveSha256": "1da6d6d6035d651f20e70ddee7c4c15ac6ab8b9fb40ee92240d91263f28a884b",
-    "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.9",
-    "hostedImageManifestCommit": "dbf2f009b5e1dcce57cf578ff4fdc1391a4d6d1b",
-    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/dbf2f009b5e1dcce57cf578ff4fdc1391a4d6d1b/images/ubuntu/Ubuntu2404-Readme.md"
+    "version": "7.6.10",
+    "linuxX64ArchiveSha256": "e261cabc91c78a9afe8d1e5f24731ab0d38204735ab2ec94b0af55102652e10d",
+    "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.10",
+    "hostedImageManifestCommit": "645299bb55e5a4d81c20ecb8758ee4c24e91d9d2",
+    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/645299bb55e5a4d81c20ecb8758ee4c24e91d9d2/images/ubuntu/Ubuntu2404-Readme.md"
   },
   "gh": {
-    "version": "2.103.3",
-    "linuxAmd64ArchiveSha256": "4c806978ffce1cec70853302a56d70ac6da4f19bae7adca4e1a8ab00633dd91d",
-    "source": "https://github.com/cli/cli/releases/tag/v2.103.3",
-    "hostedImageManifestCommit": "dbf2f009b5e1dcce57cf578ff4fdc1391a4d6d1b",
-    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/dbf2f009b5e1dcce57cf578ff4fdc1391a4d6d1b/images/ubuntu/Ubuntu2404-Readme.md"
+    "version": "2.105.0",
+    "linuxAmd64ArchiveSha256": "79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f",
+    "source": "https://github.com/cli/cli/releases/tag/v2.105.0",
+    "hostedImageManifestCommit": "645299bb55e5a4d81c20ecb8758ee4c24e91d9d2",
+    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/645299bb55e5a4d81c20ecb8758ee4c24e91d9d2/images/ubuntu/Ubuntu2404-Readme.md"
   },
   "govulncheck": {
-    "version": "1.9.0",
-    "source": "https://proxy.golang.org/golang.org/x/vuln/@v/v1.9.0.info"
+    "version": "1.10.0",
+    "source": "https://proxy.golang.org/golang.org/x/vuln/@v/v1.10.0.info"
   },
   "actionlint": {
     "version": "1.7.12",
@@ -60,10 +60,10 @@
     "source": "https://github.com/zizmorcore/zizmor/releases/tag/v1.32.0"
   },
   "syft": {
-    "version": "1.57.0",
-    "image": "ghcr.io/anchore/syft:v1.57.0",
-    "digest": "sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a351204147025e2a",
-    "source": "https://github.com/anchore/syft/releases/tag/v1.57.0"
+    "version": "1.57.2",
+    "image": "ghcr.io/anchore/syft:v1.57.2",
+    "digest": "sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a",
+    "source": "https://github.com/anchore/syft/releases/tag/v1.57.2"
   },
   "repositoryPins": [],
   "reusableWorkflows": []

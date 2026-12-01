@@ -46,7 +46,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 26.13.0
+          node-version: 26.14.0
           package-manager-cache: false
 
       - name: Install checksum-verified Buildx
@@ -57,7 +57,7 @@ jobs:
         with:
           cache-binary: false
           driver-opts: |
-            image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           # Any buildkitd-flags value resets the action's default insecure entitlements:
           # https://github.com/docker/setup-buildx-action#inputs
           buildkitd-flags: --debug=false
@@ -88,7 +88,7 @@ jobs:
           go vet ./...
           go test ./...
           go test -race ./...
-          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
       - name: Test workflow scripts and resumable release transaction
         run: node --test .github/scripts/*.test.cjs
@@ -175,7 +175,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 26.13.0
+          node-version: 26.14.0
           package-manager-cache: false
 
       - name: Resolve and verify an existing immutable release
@@ -195,7 +195,7 @@ jobs:
         with:
           cache-binary: false
           driver-opts: |
-            image=moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+            image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           buildkitd-flags: --debug=false
 
       - name: Build and push untagged worker candidate
@@ -271,7 +271,7 @@ jobs:
         env:
           CONTROLLER_SBOM: dist/ci-runner-${{ github.ref_name }}-windows-amd64.spdx.json
           RELEASE_VERSION: ${{ github.ref_name }}
-          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.0@sha256:3c70e6d5979364cefdc22b51617a78fd264574d3bd6b4f84a351204147025e2a
+          SYFT_IMAGE: ghcr.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
         run: |
           set -Eeuo pipefail
           docker run --rm \

@@ -7,8 +7,8 @@ check-cmd: null
 fix-cmd: null
 code-fix-cmd: null
 opt-in: "*.cjs files present"
-install-hint: "Node.js 26.13.0: https://nodejs.org/en/download"
+install-hint: "Node.js 26.14.0: https://nodejs.org/en/download"
 tool-pin:
-  node: "26.13.0"
+  node: "26.14.0"
 gates: []
 notes: "The suites spawn pwsh and bash (release-pins, runner-cooldown, dependency-drift-issue, verify-existing-release), so pwsh must be on PATH. The repository has no package.json and installs nothing."
