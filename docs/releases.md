@@ -42,7 +42,11 @@ reserved by a failed official-source dependency freshness check
 ([run 42503798934](https://github.com/melodic-software/ci-runner/actions/runs/42503798934):
 Buildx 0.38.0, BuildKit 0.34.0, zizmor 1.30.1, govulncheck 1.8.0, hosted
 PowerShell 7.6.6 and gh 2.102.0, Node.js 24.21.0, and the `ci-workflows` pin
-past the 14-day window) and has no release assets.
+past the 14-day window) and has no release assets; `v0.1.39` is reserved by a
+failed official-source dependency freshness check
+([run 46696328185](https://github.com/melodic-software/ci-runner/actions/runs/46696328185):
+Buildx 0.38.2, BuildKit 0.34.2, syft 1.57.0, hosted PowerShell 7.6.9 and gh
+2.103.3, and Node.js 26.13.0 past the 14-day window) and has no release assets.
 
 Pull-request and branch CI delegates native Linux and Windows analysis, Linux
 race and module checks, Windows ordinary tests, and vulnerability analysis to
