@@ -59,9 +59,8 @@ fails the version check above. Keep the pin aligned with `go.mod`'s `go` line.
   Most `host …` and `secret import` operations require Windows or a live
   controller and are not exercisable on this VM.
 
-The extensive repo-hygiene lanes in `pr-require-checks.yml` (markdownlint, shellcheck, shfmt,
-typos, editorconfig-checker, actionlint, pr-audit-workflows, build-worker-image, etc.) run in CI
-and are not needed for local Go development.
+The other lanes in `pr-require-checks.yml` (repository hygiene, workflow audits, the worker
+image build) run in CI and are not needed for local Go development.
 
 ## Code Review Rules
 

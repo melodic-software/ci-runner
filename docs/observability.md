@@ -1,6 +1,6 @@
 # OpenTelemetry observability
 
-The controller has optional, first-class OTLP trace and metric export. Production
+The controller has optional, first-class [OTLP](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/protocol/otlp.md) trace and metric export. Production
 deployments should use the reviewed host YAML so endpoint, protocol, signal
 enablement, and metric cadence travel with the rest of the fleet configuration:
 
@@ -165,8 +165,7 @@ remainder, and the per-pool affordable count is how many more workers that
 remainder funds. When the memory term (or, under a budget, the host-floor
 backstop at `minimumAvailableMemoryPercent`) binds worker starts or advertised
 capacity below what host and pool limits allowed, the controller writes a
-`memory-clamped-capacity` log line for the pool — previously this clamp was
-silent. It is a log line, not a problem: the legacy basis clamps routinely
+`memory-clamped-capacity` log line for the pool. It is a log line, not a problem: the legacy basis clamps routinely
 under load, and that alone must not report the fleet degraded.
 
 Under a budget, each active worker is charged the memory limit the container
@@ -265,10 +264,9 @@ still legitimately retrying. While a poll is open the controller keeps writing
 observed state on the reconciliation cadence, so the heartbeat stays fresh while
 the pool transition timestamp stays deliberately pinned. Budgeting less than the
 retry policy therefore hard-faults a listener whose configured retry sequence
-has not finished, which is what previously made benign busy-fleet lag trip a
-hard fault.
+has not finished, turning benign busy-fleet lag into a hard fault.
 
-The cost is detection latency, which now scales with the retry policy; raising
+The cost is detection latency, which scales with the retry policy; raising
 `github.retry.maxAttempts` or `github.retry.maximum` widens this window too.
 Detection itself is unaffected: a wedged listener never acknowledges, so its lag
 grows past any bounded window. This bound is unrelated to the observed-state
@@ -293,9 +291,7 @@ for older controllers that reject unknown job-record fields.
 
 `observed.json` carries `quiesceReason` alongside `drainStartedAt` whenever the
 controller holds capacity at zero to drain, and omits the key entirely
-otherwise. Diagnosing a stuck `draining` phase previously required reading
-`plan.go`'s quiesce path, because observed state recorded only when the drain
-started, never why.
+otherwise.
 
 The reason names the branch the plan actually took, not the intent behind it:
 an operator-disabled drain, a gaming-mode drain while work is active or while
@@ -311,11 +307,10 @@ the decision that produced it. A degraded plan still reports the reason it
 computed: a controller that is both wedged and degraded is exactly when the
 reason is wanted.
 
-Unlike the pool `updatedAt` reuse described above, this change does add a
-top-level key. It rides on the forward-tolerance guarantee described in the
-next section: a controller rolled back to a release predating the field
-ignores it — the drain clock and the CLI surfaces are unaffected — and simply
-reports no reason.
+`quiesceReason` is a top-level key. It rides on the forward-tolerance guarantee
+in [Observed-state rollback readability](#observed-state-rollback-readability): a
+controller rolled back to a release predating the field ignores it — the drain
+clock and the CLI surfaces are unaffected — and reports no reason.
 
 ## Observed-state rollback readability
 

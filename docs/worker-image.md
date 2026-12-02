@@ -75,23 +75,19 @@ drifting toolchain or toolcache.
 
 Parity with the hosted Ubuntu 24.04 manifest is case-by-case, never wholesale:
 a hosted-default tool joins this layer only when a governed lane empirically
-needs it. zstd earned its place when the retired canary process's
-hosted-to-self cache proof could not match versions against a gzip-only image; a medley lane's `pipx`
-dependency was instead removed by invoking pip directly. The GitHub CLI earned
-its place when the do-not-merge-gate exit-127 outage showed multiple governed
-lanes (claude-review, link-check, queue-monitor-liveness, tool-version-drift,
-medley's comment gates) shell out to `gh` on the fleet. bubblewrap and socat
+needs it, and a lane dependency that can be dropped is dropped instead (a medley
+lane invokes pip directly rather than needing `pipx`). The GitHub CLI is here
+because governed lanes shell out to `gh` on the fleet. bubblewrap and socat
 are a fleet-only addition, not hosted parity: neither is in the hosted Ubuntu
 24.04 manifest, so hosted runners still install them in-lane. They joined
-because the melodic-software/ci-workflows review lanes (`pr-review.yml`,
-`pr-review-security.yml`, `pr-review-cli.yml`) fail closed without `bwrap` and
-skip apt only when both are on PATH; without them each of 34 fleet review jobs
-spent 6 to 18 s in `apt-get update` and install and depended on
-`archive.ubuntu.com` being reachable
-([#532](https://github.com/melodic-software/ci-runner/issues/532)).
-zsh joined for the same reason: the dotfiles `Test (render)` job installed it
-with `apt-get` on every run, and one such install hung with no output until the
-job's 30-minute timeout cancelled it.
+because the melodic-software/ci-workflows Claude review lanes, through its
+[`install-subprocess-isolation`](https://github.com/melodic-software/ci-workflows/tree/main/.github/actions/install-subprocess-isolation)
+action, fail closed without `bwrap` and skip apt only when both are on PATH;
+without them each of 34 fleet review jobs spent 6 to 18 s in `apt-get update`
+and install and depended on `archive.ubuntu.com` being reachable
+([#532](https://github.com/melodic-software/ci-runner/issues/532)). zsh joined
+for the same reason: without it the dotfiles render lane installs it with
+`apt-get` on every run.
 Before migrating a hosted lane to the fleet, verify the lane's tool dependencies against this
 image; a real gap is a reviewed Dockerfile addition and release, never an
 in-lane workaround.
