@@ -1,0 +1,49 @@
+suppressions:
+  773bf51ae187c7ec:
+    check: harness-config/audit/B/baseline-ask-rules
+    claim: "missing-pattern:Bash(git push *)"
+    sites:
+      - surface: .claude/settings.json
+        "anchor/v1": "e:b40d4d51d2c2:6e340b9c"
+    reason: "docs/conventions/source-control.yaml sets babysit_loop_merge to c3-autonomous, an unattended push lane; a git push ask rule prompts even in auto mode and is denied under dontAsk, so it would block that lane."
+    date: "2026-12-02"
+  f4b021074f6fbb28:
+    check: harness-config/audit-instructions/I15
+    claim: I15
+    sites:
+      - surface: AGENTS.md
+        "anchor/v1": "e:385cfc216c2d:1d5a5a1b"
+      - surface: "user:.claude/CLAUDE.md"
+        "anchor/v1": "e:5c69344f2180:5cca2c6b"
+    reason: "GOTOOLCHAIN and GOFLAGS are functional inputs to the golangci-lint build (the AGENTS.md Lint section says why GOTOOLCHAIN is set); the user-scope rule (all sessions) sets agent command shape for permission-classifier routing, so its exception for repo-documented commands belongs in user scope, not in this repository."
+    date: "2026-12-02"
+  ad7ce3848259f1af:
+    check: harness-config/audit-instructions/I15
+    claim: I15
+    sites:
+      - surface: AGENTS.md
+        "anchor/v1": "e:dcf2c7adf8eb:43db07c7"
+      - surface: "user:.claude/CLAUDE.md"
+        "anchor/v1": "e:5c69344f2180:5cca2c6b"
+    reason: "CGO_ENABLED, GOOS and GOARCH are the cross-compile inputs of the Windows build check; the user-scope rule (all sessions) sets agent command shape for permission-classifier routing, so its exception for repo-documented commands belongs in user scope, not in this repository."
+    date: "2026-12-02"
+  030cbdce16dd6a42:
+    check: harness-memory/audit/C6
+    claim: C6
+    sites:
+      - surface: AGENTS.md
+        "anchor/v1": "e:385cfc216c2d:1d5a5a1b"
+      - surface: "user:.claude/CLAUDE.md"
+        "anchor/v1": "e:2d7db4e0c599:5cca2c6b"
+    reason: "Same golangci-lint install command as f4b021074f6fbb28, raised by harness-memory C6; the environment variables are functional and the resolution belongs in user scope."
+    date: "2026-12-02"
+  d7bd6fe44e484831:
+    check: harness-memory/audit/C6
+    claim: C6
+    sites:
+      - surface: AGENTS.md
+        "anchor/v1": "e:dcf2c7adf8eb:43db07c7"
+      - surface: "user:.claude/CLAUDE.md"
+        "anchor/v1": "e:2d7db4e0c599:5cca2c6b"
+    reason: "Same Windows cross-compile command as ad7ce3848259f1af, raised by harness-memory C6; the environment variables are functional and the resolution belongs in user scope."
+    date: "2026-12-02"
