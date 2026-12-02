@@ -2,9 +2,9 @@
 
 ## Linux development environment
 
-`ci-runner` is a single Go module (`github.com/melodic-software/ci-runner`, `go 1.27.4`)
-that ships two commands: the operator CLI `./cmd/ci-runner` and the windowless
-`./cmd/ci-runner-controller`. The product's real runtime target is Windows
+`ci-runner` is a single Go module (`github.com/melodic-software/ci-runner`; Go
+version in `go.mod`) that ships two commands: the operator CLI `./cmd/ci-runner`
+and the windowless `./cmd/ci-runner-controller`. The product's real runtime target is Windows
 (DPAPI, Docker Desktop, WSL, Task Scheduler), but every Windows-only source file
 has a `//go:build !windows` (`*_other.go`) counterpart, so the whole module
 builds, tests, and lints cleanly on the Linux dev VM. Standard build/test/lint
@@ -14,9 +14,9 @@ lanes live in `.github/workflows/pr-require-checks.yml`; the CLI surface is docu
 ### Go toolchain (non-obvious)
 
 The base `go` on `PATH` may be older (1.22.2 on the Cursor Cloud VM). Go's
-`GOTOOLCHAIN=auto` reads the `go 1.27.4` directive in `go.mod` and transparently
-fetches/execs the go1.27.4 toolchain when you run `go` from the repo, so
-`go version` reports 1.27.4 here. Nothing extra is needed for `go build`/`go test`.
+`GOTOOLCHAIN=auto` reads the `go` directive in `go.mod` and transparently fetches
+and runs that toolchain when you run `go` from the repo. Nothing extra is needed
+for `go build`/`go test`.
 
 ### Lint
 

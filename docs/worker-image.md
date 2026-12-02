@@ -11,20 +11,19 @@ script runs inside the worker.
 
 ## Reviewed upstream baseline
 
-- Final base: `ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba5196974ff43fe15b4cbba29b694b35cbc32a1166b232`.
-- The tag is GitHub's runner release; the digest is the GHCR multi-platform index.
+- Final base: the `Dockerfile` `FROM` line, `ghcr.io/actions/actions-runner` pinned by GitHub runner release tag and GHCR multi-platform index digest.
 - The selected image is Ubuntu 24.04 and runs as the upstream `runner` identity
   (uid/gid 1001).
 - The scale-set resource is created with `RunnerSetting.DisableUpdate=true`.
   GitHub requires an update-disabled runner to be refreshed within 30 days and
   may block it sooner for a critical release.
-- PowerShell comes from Microsoft's checksummed `v7.6.10` Linux x64 release
-  archive. That is the version in GitHub's Ubuntu 24.04 hosted-image manifest at
-  reviewed commit `645299bb55e5a4d81c20ecb8758ee4c24e91d9d2`. The remaining
-  compatibility packages come from Ubuntu 24.04.
+- PowerShell comes from Microsoft's checksummed Linux x64 release archive at
+  the `Dockerfile` `POWERSHELL_VERSION`, which tracks GitHub's Ubuntu 24.04
+  hosted-image manifest ([freshness policy](releases.md#freshness-policy)).
+  The remaining compatibility packages come from Ubuntu 24.04.
 
-The runner image pin is the Dockerfile `FROM` line; the other immutable
-evidence and original source URLs are recorded in `release/dependencies.json`.
+The other immutable evidence and original source URLs are recorded in
+`release/dependencies.json`.
 The release workflow's freshness gate independently resolves the official feeds
 and blocks publication when a reviewed pin is stale.
 
