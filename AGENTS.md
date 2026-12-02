@@ -13,10 +13,9 @@ lanes live in `.github/workflows/pr-require-checks.yml`; the CLI surface is docu
 
 ### Go toolchain (non-obvious)
 
-The base `go` on `PATH` may be older (1.22.2 on the Cursor Cloud VM). Go's
-`GOTOOLCHAIN=auto` reads the `go` directive in `go.mod` and transparently fetches
-and runs that toolchain when you run `go` from the repo. Nothing extra is needed
-for `go build`/`go test`.
+The base `go` on `PATH` may be older. Go's `GOTOOLCHAIN=auto` reads the `go`
+directive in `go.mod` and transparently fetches and runs that toolchain when you
+run `go` from the repo. Nothing extra is needed for `go build`/`go test`.
 
 ### Lint
 

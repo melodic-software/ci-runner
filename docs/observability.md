@@ -1,5 +1,16 @@
 # OpenTelemetry observability
 
+- [Resource identity](#resource-identity)
+- [Traces](#traces)
+- [Metrics](#metrics)
+- [Memory capacity basis and clamp visibility](#memory-capacity-basis-and-clamp-visibility)
+- [Resource gate transitions](#resource-gate-transitions)
+- [Fast-job accounting freshness](#fast-job-accounting-freshness)
+- [Why the controller is draining](#why-the-controller-is-draining)
+- [Observed-state rollback readability](#observed-state-rollback-readability)
+- [Cancellation and runner shutdown noise](#cancellation-and-runner-shutdown-noise)
+- [Suggested alerts and dashboard panels](#suggested-alerts-and-dashboard-panels)
+
 The controller has optional, first-class [OTLP](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/protocol/otlp.md) trace and metric export. Production
 deployments should use the reviewed host YAML so endpoint, protocol, signal
 enablement, and metric cadence travel with the rest of the fleet configuration:

@@ -12,6 +12,16 @@ the fleet label, which is every eligible private job that does not hold a
 declared hosted exception. The only production credential entry point is
 `ci-runner secret import --file PATH`.
 
+- [Runtime architecture](#runtime-architecture)
+- [Routing contract](#routing-contract)
+- [Host lifecycle](#host-lifecycle)
+- [Configuration and ownership](#configuration-and-ownership)
+- [Credential boundary](#credential-boundary)
+- [Supported workload](#supported-workload)
+- [Build, release, and rollback](#build-release-and-rollback)
+- [Troubleshooting](#troubleshooting)
+- [Further documentation](#further-documentation)
+
 ## Runtime architecture
 
 ```mermaid
