@@ -22,40 +22,23 @@ or a `skip-checks: true` trailer. Verify the exact target commit message before
 creating its tag. If a protected tag is accidentally suppressed, the tag stays
 reserved and immutable; publish the next patch version from a fresh reviewed
 commit instead of moving or deleting the tag. `v0.1.6` is reserved by this rule
-and has no release assets. The same one-way rule applies when the release
-workflow itself fails on a tag: `v0.1.17` is reserved by a failed release
-verification (workflow-audit findings on gate workflows added after `v0.1.16`)
-and has no release assets; `v0.1.20` is reserved by a failed zizmor permissions
-comment check on `actions-budget-monitor.yml` and has no release assets;
-`v0.1.25` is reserved by a pedantic zizmor `anonymous-definition` finding on
-the sync-managed `managed-files-guard.yml` and has no release assets;
-`v0.1.28` is reserved by a failed official-source dependency freshness check
-(hosted PowerShell 7.6.5 pinned past the 14-day window) and has no release
-assets; `v0.1.29` is reserved by a failed release publication (`GITHUB_TOKEN`
-draft creation was refused because `main` gained a workflow change after
-tagging) and has no release assets; `v0.1.31` is reserved by a failed
-official-source dependency freshness check (runner 2.338.0 flagged critical)
-and has no release assets; `v0.1.32` is reserved by pedantic zizmor findings
-(Dependabot cooldown below zizmor's default and an uncommented `actions: write`
-permission) and has no release assets; `v0.1.34` is reserved by a failed
-official-source dependency freshness check (Buildx 0.37.1, BuildKit 0.33.0,
-Syft 1.52.0, and hosted gh 2.101.0 pinned past the 14-day window) and has no
-release assets; `v0.1.35` is reserved by a pedantic zizmor
-`undocumented-permissions` finding on the sync-managed
-`pr-check-managed-files-hosted.yml` and has no release assets; `v0.1.37` is
-reserved by a failed official-source dependency freshness check
-([run 42503798934](https://github.com/melodic-software/ci-runner/actions/runs/42503798934):
-Buildx 0.38.0, BuildKit 0.34.0, zizmor 1.30.1, govulncheck 1.8.0, hosted
-PowerShell 7.6.6 and gh 2.102.0, Node.js 24.21.0, and the `ci-workflows` pin
-past the 14-day window) and has no release assets; `v0.1.39` is reserved by a
-failed official-source dependency freshness check
-([run 46696328185](https://github.com/melodic-software/ci-runner/actions/runs/46696328185):
-Buildx 0.38.2, BuildKit 0.34.2, syft 1.57.0, hosted PowerShell 7.6.9 and gh
-2.103.3, and Node.js 26.13.0 past the 14-day window) and has no release assets;
-`v0.1.40` is reserved by a pedantic zizmor `undocumented-permissions` finding
-on four sync-managed workflows
-([run 46698728027](https://github.com/melodic-software/ci-runner/actions/runs/46698728027))
 and has no release assets.
+
+The same one-way rule applies when the release workflow itself fails on a tag.
+These tags are reserved and have no release assets:
+
+- `v0.1.17`: failed release verification (workflow-audit findings on gate workflows added after `v0.1.16`);
+- `v0.1.20`: failed zizmor permissions comment check on `actions-budget-monitor.yml`;
+- `v0.1.25`: pedantic zizmor `anonymous-definition` finding on the sync-managed `managed-files-guard.yml`;
+- `v0.1.28`: failed official-source dependency freshness check (hosted PowerShell 7.6.5 pinned past the 14-day window);
+- `v0.1.29`: failed release publication (`GITHUB_TOKEN` draft creation was refused because `main` gained a workflow change after tagging);
+- `v0.1.31`: failed official-source dependency freshness check (runner 2.338.0 flagged critical);
+- `v0.1.32`: pedantic zizmor findings (Dependabot cooldown below zizmor's default and an uncommented `actions: write` permission);
+- `v0.1.34`: failed official-source dependency freshness check (Buildx 0.37.1, BuildKit 0.33.0, Syft 1.52.0, and hosted gh 2.101.0 pinned past the 14-day window);
+- `v0.1.35`: pedantic zizmor `undocumented-permissions` finding on the sync-managed `pr-check-managed-files-hosted.yml`;
+- `v0.1.37`: failed official-source dependency freshness check ([run 42503798934](https://github.com/melodic-software/ci-runner/actions/runs/42503798934): Buildx 0.38.0, BuildKit 0.34.0, zizmor 1.30.1, govulncheck 1.8.0, hosted PowerShell 7.6.6 and gh 2.102.0, Node.js 24.21.0, and the `ci-workflows` pin past the 14-day window);
+- `v0.1.39`: failed official-source dependency freshness check ([run 46696328185](https://github.com/melodic-software/ci-runner/actions/runs/46696328185): Buildx 0.38.2, BuildKit 0.34.2, syft 1.57.0, hosted PowerShell 7.6.9 and gh 2.103.3, and Node.js 26.13.0 past the 14-day window);
+- `v0.1.40`: pedantic zizmor `undocumented-permissions` finding on four sync-managed workflows ([run 46698728027](https://github.com/melodic-software/ci-runner/actions/runs/46698728027)).
 
 Pull-request and branch CI delegates native Linux and Windows analysis, Linux
 race and module checks, Windows ordinary tests, and vulnerability analysis to
@@ -187,9 +170,9 @@ installer or `latest`:
 - fail immediately when runner release notes identify a critical/CVE release or
   when the digest behind the pinned runner tag changes;
 - retain at least the latest three known-good compatibility pairs;
-- never auto-merge controller, runner, image, toolchain, Scale Set Client,
-  Action, or release changes, except the `vendor-actions` lane's minor and patch
-  Action bumps.
+- require review for controller, runner, image, toolchain, Scale Set Client,
+  Action, and release changes; only the `vendor-actions` lane's minor and
+  patch Action bumps auto-merge.
 
 A partial drain may advance mechanical toolchain and publication pins while
 holding a third-party Action pin such as `docker/build-push-action`. Record the

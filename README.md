@@ -9,10 +9,18 @@ policy: an eligible private job names the governed fleet label
 
 Both hosts passed their acceptance gates and serve every private job that names
 the fleet label, which is every eligible private job that does not hold a
-declared hosted exception. The former
-Compose/restart-in-place implementation is retired and its files are deleted;
-the only production credential entry point is
+declared hosted exception. The only production credential entry point is
 `ci-runner secret import --file PATH`.
+
+- [Runtime architecture](#runtime-architecture)
+- [Routing contract](#routing-contract)
+- [Host lifecycle](#host-lifecycle)
+- [Configuration and ownership](#configuration-and-ownership)
+- [Credential boundary](#credential-boundary)
+- [Supported workload](#supported-workload)
+- [Build, release, and rollback](#build-release-and-rollback)
+- [Troubleshooting](#troubleshooting)
+- [Further documentation](#further-documentation)
 
 ## Runtime architecture
 
@@ -39,7 +47,8 @@ over attached stdin; the entrypoint exposes it to the official runner through
 the documented `ACTIONS_RUNNER_INPUT_JITCONFIG` input. The payload is absent
 from Docker's persistent config and `docker inspect`. The container has no host
 mount, Docker socket, device, GPU, persistent home, work directory, temp, or
-tool cache, and is removed after terminal diagnostics are copied out.
+tool cache, and is removed after terminal diagnostics are copied out. See the
+[mandatory runtime invariants](docs/worker-image.md#mandatory-runtime-invariants).
 
 The Windows process is the only control plane. GitHub App keys are protected
 with current-user DPAPI and never enter worker containers. The controller talks
@@ -48,45 +57,32 @@ engine; `DOCKER_HOST`, TLS, and API-version environment overrides are ignored.
 
 ## Routing contract
 
-**There is no selector and no fallback.** ci-perf Phase 7 retired the central
-`select-runner` reusable workflow in
-[`melodic-software/ci-workflows`](https://github.com/melodic-software/ci-workflows)
-(ci-workflows#569, merged as `541ee4e90d12d77a90a3ddd72a3af9bc78634ea7`,
-released as v0.23.0), and melodic-software/standards#556 (merged as
-`771a796628f325c3c418c7b397d09fb7211e2972`) removed the selector grammar from
-the runner-policy component. The three policies this section used to document,
-`hosted-only`, `prefer-self-hosted` and `self-hosted-only`, no longer exist. The
-`CI_RUNNER_POLICY` organization variable that chose between them, and its
-declaration in github-iac `OrgCiRouting.cs`, were deleted on 2026-09-08
-(github-iac#467).
+**There is no selector, routing variable, or fallback.** The decision record is
+[github-iac ADR 0014](https://github.com/melodic-software/github-iac/blob/main/docs/adr/0014-fleet-first-ci-for-private-repositories.md),
+which supersedes ADR 0004.
 
 An eligible private-repository job names the governed fleet label
 `melodic-ubuntu-24.04-x64` as a literal in its own `runs-on`. GitHub queues the
 job for that label, and this controller supplies runners inside its governed
-name and label namespaces exactly as before. What changed is upstream of the
-controller: nothing decides at run time where a job goes. The
+name and label namespaces. Nothing decides at run time where a job goes. The
 [`standards` runner policy](https://github.com/melodic-software/standards/blob/main/components/runner-policy/README.md)
 admits that literal under its `managed-literal` routing kind and fails a job
 that names anything else without a declared exception.
 
 A busy runner does not divert work. GitHub queues the job until matching
-capacity is available, which was already the behavior under the retired
-liveness rule and is now structural rather than policy-dependent.
+capacity is available.
 
-**There is no consumer-side recovery from an unavailable fleet.** The audited
-`github-iac` routing-control procedure is deleted with the workflow that
-implemented it (github-iac#453, merged as
-`4c5937e6b6067552d11b87abef04620191dda503`), and nothing replaces it. Affected
+**There is no consumer-side recovery from an unavailable fleet.** Affected
 jobs queue on the fleet label until a host returns.
 
 The `exceptions` mechanism does **not** cover this case, and reaching for it
 will fail. A job that needs hosted capacity declares an entry under `exceptions`
 in its repository's own `.github/runner-policy.json`, keyed
 `<workflow path>#<jobId>`, carrying a `justification` and a `reason` that must
-be a member of the closed `hostedExceptionReasons` set: `dependabot`,
-`docker-socket`, `job-container`, `privileged-control-plane`, `publication`,
-`service-container`, `windows`. **None of those expresses "the fleet is
-down"**, and a `reason` outside the set is rejected by the analyzer. Granting a
+be a member of the closed `hostedExceptionReasons` set in the standards
+[runner-policy `policy.json`](https://github.com/melodic-software/standards/blob/main/components/runner-policy/policy.json).
+**None of its members expresses "the fleet is down"**, and a `reason` outside
+the set is rejected by the analyzer. Granting a
 fleet-outage escape would mean adding a member to that set, which is a governed
 change to `melodic-software/standards` and its synced `policy.json`, not
 something a consumer repository can do for itself.
@@ -94,9 +90,9 @@ something a consumer repository can do for itself.
 entry is missing, not a key anyone writes.)
 A rerun changes nothing about placement: there is no selector verdict to
 recompute, so **Re-run all jobs** and a failed-job rerun are equivalent as far
-as routing is concerned. Do not re-run a stale run on a superseded head SHA in a
-pull request whose concurrency group key does not vary with the head; that
-hazard is unrelated to routing. A `workflow_dispatch`
+as routing is concerned. In a pull request whose concurrency group key does not
+vary with the head, re-run only a run on the current head SHA; that hazard is
+unrelated to routing. A `workflow_dispatch`
 still creates a separate run with different event and ref context and does not
 recover the original pull-request check. GitHub documents the distinct
 [full and partial rerun
@@ -104,18 +100,11 @@ operations](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-r
 and [`workflow_dispatch` event
 context](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch).
 
-The two-minute `ubuntu-slim` selector control job is gone with the selector, so
-it no longer sits in front of a build. The decision record is github-iac ADR
-0014, which supersedes ADR 0004. It is added by melodic-software/github-iac#466
-and is not on that repository's `main` yet, so cite the pull request until it
-merges.
-
 Authoritative behavior:
 
 - [GitHub self-hosted routing](https://docs.github.com/en/actions/reference/runners/self-hosted-runners#routing-precedence-for-self-hosted-runners)
 - [Runner scale-set high availability](https://docs.github.com/en/actions/how-tos/manage-runners/use-actions-runner-controller/deploy-runner-scale-sets#high-availability-and-automatic-failover)
 - [`runs-on` syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idruns-on)
-- [`ubuntu-slim` limits](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
 ## Host lifecycle
 
@@ -233,12 +222,7 @@ remain in the shared Go state machine.
 
 The logon task `ci-runner-fleet` is installed by
 [melodic-software/provisioning](https://github.com/melodic-software/provisioning),
-not by this module, and this repository does not define its exit codes. When
-that task was started while Docker Desktop's engine was down, it exited 5:
-`wsl.exe` in Docker's context failed with "The file cannot be accessed by the
-system". The recovery that restored the host was `docker desktop restart`,
-then a stop and start of the `ci-runner-fleet` task, then
-`ci-runner host enable --wait`.
+not by this module, and this repository does not define its exit codes.
 
 ## Configuration and ownership
 
@@ -284,11 +268,8 @@ Permanent capacity and threshold changes are YAML changes, never source-code
 changes. A menu capacity override is local state and can be reset to the
 checked-in value. Provisioning must not overwrite desired mode.
 
-`state\desired.json` keeps the last operator mode across reboot. Boot and
-logon do not flip a persisted `disabled` mode to `enabled`; `host enable` is
-required to resume runners. A missing file is not created as `enabled`: the
-next reconcile writes `disabled` as a fail-safe, which still does not resume
-CI.
+A missing `state\desired.json` is not created as `enabled`: the next reconcile
+writes `disabled` as a fail-safe, which still does not resume CI.
 
 One diagnostics policy governs both copied runner stdout and compressed `_diag`
 archives. `maxFileSize`, `rawDiagnosticMaxInput`, retention, total-cap, and
@@ -302,10 +283,9 @@ block, with standard `OTEL_*` environment variables retained for legacy and
 exporter-specific settings. It is disabled without explicit configuration and emits controller reconcile
 spans and low-cardinality fleet, capacity, worker, job, host-pressure, gate, and
 lifecycle metrics. Exporter failures are locally logged and cannot change
-capacity, drain workers, cancel jobs, or stop the controller. Runner names,
-container IDs, job IDs, credentials, and arbitrary error text never become
-metric attributes. See [OpenTelemetry observability](docs/observability.md) for
-the exact enablement, metric, cancellation, and failure-isolation contracts.
+capacity, drain workers, cancel jobs, or stop the controller. See
+[OpenTelemetry observability](docs/observability.md) for the exact enablement,
+metric, attribute, cancellation, and failure-isolation contracts.
 
 Default worker parity is 2 CPU, 8 GiB memory, no additional swap, 4096 PIDs,
 and no devices. Admission also honors configurable host memory/CPU thresholds,
@@ -415,8 +395,8 @@ input keeps the full cap. Omit both fields (schema version 2 only) to turn the
 feature off; there is no zero "pause while present" value. Each change of cap
 state writes an `interactive-cap-activated` or `interactive-cap-deactivated`
 line to the controller log, so cap-active intervals can be rebuilt after the
-fact. On melo-lap-001, 8
-is a starting value (judgment, from the #391 replay).
+fact. On melo-lap-001, an `interactiveMaximumConcurrentWorkers` of 8 is a
+starting value (judgment, from the [#391](https://github.com/melodic-software/ci-runner/issues/391) replay).
 
 Listener capacity uses a per-pool memory Schmitt trigger. A decrease crosses the
 raw worker-memory boundary immediately, preserving the fail-closed admission
@@ -508,55 +488,26 @@ and [Docker resource constraints](https://docs.docker.com/engine/containers/reso
 
 ## Build, release, and rollback
 
-Pull requests and pushes delegate Go quality to the reusable workflow in
-`melodic-software/ci-workflows`, called at `main`. It runs the reviewed analyzer set
-on native Linux and Windows, [module tidiness and verification](https://go.dev/ref/mod)
-plus
-[race-enabled tests](https://go.dev/doc/articles/race_detector) on Linux,
-ordinary tests on Windows, and authenticated
-[`govulncheck`](https://go.dev/doc/security/vuln/) analysis. The repository-local
-Go build lane only cross-compiles the two Windows executables on Ubuntu; it does
-not repeat those checks. Committed fuzz seeds run in ordinary tests, while the
-weekly schedule and manual dispatch actively [fuzz](https://go.dev/doc/tutorial/fuzz)
-both targets for 30 seconds each.
-
-Other gates include Actionlint, Zizmor, strict configuration tests, and the live
-worker-image verifier. Release tags first rerun the complete read-only gate
-against the exact tagged source. Only the dependent publication job
-receives the combined job-scoped `contents:write`, `packages:write`,
-`attestations:write`, `artifact-metadata:write`, and `id-token:write` grant; the
-later image-promotion job retains only `contents:read` and `packages:write`.
-Worker provenance explicitly requests an organization artifact storage record,
-and publication fails closed unless the attestation action returns at
-least one numeric storage-record ID.
-
-Releases produce an immutable pair:
-
-- versioned Windows ZIP and SHA-256 checksums;
-- exact OCI worker image digest;
-- controller and worker SBOM/provenance attestations;
-- a compatibility manifest tying source SHA, controller, image, runner, Scale
-  Set Client, Go, PowerShell, Buildx, BuildKit, and SBOM-generator pins together.
-
-Dependencies and Actions are exact pins. Release publication resolves official
-sources and fails when a pin has been behind for more than 14 days or a critical
-release is pending; updates other than the `vendor-actions` lane's minor and patch Action bumps are
-reviewed, never auto-merged. Deployment uses a versioned install
-directory plus `current` junction; how many known-good pairs are retained is a
-floor, stated once in the [freshness policy](docs/releases.md#freshness-policy).
+Pull requests and pushes delegate Go quality to the `ci-workflows` reusable
+workflow, called at `main`. Release tags rerun the read-only gate against the exact
+tagged source and publish an immutable pair: a versioned Windows ZIP and an exact
+OCI worker image digest, tied together by a compatibility manifest.
+[Release output](docs/releases.md#release-output) states the CI delegation,
+publication permissions, storage-record check and full artifact list; the
+[freshness policy](docs/releases.md#freshness-policy) states pin freshness, the
+auto-merge scope and how many known-good pairs are retained. Deployment uses a
+versioned install directory plus `current` junction.
 
 Rollback order is: drain without killing work, restore the prior immutable pair,
-pin a reusable-workflow caller to a known-good `ci-workflows` commit if needed, then use **Re-run all jobs**
-for affected workflows. The first step used to be flipping routing to
-`hosted-only`; there is no routing variable to flip and no consumer-side
-substitute, so a fleet the rollback cannot restore means the affected jobs
-queue until it is back. Plan the rollback window accordingly: the fleet's
-availability is now the availability of every private job that routes to it,
-which is all of them except the ones already holding a hosted exception. There
-is no quick shortcut either, because widening the reason set is a governed
-change to the standards runner policy **and** each affected repository still
-needs its own per-job `exceptions` entry and a `runs-on` change before anything
-routes differently.
+pin a reusable-workflow caller to a known-good `ci-workflows` commit if needed, then
+use **Re-run all jobs** for affected workflows. A fleet the rollback cannot restore
+means the affected jobs queue until it is back; the [routing contract](#routing-contract)
+has no consumer-side substitute. Plan the rollback window accordingly: the fleet's
+availability is the availability of every private job that routes to it, which is
+all of them except the ones already holding a hosted exception. Widening the reason
+set is a governed change to the standards runner policy **and** each affected
+repository still needs its own per-job `exceptions` entry and a `runs-on` change
+before anything routes differently.
 
 ## Troubleshooting
 
@@ -565,6 +516,12 @@ A completed one-job worker's captured runner log can contain an
 cancels its broker long-poll at teardown. This is expected teardown noise, not a
 failed job or worker; see
 [Cancellation and runner shutdown noise](docs/observability.md#cancellation-and-runner-shutdown-noise).
+
+If Docker Desktop's engine is down when the `ci-runner-fleet` logon task
+starts, the task can exit 5: `wsl.exe` in Docker's context fails with "The
+file cannot be accessed by the system". Recover with `docker desktop restart`,
+then stop and start the `ci-runner-fleet` task, then run
+`ci-runner host enable --wait`.
 
 ## Further documentation
 

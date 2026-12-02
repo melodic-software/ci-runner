@@ -2,9 +2,9 @@
 
 ## Linux development environment
 
-`ci-runner` is a single Go module (`github.com/melodic-software/ci-runner`, `go 1.27.4`)
-that ships two commands: the operator CLI `./cmd/ci-runner` and the windowless
-`./cmd/ci-runner-controller`. The product's real runtime target is Windows
+`ci-runner` is a single Go module (`github.com/melodic-software/ci-runner`; Go
+version in `go.mod`) that ships two commands: the operator CLI `./cmd/ci-runner`
+and the windowless `./cmd/ci-runner-controller`. The product's real runtime target is Windows
 (DPAPI, Docker Desktop, WSL, Task Scheduler), but every Windows-only source file
 has a `//go:build !windows` (`*_other.go`) counterpart, so the whole module
 builds, tests, and lints cleanly on the Linux dev VM. Standard build/test/lint
@@ -13,34 +13,26 @@ lanes live in `.github/workflows/pr-require-checks.yml`; the CLI surface is docu
 
 ### Go toolchain (non-obvious)
 
-The base `go` on `PATH` may be older (1.22.2 on the Cursor Cloud VM). Go's
-`GOTOOLCHAIN=auto` reads the `go 1.27.4` directive in `go.mod` and transparently
-fetches/execs the go1.27.4 toolchain when you run `go` from the repo, so
-`go version` reports 1.27.4 here. Nothing extra is needed for `go build`/`go test`.
+The base `go` on `PATH` may be older. Go's `GOTOOLCHAIN=auto` reads the `go`
+directive in `go.mod` and transparently fetches and runs that toolchain when you
+run `go` from the repo. Nothing extra is needed for `go build`/`go test`.
 
 ### Lint
 
-Lint is golangci-lint v2 driven by `.golangci.yml`. The prebuilt release binary
-and `curl | sh` installer do not work here: those binaries are built with an older
-Go and refuse to run against this go1.27.4 module with
-`the Go language version (goX.Y) used to build golangci-lint is lower than the
-targeted Go version (1.27.4)`. Build golangci-lint from source with the repo's
-toolchain (`.cursor/environment.json` runs this same install on Cursor Cloud):
+Lint is golangci-lint v2 driven by `.golangci.yml`. The prebuilt binary and
+`curl | sh` installer refuse this module (`the Go language version (goX.Y) used to
+build golangci-lint is lower than the targeted Go version`), so build it from source:
 
 ```bash
-GOTOOLCHAIN=go1.27.4 GOFLAGS=-mod=mod go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+GOTOOLCHAIN=go<GO> GOFLAGS=-mod=mod go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v<LINT>
 golangci-lint run ./...
 ```
 
-Use the `GOLANGCI_LINT_VERSION` of the shared `pr-run-checks-go` reusable on
-`ci-workflows` `main`, the ref `.github/workflows/pr-require-checks.yml` calls, so local
-lint matches CI; bump the version here and in `.cursor/environment.json` when that value changes. Releases
-before v2.13.0 reject this module outright: go1.27 support landed there
+`<GO>` is `go.mod`'s `go` version; setting `GOTOOLCHAIN` stops `go install` from
+honoring golangci-lint's older `toolchain` directive. `<LINT>` is the
+`GOLANGCI_LINT_VERSION` of ci-workflows' `pr-run-checks-go.yml` on `main`, which
+`pr-require-checks.yml` calls; releases before v2.13.0 reject this module
 ([golangci-lint#6643](https://github.com/golangci/golangci-lint/issues/6643)).
-
-`GOTOOLCHAIN=go1.27.4` is required — without it, `go install` honors
-golangci-lint's own (older) `toolchain` directive and produces a binary that
-fails the version check above. Keep the pin aligned with `go.mod`'s `go` line.
 
 ### Build / test / run
 
@@ -59,9 +51,8 @@ fails the version check above. Keep the pin aligned with `go.mod`'s `go` line.
   Most `host …` and `secret import` operations require Windows or a live
   controller and are not exercisable on this VM.
 
-The extensive repo-hygiene lanes in `pr-require-checks.yml` (markdownlint, shellcheck, shfmt,
-typos, editorconfig-checker, actionlint, pr-audit-workflows, build-worker-image, etc.) run in CI
-and are not needed for local Go development.
+The other lanes in `pr-require-checks.yml` (repository hygiene, workflow audits, the worker
+image build) run in CI and are not needed for local Go development.
 
 ## Code Review Rules
 

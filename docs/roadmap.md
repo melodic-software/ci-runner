@@ -18,17 +18,16 @@ architecture change, not routine configuration.
 ## Isolated Linux VM backend
 
 Testcontainers, service containers, job containers, Docker actions, and other
-Docker-daemon workloads remain GitHub-hosted. A future backend may run them in
+Docker-daemon workloads remain GitHub-hosted
+([Supported workload](../README.md#supported-workload)). A future backend may run them in
 a disposable Linux VM whose Docker daemon, filesystem, and runner identity are
 destroyed after one job. The host Docker socket must never be mounted or proxied
 into a worker. The backend must preserve JIT registration, external diagnostics,
-resource admission, and graceful drain. The audited hosted-only cutoff it used
-to have to preserve is gone: ci-perf Phase 7 retired the selector, so there is
-no eligibility to recompute on a rerun and no routing variable to cut over
-with. A backend that cannot serve a job leaves that job queued on the fleet
-label until it can. No `hostedExceptionReasons` member expresses a fleet
-outage, so there is no consumer-side escape; a backend whose unavailability
-must not block CI needs that case designed in, not waived per repository.
+resource admission, and graceful drain. A backend that cannot serve a job leaves
+that job queued on the fleet label until it can, and the
+[routing contract](../README.md#routing-contract) has no consumer-side escape
+from a fleet outage, so a backend whose unavailability must not block CI needs
+that case designed in, not waived per repository.
 
 This work is motivated by GitHub's warning that self-hosted runners can be
 persistently compromised by workflow code and Docker's warning that daemon
@@ -46,9 +45,6 @@ and its disposable disks. Image licensing, Windows Update, base-image integrity,
 host/guest boundaries, and unattended failure recovery must be proven before
 adoption. Any alternative reset mechanism remains out of scope until Microsoft
 documents it and a separate threat model proves equivalent isolation.
-
-V1 will not register a persistent native Windows runner on a daily-use host and
-will not switch Docker Desktop between Linux and Windows container engines.
 
 - [Microsoft Hyper-V security planning](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/plan/plan-hyper-v-security-in-windows-server)
 - [GitHub self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
@@ -68,22 +64,10 @@ paths, or Docker-socket access.
 - [GitHub proxy configuration for runners](https://docs.github.com/en/actions/how-tos/manage-runners/use-proxy-servers)
 - [Docker packet filtering and firewalls](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
 
-## Optional OTLP export
-
-The controller now provides optional OTLP trace and metric export, disabled by
-default, alongside JSON Lines and archived runner diagnostics. Configuration,
-redaction, failure isolation, lifecycle behavior, and collector guidance are
-documented in [Observability](observability.md).
-
-- [OpenTelemetry protocol specification](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/protocol/otlp.md)
-
 ## Cost evidence
 
 Cost reporting may automate the same GitHub billing-usage summary used for the
 rollout baseline. It must keep private billing data out of this public
 repository and normalize by eligible completed jobs before claiming savings.
-There is no longer any selector spend to separate from workload spend: the
-selector's two-minute `ubuntu-slim` control job is retired with the selector
-itself.
 
 - [GitHub billing usage API](https://docs.github.com/en/rest/billing/usage)

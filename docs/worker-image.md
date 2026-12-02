@@ -11,20 +11,19 @@ script runs inside the worker.
 
 ## Reviewed upstream baseline
 
-- Final base: `ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba5196974ff43fe15b4cbba29b694b35cbc32a1166b232`.
-- The tag is GitHub's runner release; the digest is the GHCR multi-platform index.
+- Final base: the `Dockerfile` `FROM` line, `ghcr.io/actions/actions-runner` pinned by GitHub runner release tag and GHCR multi-platform index digest.
 - The selected image is Ubuntu 24.04 and runs as the upstream `runner` identity
   (uid/gid 1001).
-- The scale-set resource is created with `RunnerSetting.DisableUpdate=true`.
-  GitHub requires an update-disabled runner to be refreshed within 30 days and
-  may block it sooner for a critical release.
-- PowerShell comes from Microsoft's checksummed `v7.6.10` Linux x64 release
-  archive. That is the version in GitHub's Ubuntu 24.04 hosted-image manifest at
-  reviewed commit `645299bb55e5a4d81c20ecb8758ee4c24e91d9d2`. The remaining
-  compatibility packages come from Ubuntu 24.04.
+- The scale-set resource is created with `RunnerSetting.DisableUpdate=true`;
+  the [freshness policy](releases.md#freshness-policy) keeps it inside
+  GitHub's refresh window for update-disabled runners.
+- PowerShell comes from Microsoft's checksummed Linux x64 release archive at
+  the `Dockerfile` `POWERSHELL_VERSION`, which tracks GitHub's Ubuntu 24.04
+  hosted-image manifest ([freshness policy](releases.md#freshness-policy)).
+  The remaining compatibility packages come from Ubuntu 24.04.
 
-The runner image pin is the Dockerfile `FROM` line; the other immutable
-evidence and original source URLs are recorded in `release/dependencies.json`.
+The other immutable evidence and original source URLs are recorded in
+`release/dependencies.json`.
 The release workflow's freshness gate independently resolves the official feeds
 and blocks publication when a reviewed pin is stale.
 
@@ -76,23 +75,19 @@ drifting toolchain or toolcache.
 
 Parity with the hosted Ubuntu 24.04 manifest is case-by-case, never wholesale:
 a hosted-default tool joins this layer only when a governed lane empirically
-needs it. zstd earned its place when the retired canary process's
-hosted-to-self cache proof could not match versions against a gzip-only image; a medley lane's `pipx`
-dependency was instead removed by invoking pip directly. The GitHub CLI earned
-its place when the do-not-merge-gate exit-127 outage showed multiple governed
-lanes (claude-review, link-check, queue-monitor-liveness, tool-version-drift,
-medley's comment gates) shell out to `gh` on the fleet. bubblewrap and socat
+needs it, and a lane dependency that can be dropped is dropped instead (a medley
+lane invokes pip directly rather than needing `pipx`). The GitHub CLI is here
+because governed lanes shell out to `gh` on the fleet. bubblewrap and socat
 are a fleet-only addition, not hosted parity: neither is in the hosted Ubuntu
 24.04 manifest, so hosted runners still install them in-lane. They joined
-because the melodic-software/ci-workflows review lanes (`pr-review.yml`,
-`pr-review-security.yml`, `pr-review-cli.yml`) fail closed without `bwrap` and
-skip apt only when both are on PATH; without them each of 34 fleet review jobs
-spent 6 to 18 s in `apt-get update` and install and depended on
-`archive.ubuntu.com` being reachable
-([#532](https://github.com/melodic-software/ci-runner/issues/532)).
-zsh joined for the same reason: the dotfiles `Test (render)` job installed it
-with `apt-get` on every run, and one such install hung with no output until the
-job's 30-minute timeout cancelled it.
+because the melodic-software/ci-workflows Claude review lanes, through its
+[`install-subprocess-isolation`](https://github.com/melodic-software/ci-workflows/tree/main/.github/actions/install-subprocess-isolation)
+action, fail closed without `bwrap` and skip apt only when both are on PATH;
+without them each of 34 fleet review jobs spent 6 to 18 s in `apt-get update`
+and install and depended on `archive.ubuntu.com` being reachable
+([#532](https://github.com/melodic-software/ci-runner/issues/532)). zsh joined
+for the same reason: without it the dotfiles render lane installs it with
+`apt-get` on every run.
 Before migrating a hosted lane to the fleet, verify the lane's tool dependencies against this
 image; a real gap is a reviewed Dockerfile addition and release, never an
 in-lane workaround.
@@ -163,8 +158,9 @@ skips every open or freshly adopted record, removes the oldest finalized
 records first, and writes a durable tombstone so deleted files are not
 rediscovered as live evidence.
 
-Jobs using service containers, job containers, Testcontainers, or a Docker
-socket are outside this image's contract and stay GitHub-hosted.
+Jobs using service containers, job containers, Testcontainers, Docker actions,
+or a Docker socket are outside this image's contract and stay GitHub-hosted
+([Supported workload](../README.md#supported-workload)).
 
 The stock runner necessarily decodes the one-job JIT payload into its disposable
 runner configuration files before connecting, and runner processes initially
@@ -249,8 +245,8 @@ Docker archive endpoint, absent cgroup field, or invalid payload creates a
 bounded controller-owned fallback record; it does not infer a zero peak or a job
 failure. Failure to durably persist either the fallback or real evidence retains
 the exited container for the same evidence retry contract as logs and `_diag`.
-The sidecar path is derived from the existing diagnostic archive so
-schema-version-1 `jobs.json` remains readable by v0.1.9 after rollback. Workflow
+The sidecar path is derived from the existing diagnostic archive, so `jobs.json`
+keeps its schema-version-1 shape ([rollback readability](observability.md#metrics)). Workflow
 code shares the disposable runner identity and can alter both its writable layer
 and stdout, so even a schema-valid marker is capacity-tuning telemetry with the
 same trust as the sidecar, not a security attestation.
