@@ -20,7 +20,7 @@ const runnerFrom = /^FROM ghcr\.io\/actions\/actions-runner:\S+$/mu.exec(readFil
 function checkPins(edit) {
   const root = mkdtempSync(join(tmpdir(), "release-pins-"));
   try {
-    for (const path of ["Dockerfile", "README.md", "go.mod", "docs", "release", "scripts", ".github"]) {
+    for (const path of ["Dockerfile", "go.mod", "docs", "release", "scripts", ".github"]) {
       cpSync(join(repositoryRoot, path), join(root, path), {recursive: true});
     }
     edit(root);

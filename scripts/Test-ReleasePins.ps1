@@ -15,8 +15,6 @@ foreach ($retired in @('runner', 'githubActions')) {
 }
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
 $freshnessMonitor = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\Test-DependencyFreshness.ps1')
-$readme = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'README.md')
-$normalizedReadme = [regex]::Replace($readme, '\s+', ' ').Trim()
 $releaseDocumentation = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'docs\releases.md')
 $normalizedReleaseDocumentation = [regex]::Replace($releaseDocumentation, '\s+', ' ').Trim()
 
@@ -31,13 +29,6 @@ foreach ($fragment in @(
     }
 }
 
-foreach ($fragment in @(
-        '`artifact-metadata:write`',
-        'publication fails closed unless the attestation action returns at least one numeric storage-record ID.')) {
-    if (-not $normalizedReadme.Contains($fragment)) {
-        throw "README is missing the worker artifact storage-record contract: $fragment"
-    }
-}
 foreach ($fragment in @(
         '`create-storage-record:true`',
         '`storage-record-ids` output',

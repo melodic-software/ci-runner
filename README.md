@@ -37,7 +37,8 @@ over attached stdin; the entrypoint exposes it to the official runner through
 the documented `ACTIONS_RUNNER_INPUT_JITCONFIG` input. The payload is absent
 from Docker's persistent config and `docker inspect`. The container has no host
 mount, Docker socket, device, GPU, persistent home, work directory, temp, or
-tool cache, and is removed after terminal diagnostics are copied out.
+tool cache, and is removed after terminal diagnostics are copied out. See the
+[mandatory runtime invariants](docs/worker-image.md#mandatory-runtime-invariants).
 
 The Windows process is the only control plane. GitHub App keys are protected
 with current-user DPAPI and never enter worker containers. The controller talks
@@ -257,11 +258,8 @@ Permanent capacity and threshold changes are YAML changes, never source-code
 changes. A menu capacity override is local state and can be reset to the
 checked-in value. Provisioning must not overwrite desired mode.
 
-`state\desired.json` keeps the last operator mode across reboot. Boot and
-logon do not flip a persisted `disabled` mode to `enabled`; `host enable` is
-required to resume runners. A missing file is not created as `enabled`: the
-next reconcile writes `disabled` as a fail-safe, which still does not resume
-CI.
+A missing `state\desired.json` is not created as `enabled`: the next reconcile
+writes `disabled` as a fail-safe, which still does not resume CI.
 
 One diagnostics policy governs both copied runner stdout and compressed `_diag`
 archives. `maxFileSize`, `rawDiagnosticMaxInput`, retention, total-cap, and
@@ -275,10 +273,9 @@ block, with standard `OTEL_*` environment variables retained for legacy and
 exporter-specific settings. It is disabled without explicit configuration and emits controller reconcile
 spans and low-cardinality fleet, capacity, worker, job, host-pressure, gate, and
 lifecycle metrics. Exporter failures are locally logged and cannot change
-capacity, drain workers, cancel jobs, or stop the controller. Runner names,
-container IDs, job IDs, credentials, and arbitrary error text never become
-metric attributes. See [OpenTelemetry observability](docs/observability.md) for
-the exact enablement, metric, cancellation, and failure-isolation contracts.
+capacity, drain workers, cancel jobs, or stop the controller. See
+[OpenTelemetry observability](docs/observability.md) for the exact enablement,
+metric, attribute, cancellation, and failure-isolation contracts.
 
 Default worker parity is 2 CPU, 8 GiB memory, no additional swap, 4096 PIDs,
 and no devices. Admission also honors configurable host memory/CPU thresholds,
@@ -481,42 +478,15 @@ and [Docker resource constraints](https://docs.docker.com/engine/containers/reso
 
 ## Build, release, and rollback
 
-Pull requests and pushes delegate Go quality to the reusable workflow in
-`melodic-software/ci-workflows`, called at `main`. It runs the reviewed analyzer set
-on native Linux and Windows, [module tidiness and verification](https://go.dev/ref/mod)
-plus
-[race-enabled tests](https://go.dev/doc/articles/race_detector) on Linux,
-ordinary tests on Windows, and authenticated
-[`govulncheck`](https://go.dev/doc/security/vuln/) analysis. The repository-local
-Go build lane only cross-compiles the two Windows executables on Ubuntu; it does
-not repeat those checks. Committed fuzz seeds run in ordinary tests, while the
-weekly schedule and manual dispatch actively [fuzz](https://go.dev/doc/tutorial/fuzz)
-both targets for 30 seconds each.
-
-Other gates include Actionlint, Zizmor, strict configuration tests, and the live
-worker-image verifier. Release tags first rerun the complete read-only gate
-against the exact tagged source. Only the dependent publication job
-receives the combined job-scoped `contents:write`, `packages:write`,
-`attestations:write`, `artifact-metadata:write`, and `id-token:write` grant; the
-later image-promotion job retains only `contents:read` and `packages:write`.
-Worker provenance explicitly requests an organization artifact storage record,
-and publication fails closed unless the attestation action returns at
-least one numeric storage-record ID.
-
-Releases produce an immutable pair:
-
-- versioned Windows ZIP and SHA-256 checksums;
-- exact OCI worker image digest;
-- controller and worker SBOM/provenance attestations;
-- a compatibility manifest tying source SHA, controller, image, runner, Scale
-  Set Client, Go, PowerShell, Buildx, BuildKit, and SBOM-generator pins together.
-
-Dependencies and Actions are exact pins. Release publication resolves official
-sources and fails when a pin has been behind for more than 14 days or a critical
-release is pending; updates other than the `vendor-actions` lane's minor and patch Action bumps are
-reviewed, never auto-merged. Deployment uses a versioned install
-directory plus `current` junction; how many known-good pairs are retained is a
-floor, stated once in the [freshness policy](docs/releases.md#freshness-policy).
+Pull requests and pushes delegate Go quality to the `ci-workflows` reusable
+workflow, called at `main`. Release tags rerun the read-only gate against the exact
+tagged source and publish an immutable pair: a versioned Windows ZIP and an exact
+OCI worker image digest, tied together by a compatibility manifest.
+[Release output](docs/releases.md#release-output) states the CI delegation,
+publication permissions, storage-record check and full artifact list; the
+[freshness policy](docs/releases.md#freshness-policy) states pin freshness, the
+auto-merge scope and how many known-good pairs are retained. Deployment uses a
+versioned install directory plus `current` junction.
 
 Rollback order is: drain without killing work, restore the prior immutable pair,
 pin a reusable-workflow caller to a known-good `ci-workflows` commit if needed, then

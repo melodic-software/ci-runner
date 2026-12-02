@@ -14,9 +14,9 @@ script runs inside the worker.
 - Final base: the `Dockerfile` `FROM` line, `ghcr.io/actions/actions-runner` pinned by GitHub runner release tag and GHCR multi-platform index digest.
 - The selected image is Ubuntu 24.04 and runs as the upstream `runner` identity
   (uid/gid 1001).
-- The scale-set resource is created with `RunnerSetting.DisableUpdate=true`.
-  GitHub requires an update-disabled runner to be refreshed within 30 days and
-  may block it sooner for a critical release.
+- The scale-set resource is created with `RunnerSetting.DisableUpdate=true`;
+  the [freshness policy](releases.md#freshness-policy) keeps it inside
+  GitHub's refresh window for update-disabled runners.
 - PowerShell comes from Microsoft's checksummed Linux x64 release archive at
   the `Dockerfile` `POWERSHELL_VERSION`, which tracks GitHub's Ubuntu 24.04
   hosted-image manifest ([freshness policy](releases.md#freshness-policy)).
@@ -158,8 +158,9 @@ skips every open or freshly adopted record, removes the oldest finalized
 records first, and writes a durable tombstone so deleted files are not
 rediscovered as live evidence.
 
-Jobs using service containers, job containers, Testcontainers, or a Docker
-socket are outside this image's contract and stay GitHub-hosted.
+Jobs using service containers, job containers, Testcontainers, Docker actions,
+or a Docker socket are outside this image's contract and stay GitHub-hosted
+([Supported workload](../README.md#supported-workload)).
 
 The stock runner necessarily decodes the one-job JIT payload into its disposable
 runner configuration files before connecting, and runner processes initially
@@ -244,8 +245,8 @@ Docker archive endpoint, absent cgroup field, or invalid payload creates a
 bounded controller-owned fallback record; it does not infer a zero peak or a job
 failure. Failure to durably persist either the fallback or real evidence retains
 the exited container for the same evidence retry contract as logs and `_diag`.
-The sidecar path is derived from the existing diagnostic archive so
-schema-version-1 `jobs.json` remains readable by v0.1.9 after rollback. Workflow
+The sidecar path is derived from the existing diagnostic archive, so `jobs.json`
+keeps its schema-version-1 shape ([rollback readability](observability.md#metrics)). Workflow
 code shares the disposable runner identity and can alter both its writable layer
 and stdout, so even a schema-valid marker is capacity-tuning telemetry with the
 same trust as the sidecar, not a security attestation.

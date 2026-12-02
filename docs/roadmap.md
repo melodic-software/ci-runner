@@ -18,7 +18,8 @@ architecture change, not routine configuration.
 ## Isolated Linux VM backend
 
 Testcontainers, service containers, job containers, Docker actions, and other
-Docker-daemon workloads remain GitHub-hosted. A future backend may run them in
+Docker-daemon workloads remain GitHub-hosted
+([Supported workload](../README.md#supported-workload)). A future backend may run them in
 a disposable Linux VM whose Docker daemon, filesystem, and runner identity are
 destroyed after one job. The host Docker socket must never be mounted or proxied
 into a worker. The backend must preserve JIT registration, external diagnostics,
@@ -44,9 +45,6 @@ and its disposable disks. Image licensing, Windows Update, base-image integrity,
 host/guest boundaries, and unattended failure recovery must be proven before
 adoption. Any alternative reset mechanism remains out of scope until Microsoft
 documents it and a separate threat model proves equivalent isolation.
-
-V1 will not register a persistent native Windows runner on a daily-use host and
-will not switch Docker Desktop between Linux and Windows container engines.
 
 - [Microsoft Hyper-V security planning](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/plan/plan-hyper-v-security-in-windows-server)
 - [GitHub self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)

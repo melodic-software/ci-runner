@@ -20,27 +20,20 @@ for `go build`/`go test`.
 
 ### Lint
 
-Lint is golangci-lint v2 driven by `.golangci.yml`. The prebuilt release binary
-and `curl | sh` installer do not work here: those binaries are built with an older
-Go and refuse to run against this go1.27.4 module with
-`the Go language version (goX.Y) used to build golangci-lint is lower than the
-targeted Go version (1.27.4)`. Build golangci-lint from source with the repo's
-toolchain (`.cursor/environment.json` runs this same install on Cursor Cloud):
+Lint is golangci-lint v2 driven by `.golangci.yml`. The prebuilt binary and
+`curl | sh` installer refuse this module (`the Go language version (goX.Y) used to
+build golangci-lint is lower than the targeted Go version`), so build it from source:
 
 ```bash
-GOTOOLCHAIN=go1.27.4 GOFLAGS=-mod=mod go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+GOTOOLCHAIN=go<GO> GOFLAGS=-mod=mod go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v<LINT>
 golangci-lint run ./...
 ```
 
-Use the `GOLANGCI_LINT_VERSION` of the shared `pr-run-checks-go` reusable on
-`ci-workflows` `main`, the ref `.github/workflows/pr-require-checks.yml` calls, so local
-lint matches CI; bump the version here and in `.cursor/environment.json` when that value changes. Releases
-before v2.13.0 reject this module outright: go1.27 support landed there
+`<GO>` is `go.mod`'s `go` version; setting `GOTOOLCHAIN` stops `go install` from
+honoring golangci-lint's older `toolchain` directive. `<LINT>` is the
+`GOLANGCI_LINT_VERSION` of ci-workflows' `pr-run-checks-go.yml` on `main`, which
+`pr-require-checks.yml` calls; releases before v2.13.0 reject this module
 ([golangci-lint#6643](https://github.com/golangci/golangci-lint/issues/6643)).
-
-`GOTOOLCHAIN=go1.27.4` is required — without it, `go install` honors
-golangci-lint's own (older) `toolchain` directive and produces a binary that
-fails the version check above. Keep the pin aligned with `go.mod`'s `go` line.
 
 ### Build / test / run
 
