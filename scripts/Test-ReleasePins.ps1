@@ -8,9 +8,9 @@ $ErrorActionPreference = 'Stop'
 
 $dependencies = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'release\dependencies.json') | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'ReleasePinSources.ps1')
-foreach ($retired in @('runner', 'githubActions')) {
+foreach ($retired in @('runner', 'githubActions', 'zizmor')) {
     if ($dependencies.PSObject.Properties.Name -contains $retired) {
-        throw "release/dependencies.json must not record $retired; it is read from the Dockerfile FROM line and the workflow uses: lines (scripts/ReleasePinSources.ps1)"
+        throw "release/dependencies.json must not record $retired; runner and githubActions are read from Dockerfile and workflow uses: lines (scripts/ReleasePinSources.ps1), and zizmor is pinned in melodic-software/ci-workflows .github/actions/zizmor/action.yml"
     }
 }
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
@@ -175,7 +175,9 @@ foreach ($required in @(
         'gh release verify-asset ',
         'release validate --manifest',
         'run: bash .github/scripts/verify-existing-release.sh',
-        'release-transaction.cjs reconcile')) {
+        'release-transaction.cjs reconcile',
+        'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
+        'persona: pedantic')) {
     if (-not $workflowText.Contains($required)) {
         throw "Workflow release contract is missing: $required"
     }
@@ -322,7 +324,6 @@ $observedRepositoryPins = [Collections.Generic.HashSet[string]]::new([StringComp
 $toolPins = @{
     actionlint = "github.com/rhysd/actionlint/cmd/actionlint@v$($dependencies.actionlint.version)"
     govulncheck = "golang.org/x/vuln/cmd/govulncheck@v$($dependencies.govulncheck.version)"
-    zizmor = "version: $($dependencies.zizmor.version)"
     syft = "$($dependencies.syft.image)@$($dependencies.syft.digest)"
     node = "node-version: $($dependencies.node.version)"
     buildVersion = 'github.com/melodic-software/ci-runner/internal/buildinfo.Version'

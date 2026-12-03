@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-01T00:00:00.0000000Z",
+  "resolvedAt": "2026-12-03T00:00:00.0000000Z",
   "go": {
     "version": "1.27.4",
     "source": "https://go.dev/dl/?mode=json"
@@ -22,11 +22,11 @@
     "source": "https://github.com/moby/buildkit/releases/tag/v0.35.1"
   },
   "buildKitSbomScanner": {
-    "version": "1.12.1",
-    "image": "docker/buildkit-syft-scanner:1.12.1",
-    "digest": "sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315",
-    "linuxAmd64Digest": "sha256:10a413da6b52acacf4af4262eafeae6ca05076fbd65850ad7f233163c6d6a81c",
-    "source": "https://github.com/docker/buildkit-syft-scanner/releases/tag/v1.12.1"
+    "version": "1.13.0",
+    "image": "docker/buildkit-syft-scanner:1.13.0",
+    "digest": "sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430",
+    "linuxAmd64Digest": "sha256:42f83d12c07dd51215962750b46707d4b3af5d96d2ff608bb8566e2d5fba9b2c",
+    "source": "https://github.com/docker/buildkit-syft-scanner/releases/tag/v1.13.0"
   },
   "scaleSetClient": {
     "version": "0.5.0",
@@ -54,10 +54,6 @@
   "actionlint": {
     "version": "1.7.12",
     "source": "https://github.com/rhysd/actionlint/releases/tag/v1.7.12"
-  },
-  "zizmor": {
-    "version": "1.32.0",
-    "source": "https://github.com/zizmorcore/zizmor/releases/tag/v1.32.0"
   },
   "syft": {
     "version": "1.57.2",

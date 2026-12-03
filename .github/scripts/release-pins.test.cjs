@@ -89,3 +89,14 @@ test("an Action pin without a release comment fails with its location", () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr + result.stdout, /\.yml:\d+ pins docker\/build-push-action without a same-line '# vX\.Y\.Z' release comment/u);
 });
+
+test("re-adding a retired zizmor pin to release/dependencies.json fails", () => {
+  const result = checkPins((root) => {
+    const manifestPath = join(root, "release", "dependencies.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.zizmor = {version: "1.32.0", source: "https://github.com/zizmorcore/zizmor/releases/tag/v1.32.0"};
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /release\/dependencies\.json must not record zizmor/u);
+});
