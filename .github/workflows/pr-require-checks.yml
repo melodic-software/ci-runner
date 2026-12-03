@@ -125,8 +125,6 @@ jobs:
           persist-credentials: false
       - name: Check local links and anchors
         uses: melodic-software/ci-workflows/.github/actions/lychee-offline@main
-        with:
-          config: lychee.toml
 
   check-comment-markers:
     name: Check Comment Markers
