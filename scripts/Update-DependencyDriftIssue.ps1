@@ -12,7 +12,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-$title = 'Dependency freshness: drift at or past the promotion target'
+$title = 'Update dependencies past the freshness promotion target'
+$legacyTitle = 'Dependency freshness: drift at or past the promotion target'
+$marker = '<!-- ci-runner:dependency-drift -->'
 $report = Get-Content -Raw -LiteralPath $ReportPath | ConvertFrom-Json -DateKind String
 if ($report.schemaVersion -ne 1) {
     throw "Unsupported dependency drift report schema: $($report.schemaVersion)"
@@ -25,8 +27,12 @@ $rows = @($report.drift | ForEach-Object {
 } | Sort-Object @{ Expression = { $_.drift.hardFail }; Descending = $true }, @{ Expression = { $_.drift.ageDays }; Descending = $true }, @{ Expression = { $_.drift.dependency } })
 $actionable = @($rows | Where-Object actionable)
 
-$existing = @(gh issue list --state open --label dependencies --limit 100 --json number,title |
-    ConvertFrom-Json | Where-Object title -eq $title | Sort-Object number)
+$openIssues = @(gh issue list --state open --label dependencies --limit 100 --json number,title,body |
+    ConvertFrom-Json | Sort-Object number)
+$existing = @($openIssues | Where-Object { ($_.body -as [string]) -like "*$marker*" })
+if ($existing.Count -eq 0) {
+    $existing = @($openIssues | Where-Object { $_.title -eq $title -or $_.title -eq $legacyTitle })
+}
 $number = if ($existing.Count -gt 0) { $existing[0].number } else { $null }
 
 if ($actionable.Count -eq 0) {
@@ -60,6 +66,8 @@ foreach ($row in $rows) {
 }
 $lines.Add('')
 $lines.Add('Bump each row past the target, or record a reviewed hold, in `release/dependency-drift-review.json` as [docs/releases.md](https://github.com/{0}/blob/main/docs/releases.md#freshness-policy) describes. A reviewed hold keeps this issue open and still hard-fails the release once it ages past the limit. The next scheduled run rewrites this body and closes the issue once no row is at or past the target.' -f $env:GH_REPO)
+$lines.Add('')
+$lines.Add($marker)
 $body = ($lines -join "`n") + "`n"
 
 $bodyFile = Join-Path ([IO.Path]::GetTempPath()) "dependency-drift-issue-$PID.md"
@@ -69,7 +77,7 @@ try {
         gh issue edit $number --body-file $bodyFile | Out-Null
         Write-Output "Updated issue #$number."
     } else {
-        gh issue create --title $title --body-file $bodyFile --label dependencies
+        gh issue create --type Task --title $title --body-file $bodyFile --label dependencies
     }
 } finally {
     Remove-Item -LiteralPath $bodyFile -Force
