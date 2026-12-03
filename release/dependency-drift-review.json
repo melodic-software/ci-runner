@@ -151,6 +151,17 @@
       "rationale": "v0.1.39 release freshness gate hard fail (21 days, run 46696328185). The official index lists v26.14.0 (LTS Lithium) as the newest LTS (https://nodejs.org/dist/v26.14.0/).",
       "requiresFleetRollout": false,
       "rolloutNote": "setup-node version for workflow-script tests only; no fleet rollout."
+    },
+    {
+      "dependency": "buildkit-syft-scanner",
+      "from": "1.12.1",
+      "to": "1.13.0",
+      "reviewedAt": "2026-12-03T00:00:00.0000000Z",
+      "cycle": "2026-12-03",
+      "decision": "bump",
+      "rationale": "Dependency freshness promotion target drift (7 days, run 46829367019). Index digest sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 and linux/amd64 digest sha256:42f83d12c07dd51215962750b46707d4b3af5d96d2ff608bb8566e2d5fba9b2c come from docker buildx imagetools inspect of docker/buildkit-syft-scanner:1.13.0 (https://github.com/docker/buildkit-syft-scanner/releases/tag/v1.13.0).",
+      "requiresFleetRollout": false,
+      "rolloutNote": "Release-workflow SBOM scanner only; not baked into the worker image, so no fleet rollout."
     }
   ]
 }

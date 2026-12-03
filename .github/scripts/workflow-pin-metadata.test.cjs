@@ -31,6 +31,7 @@ const expectedCiWorkflowsCallers = [
   ["pr-require-checks.yml", ".github/workflows/pr-audit-workflows.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-run-checks-go.yml"],
   ["release-publish-image.yml", ".github/actions/download-standards"],
+  ["release-publish-image.yml", ".github/actions/zizmor"],
 ];
 
 function workflowSource(name) {

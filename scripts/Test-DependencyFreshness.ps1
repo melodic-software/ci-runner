@@ -255,8 +255,7 @@ foreach ($action in $githubActions) {
 }
 
 foreach ($tool in @(
-    @{ Name = 'actionlint'; Repository = 'rhysd/actionlint'; Pinned = $dependencies.actionlint.version },
-    @{ Name = 'zizmor'; Repository = 'zizmorcore/zizmor'; Pinned = $dependencies.zizmor.version }
+    @{ Name = 'actionlint'; Repository = 'rhysd/actionlint'; Pinned = $dependencies.actionlint.version }
 )) {
     $releases = Get-GitHubReleases $tool.Repository
     $latest = Get-LatestRelease $releases
