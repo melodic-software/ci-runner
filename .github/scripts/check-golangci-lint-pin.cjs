@@ -1,10 +1,13 @@
 "use strict";
 
-const { readFileSync } = require("node:fs");
-const { resolve } = require("node:path");
+const { execFileSync } = require("node:child_process");
+const { existsSync, readdirSync, readFileSync } = require("node:fs");
+const { join, relative, resolve } = require("node:path");
 
 const DEFAULT_CI_WORKFLOW_URL =
   "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github/workflows/pr-run-checks-go.yml";
+
+const INSTALL_SCRIPT_REL = "scripts/install-golangci-lint.sh";
 
 function parseLocalPin(scriptContent) {
   const matches = [
@@ -12,7 +15,7 @@ function parseLocalPin(scriptContent) {
   ];
   if (matches.length !== 1) {
     throw new Error(
-      `Expected exactly one GOLANGCI_LINT_VERSION="X.Y.Z" assignment in scripts/install-golangci-lint.sh, found ${matches.length}`,
+      `Expected exactly one GOLANGCI_LINT_VERSION="X.Y.Z" assignment in ${INSTALL_SCRIPT_REL}, found ${matches.length}`,
     );
   }
   return matches[0][1];
@@ -34,25 +37,53 @@ function parseCiWorkflowPin(workflowContent) {
   return unique[0];
 }
 
+function listFiles(repoRoot) {
+  if (existsSync(join(repoRoot, ".git"))) {
+    const raw = execFileSync("git", ["-C", repoRoot, "ls-files", "-z"], {
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return raw.split("\0").filter(Boolean);
+  }
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git") {
+        continue;
+      }
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile()) {
+        files.push(relative(repoRoot, fullPath).replaceAll("\\", "/"));
+      }
+    }
+  };
+  walk(repoRoot);
+  return files;
+}
+
 function checkNoDuplicatePins(repoRoot, localVersion) {
   const cursorEnv = readFileSync(resolve(repoRoot, ".cursor", "environment.json"), "utf8");
   const agentsMd = readFileSync(resolve(repoRoot, "AGENTS.md"), "utf8");
 
-  if (!cursorEnv.includes("scripts/install-golangci-lint.sh")) {
-    throw new Error(".cursor/environment.json must invoke scripts/install-golangci-lint.sh");
+  if (!cursorEnv.includes(INSTALL_SCRIPT_REL)) {
+    throw new Error(`.cursor/environment.json must invoke ${INSTALL_SCRIPT_REL}`);
   }
-  if (!agentsMd.includes("scripts/install-golangci-lint.sh")) {
-    throw new Error("AGENTS.md must reference scripts/install-golangci-lint.sh");
+  if (!agentsMd.includes(INSTALL_SCRIPT_REL)) {
+    throw new Error(`AGENTS.md must reference ${INSTALL_SCRIPT_REL}`);
   }
-  for (const [label, text] of [
-    [".cursor/environment.json", cursorEnv],
-    ["AGENTS.md", agentsMd],
-  ]) {
+
+  for (const relPath of listFiles(repoRoot)) {
+    if (relPath === INSTALL_SCRIPT_REL) {
+      continue;
+    }
+    const text = readFileSync(resolve(repoRoot, relPath), "utf8");
     if (
       text.includes(localVersion) ||
-      /golangci-lint\/v2\/cmd\/golangci-lint@v[0-9]/u.test(text)
+      /golangci-lint(?:\/v2\/cmd\/golangci-lint)?@v[0-9]/u.test(text)
     ) {
-      throw new Error(`${label} must not embed a golangci-lint version literal`);
+      throw new Error(`${relPath} must not embed a golangci-lint version literal`);
     }
   }
 }
@@ -80,7 +111,7 @@ async function verifyPin({ repoRoot, scriptPath, ciWorkflowPath, ciWorkflowUrl }
 
   if (localVersion !== ciVersion) {
     throw new Error(
-      `golangci-lint pin mismatch: scripts/install-golangci-lint.sh pins ${localVersion}, but ci-workflows main pr-run-checks-go.yml pins ${ciVersion}`,
+      `golangci-lint pin mismatch: ${INSTALL_SCRIPT_REL} pins ${localVersion}, but ci-workflows main pr-run-checks-go.yml pins ${ciVersion}`,
     );
   }
   return { localVersion, ciVersion };
@@ -117,6 +148,7 @@ if (require.main === module) {
 
 module.exports = {
   checkNoDuplicatePins,
+  listFiles,
   parseCiWorkflowPin,
   parseLocalPin,
   verifyPin,
