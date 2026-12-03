@@ -21,17 +21,18 @@ run `go` from the repo. Nothing extra is needed for `go build`/`go test`.
 
 Lint is golangci-lint v2 driven by `.golangci.yml`. The prebuilt binary and
 `curl | sh` installer refuse this module (`the Go language version (goX.Y) used to
-build golangci-lint is lower than the targeted Go version`), so build it from source:
+build golangci-lint is lower than the targeted Go version`), so build it from source
+with the version-pinned script (verified against `ci-workflows` `main`
+`pr-run-checks-go.yml` in CI):
 
 ```bash
-GOTOOLCHAIN=go<GO> GOFLAGS=-mod=mod go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v<LINT>
+bash ./scripts/install-golangci-lint.sh
 golangci-lint run ./...
 ```
 
-`<GO>` is `go.mod`'s `go` version; setting `GOTOOLCHAIN` stops `go install` from
-honoring golangci-lint's older `toolchain` directive. `<LINT>` is the
-`GOLANGCI_LINT_VERSION` of ci-workflows' `pr-run-checks-go.yml` on `main`, which
-`pr-require-checks.yml` calls; releases before v2.13.0 reject this module
+The script pins `GOLANGCI_LINT_VERSION` once and sets `GOTOOLCHAIN` from `go.mod` so
+`go install` builds with this module's Go toolchain instead of golangci-lint's older
+`toolchain` directive; releases before v2.13.0 reject this module
 ([golangci-lint#6643](https://github.com/golangci/golangci-lint/issues/6643)).
 
 ### Build / test / run

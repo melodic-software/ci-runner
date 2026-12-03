@@ -254,6 +254,8 @@ jobs:
           package-manager-cache: false
       - name: Test workflow scripts
         run: node --test .github/scripts/*.test.cjs
+      - name: Verify golangci-lint pin matches ci-workflows main
+        run: node .github/scripts/check-golangci-lint-pin.cjs
       - name: Verify immutable dependency and publication contracts
         shell: pwsh
         run: ./scripts/Test-ReleasePins.ps1
