@@ -7,6 +7,30 @@ suppressions:
         "anchor/v1": "e:b40d4d51d2c2:6e340b9c"
     reason: "docs/conventions/source-control.yaml sets babysit_loop_merge to c3-autonomous, an unattended push lane; a git push ask rule prompts even in auto mode and is denied under dontAsk, so it would block that lane."
     date: "2026-12-02"
+  79e623d5a65b0c5e:
+    check: harness-config/audit/B/allow-completeness
+    claim: "missing-allow:git commit"
+    sites:
+      - surface: .claude/settings.json
+        "anchor/v1": "e:99940e5afd08:6e340b9c"
+    reason: "Under auto mode the classifier decides git commit and user-scope claude-permissions already manages git convenience allows; omitting project-level allows avoids widening permissions for every clone."
+    date: "2026-12-02"
+  17eced2dea72404a:
+    check: harness-config/audit/B/allow-completeness
+    claim: "missing-allow:git fetch"
+    sites:
+      - surface: .claude/settings.json
+        "anchor/v1": "e:99940e5afd08:6e340b9c"
+    reason: "Under auto mode the classifier decides git fetch and user-scope claude-permissions already manages git convenience allows; omitting project-level allows avoids widening permissions for every clone."
+    date: "2026-12-02"
+  6ef7c80fec293b2b:
+    check: harness-config/audit/B/allow-completeness
+    claim: "missing-allow:git stash"
+    sites:
+      - surface: .claude/settings.json
+        "anchor/v1": "e:99940e5afd08:6e340b9c"
+    reason: "Under auto mode the classifier decides git stash and user-scope claude-permissions already manages git convenience allows; omitting project-level allows avoids widening permissions for every clone."
+    date: "2026-12-02"
   f4b021074f6fbb28:
     check: harness-config/audit-instructions/I15
     claim: I15
