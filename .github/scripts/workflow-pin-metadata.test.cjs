@@ -13,6 +13,7 @@ const referenceAtMain =
   /^\s*uses:\s+melodic-software\/ci-workflows\/(?<reference>[^\s@#]+)@main(?:\s+#.*)?$/u;
 
 const expectedCiWorkflowsCallers = [
+  ["factory-pr-pipeline.yml", ".github/workflows/factory-pr-pipeline.yml"],
   ["pr-require-checks.yml", ".github/actions/actionlint"],
   ["pr-require-checks.yml", ".github/actions/check-comment-markers"],
   ["pr-require-checks.yml", ".github/actions/check-exec-bit"],
