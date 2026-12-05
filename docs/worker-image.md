@@ -59,6 +59,11 @@ The derived layer contains only:
 - PowerShell;
 - the GitHub CLI, pinned to the hosted-manifest version from its checksummed
   official release asset (Ubuntu's archive carries a years-stale `gh`);
+- Node.js (`node`, `npm`, `npx`), pinned to `release/dependencies.json` `node.version`
+  from its checksummed official Linux x64 release tarball (`NODE_VERSION` / `NODE_SHA256`),
+  installed under `/opt/nodejs` and symlinked into `/usr/local/bin` so factory lanes
+  using `setup-pinned-node` (`allow-preinstalled: true`) never burn runtime downloading
+  Node on every job;
 - clang and zlib headers for native compilation;
 - zstd, so `actions/cache` selects the same compression method as
   GitHub-hosted runners and cross-environment cache entries can match;
@@ -68,7 +73,7 @@ The derived layer contains only:
 - zsh, for the dotfiles render lane's `zsh -n` syntax check of rendered zsh
   files.
 
-.NET, Node.js, Python, and other versioned toolchains are deliberately absent.
+.NET, Python, and other versioned toolchains are deliberately absent.
 Workflows install them with their official setup actions exactly as hosted jobs
 do. The image provides writable installation locations, not a second, silently
 drifting toolchain or toolcache.
@@ -256,10 +261,9 @@ tool surface, exact runner version, non-root identity, rootless .NET/NuGet
 environment and directory ownership, absence of runner toolcache overrides,
 absence of baked JIT or credential variables, required stdin handoff,
 passwordless sudo, a `bwrap` without the setuid bit, the exact
-`idle → busy → completed` hook sequence, and that versioned language toolchains installed by this derived layer (`dotnet`,
-`node`, `npm`, `npx`) are absent from PATH so workflows must install them
-with their official setup actions. The runner's internal `externals/node*`
-runtimes are not a workflow `node` on PATH. Ubuntu 24.04's `python3` OS
+`idle → busy → completed` hook sequence, the pinned `node` version on `PATH`,
+and that `.NET` (`dotnet`) remains absent from PATH so workflows install it
+with its official setup action. Ubuntu 24.04's `python3` OS
 package may exist on the official actions-runner base; that is not a
 versioned Actions toolchain and is not a substitute for `actions/setup-python`.
 Runtime isolation is verified in the controller adapter tests and observed

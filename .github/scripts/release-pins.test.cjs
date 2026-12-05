@@ -100,3 +100,14 @@ test("re-adding a retired zizmor pin to release/dependencies.json fails", () => 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr + result.stdout, /release\/dependencies\.json must not record zizmor/u);
 });
+
+test("a Dockerfile NODE_SHA256 mismatch against release/dependencies.json fails", () => {
+  const result = checkPins((root) => {
+    const manifestPath = join(root, "release", "dependencies.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.node.linuxX64ArchiveSha256 = "0".repeat(64);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /Dockerfile dependency pin disagrees with release\/dependencies\.json: ARG NODE_SHA256=/u);
+});
