@@ -11,6 +11,12 @@ if [[ ! "$expected_runner_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "$dockerfile must have exactly one pinned official runner FROM line" >&2
   exit 1
 fi
+expected_node_version="$(sed --regexp-extended --silent \
+  's/^ARG NODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
+if [[ ! "$expected_node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "$dockerfile must have exactly one pinned NODE_VERSION ARG line" >&2
+  exit 1
+fi
 
 config="$(docker image inspect "$image" --format '{{json .Config}}')"
 
@@ -62,13 +68,14 @@ actual_runner_version="$({
 } | tr -d '\r' | grep --extended-regexp '^[0-9]+\.[0-9]+\.[0-9]+$' | tail --lines=1)"
 [[ "$actual_runner_version" == "$expected_runner_version" ]]
 
-docker run --rm --entrypoint /bin/bash "$image" -Eeuo pipefail -c '
+docker run --rm --env "EXPECTED_NODE_VERSION=$expected_node_version" --entrypoint /bin/bash "$image" -Eeuo pipefail -c '
   [[ "$EUID" == "1001" ]]
   [[ "$(id -g)" == "1001" ]]
   [[ "$(. /etc/os-release && printf "%s" "$VERSION_ID")" == "24.04" ]]
-  for command in sudo pwsh gh git git-lfs curl jq zip unzip ssh clang bwrap socat zsh; do
+  for command in sudo pwsh gh node npm npx git git-lfs curl jq zip unzip ssh clang bwrap socat zsh; do
     command -v "$command" >/dev/null
   done
+  [[ "$(node --version)" == "v${EXPECTED_NODE_VERSION}" ]]
   # The review sandbox relies on unprivileged user namespaces, not setuid.
   if [[ -u "$(command -v bwrap)" ]]; then
     echo "bwrap must not be setuid" >&2
@@ -89,15 +96,6 @@ docker run --rm --entrypoint /bin/bash "$image" -Eeuo pipefail -c '
     echo ".NET SDK/runtime must come from the workflow setup action" >&2
     exit 1
   fi
-  # Node is absent from workflow PATH. Runner internal externals/node trees
-  # are not a job toolchain. Ubuntu python3 on the official base is an OS
-  # package, not a versioned Actions toolchain, so it is not asserted here.
-  for toolchain in node npm npx; do
-    if command -v "$toolchain" >/dev/null; then
-      echo "$toolchain must come from the workflow setup action, not the worker image PATH" >&2
-      exit 1
-    fi
-  done
   for directory in \
     "$DOTNET_INSTALL_DIR" \
     "$DOTNET_INSTALL_DIR/tools" \

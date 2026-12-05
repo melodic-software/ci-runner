@@ -79,7 +79,12 @@ $expectedPowerShellVersion = "ARG POWERSHELL_VERSION=$($dependencies.powerShell.
 $expectedPowerShellDigest = "ARG POWERSHELL_SHA256=$($dependencies.powerShell.linuxX64ArchiveSha256)"
 $expectedGhVersion = "ARG GH_VERSION=$($dependencies.gh.version)"
 $expectedGhDigest = "ARG GH_SHA256=$($dependencies.gh.linuxAmd64ArchiveSha256)"
-foreach ($expected in @($expectedPowerShellVersion, $expectedPowerShellDigest, $expectedGhVersion, $expectedGhDigest)) {
+$expectedNodeVersion = "ARG NODE_VERSION=$($dependencies.node.version)"
+$expectedNodeDigest = "ARG NODE_SHA256=$($dependencies.node.linuxX64ArchiveSha256)"
+if ($dependencies.node.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw 'Node.js linux-x64 archive must have an exact lowercase SHA-256 pin'
+}
+foreach ($expected in @($expectedPowerShellVersion, $expectedPowerShellDigest, $expectedGhVersion, $expectedGhDigest, $expectedNodeVersion, $expectedNodeDigest)) {
     if (-not $dockerfile.Contains($expected)) {
         throw "Dockerfile dependency pin disagrees with release/dependencies.json: $expected"
     }

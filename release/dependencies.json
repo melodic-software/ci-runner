@@ -7,6 +7,7 @@
   },
   "node": {
     "version": "26.14.0",
+    "linuxX64ArchiveSha256": "a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c",
     "source": "https://nodejs.org/dist/v26.14.0/"
   },
   "buildx": {
