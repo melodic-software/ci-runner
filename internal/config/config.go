@@ -421,29 +421,35 @@ func validateResourceSchemaSyntax(document *yaml.Node) error {
 		return nil
 	}
 	resources = dereferenceYAMLNode(resources)
-	if resources == nil {
+	if resources == nil || resources.Kind != yaml.MappingNode {
 		return nil
 	}
-	if budget, present := yamlMappingValue(resources, "workerMemoryBudget"); present && yamlNodeIsNull(dereferenceYAMLNode(budget)) {
-		return errors.New("resources.workerMemoryBudget: must not be null or blank")
+	for index := 0; index+1 < len(resources.Content); index += 2 {
+		key := resources.Content[index].Value
+		if yamlNodeIsNull(dereferenceYAMLNode(resources.Content[index+1])) {
+			return fmt.Errorf("resources.%s: must not be null or blank", key)
+		}
 	}
-	margin, present := yamlMappingValue(resources, "memoryCapacityIncreaseMarginPercent")
 	switch schemaVersion {
 	case LegacySchemaVersion:
-		if present {
-			return errors.New("resources.memoryCapacityIncreaseMarginPercent is not defined by schemaVersion 1")
-		}
-		for _, key := range []string{"interactiveMaximumConcurrentWorkers", "interactiveIdleThreshold"} {
+		for _, key := range schemaV2OnlyResourceKeys {
 			if _, found := yamlMappingValue(resources, key); found {
 				return fmt.Errorf("resources.%s is not defined by schemaVersion 1", key)
 			}
 		}
 	case SupportedSchemaVersion:
-		if !present || yamlNodeIsNull(dereferenceYAMLNode(margin)) {
+		if _, present := yamlMappingValue(resources, "memoryCapacityIncreaseMarginPercent"); !present {
 			return errors.New("resources.memoryCapacityIncreaseMarginPercent is required by schemaVersion 2")
 		}
 	}
 	return nil
+}
+
+var schemaV2OnlyResourceKeys = []string{
+	"memoryCapacityIncreaseMarginPercent",
+	"workerMemoryBudget",
+	"interactiveMaximumConcurrentWorkers",
+	"interactiveIdleThreshold",
 }
 
 func rejectYAMLMergeKeys(document *yaml.Node) error {

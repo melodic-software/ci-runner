@@ -7,7 +7,7 @@ check-cmd: 'rc=0; golangci-lint config verify --config .golangci.yml || rc=1; go
 fix-cmd: "gofmt -w <files>"
 code-fix-cmd: "golangci-lint run --config .golangci.yml --fix <files>"
 opt-in: ".golangci.yml at the repository root"
-install-hint: "Go: the go directive in go.mod (GOTOOLCHAIN=auto fetches it). golangci-lint at the version ci-workflows' pr-run-checks-go workflow pins: https://golangci-lint.run/docs/welcome/install/ (AGENTS.md, Lint, says why the prebuilt binary may refuse this module)"
+install-hint: "Go: the go directive in go.mod (GOTOOLCHAIN=auto fetches it). golangci-lint at the version ci-workflows' pr-run-checks-go workflow pins: https://golangci-lint.run/docs/welcome/install/ (run scripts/install-golangci-lint.sh if the prebuilt binary refuses this module)"
 gates:
   - name: go-mod-tidy-drift
     cmd: "env GOWORK=off go mod tidy -diff"

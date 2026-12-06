@@ -79,7 +79,7 @@ func TestUserNSProfileIsTheDefaultPlusOnlyTheUserNamespaceRules(t *testing.T) {
 
 func TestUnknownProfileIsRejected(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"", "unconfined", "default", "/etc/seccomp.json"} {
+	for _, name := range []string{"", "unconfined", "default", "/etc/seccomp.json", "../userns", `C:\seccomp.json`} {
 		if Valid(name) {
 			t.Errorf("Valid(%q) = true", name)
 		}

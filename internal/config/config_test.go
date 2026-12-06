@@ -1,10 +1,60 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestResourcesSchemaVersionClassificationCoversAllFields(t *testing.T) {
+	t.Parallel()
+	classified := map[string]bool{
+		"maximumConcurrentWorkers":      true,
+		"worker":                        true,
+		"minimumAvailableMemoryPercent": true,
+		"cpuBlockPercent":               true,
+		"cpuResumePercent":              true,
+		"cpuObservationWindow":          true,
+		"cpuHysteresisWindow":           true,
+	}
+	for _, key := range schemaV2OnlyResourceKeys {
+		if classified[key] {
+			t.Fatalf("resource YAML key %q classified as both v1 and v2-only", key)
+		}
+		classified[key] = true
+	}
+	resourceType := reflect.TypeFor[Resources]()
+	seen := make(map[string]bool, resourceType.NumField())
+	for index := range resourceType.NumField() {
+		tag := strings.Split(resourceType.Field(index).Tag.Get("yaml"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		seen[tag] = true
+		if !classified[tag] {
+			t.Errorf("Resources YAML key %q must be classified as v1-allowed or added to schemaV2OnlyResourceKeys", tag)
+		}
+	}
+	for key := range classified {
+		if !seen[key] {
+			t.Errorf("classified resource YAML key %q no longer exists on Resources", key)
+		}
+	}
+}
+
+func TestLoadRejectsExplicitNullOnAnyResourcesField(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"interactiveMaximumConcurrentWorkers", "interactiveIdleThreshold", "workerMemoryBudget", "memoryCapacityIncreaseMarginPercent"} {
+		input := strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  "+key+": null\n", 1)
+		if key == "memoryCapacityIncreaseMarginPercent" {
+			input = strings.Replace(validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: null", 1)
+		}
+		if _, err := Load(strings.NewReader(input)); err == nil {
+			t.Errorf("explicit null for resources.%s was accepted", key)
+		}
+	}
+}
 
 const validYAML = `
 schemaVersion: 2
