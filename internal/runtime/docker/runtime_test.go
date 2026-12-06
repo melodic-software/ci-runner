@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"iter"
@@ -163,6 +164,51 @@ func TestStartWithUserNSProfileChangesOnlyTheSeccompOption(t *testing.T) {
 	withoutProfile.SecurityOpt = nil
 	if baseline := startForHostConfig(t, ""); !reflect.DeepEqual(&withoutProfile, baseline) {
 		t.Fatalf("userns worker host config differs from the default beyond SecurityOpt:\n got %#v\nwant %#v", withoutProfile, *baseline)
+	}
+}
+
+func TestStartEnforcesMandatoryWorkerIsolationInvariants(t *testing.T) {
+	t.Parallel()
+	const jitSentinel = "secret-jit-payload-sentinel"
+	engine := newFakeEngine()
+	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
+	defer closeRuntime(t, runtime)
+
+	if _, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
+		PoolID:         "org",
+		Name:           "melo-desk-001-worker",
+		JITConfig:      scaleset.NewRunnerJITConfig([]byte(jitSentinel), 99),
+		Limits:         config.Worker{CPUs: 2, Memory: config.ByteSize(8 << 30), MemorySwap: config.ByteSize(8 << 30), PIDs: 4096},
+		SeccompProfile: seccomp.UserNS,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	created := engine.createOptions()
+	if created.Config.User != "" {
+		t.Fatalf("worker container overrode image non-root user: %q", created.Config.User)
+	}
+	if len(created.Config.Cmd) != 0 || len(created.Config.Entrypoint) != 0 {
+		t.Fatalf("worker container overrode image entrypoint/cmd: entrypoint=%#v cmd=%#v", created.Config.Entrypoint, created.Config.Cmd)
+	}
+	host := created.HostConfig
+	if host.NetworkMode != "bridge" || host.PidMode != "" || host.IpcMode != "" || host.UTSMode != "" || host.UsernsMode != "" {
+		t.Fatalf("worker container namespace isolation broken: net=%q pid=%q ipc=%q uts=%q userns=%q",
+			host.NetworkMode, host.PidMode, host.IpcMode, host.UTSMode, host.UsernsMode)
+	}
+	if len(host.SecurityOpt) != 1 || !strings.HasPrefix(host.SecurityOpt[0], "seccomp={") {
+		t.Fatalf("worker seccomp option must be inline JSON, got %#v", host.SecurityOpt)
+	}
+	serializedConfig, err := json.Marshal(created.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serializedHost, err := json.Marshal(created.HostConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(serializedConfig, []byte(jitSentinel)) || bytes.Contains(serializedHost, []byte(jitSentinel)) {
+		t.Fatal("JIT configuration leaked into Docker persistent container or host config")
 	}
 }
 

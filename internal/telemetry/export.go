@@ -123,13 +123,7 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 	exportSink := newExportDegradedSink(options.OnExportNotice, defaultExportDegradedSummaryInterval, traceEnabled, metricEnabled)
 
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(exportSink.handle))
-	identity := resource.NewSchemaless(
-		semconv.ServiceName("ci-runner-controller"),
-		semconv.ServiceNamespace("melodic-software"),
-		semconv.ServiceVersion(options.Version),
-		semconv.ServiceInstanceID(options.HostID),
-		semconv.HostName(options.HostID),
-	)
+	identity := newServiceResource(options.HostID, options.Version)
 
 	var tracerProvider apiTrace.TracerProvider = tracenoop.NewTracerProvider()
 	if traceEnabled {
@@ -210,6 +204,16 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 		}
 	}
 	return provider, problems
+}
+
+func newServiceResource(hostID, version string) *resource.Resource {
+	return resource.NewSchemaless(
+		semconv.ServiceName("ci-runner-controller"),
+		semconv.ServiceNamespace("melodic-software"),
+		semconv.ServiceVersion(version),
+		semconv.ServiceInstanceID(hostID),
+		semconv.HostName(hostID),
+	)
 }
 
 func newTraceExporter(ctx context.Context, protocol, endpoint string) (sdktrace.SpanExporter, error) {

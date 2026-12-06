@@ -2,9 +2,91 @@ package telemetry
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
+
+func TestServiceResourceIdentityContract(t *testing.T) {
+	t.Parallel()
+	identity := newServiceResource("melo-desk-001", "1.2.3")
+	want := map[string]string{
+		"service.name":        "ci-runner-controller",
+		"service.namespace":   "melodic-software",
+		"service.version":     "1.2.3",
+		"service.instance.id": "melo-desk-001",
+		"host.name":           "melo-desk-001",
+	}
+	got := make(map[string]string, len(identity.Attributes()))
+	for _, attr := range identity.Attributes() {
+		got[string(attr.Key)] = attr.Value.String()
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("resource identity = %#v, want %#v", got, want)
+	}
+
+	reader := metric.NewManualReader()
+	meters := metric.NewMeterProvider(metric.WithResource(identity), metric.WithReader(reader))
+	spans := tracetest.NewInMemoryExporter()
+	traces := sdktrace.NewTracerProvider(sdktrace.WithResource(identity), sdktrace.WithSyncer(spans))
+	defer func() {
+		_ = meters.Shutdown(context.Background())
+		_ = traces.Shutdown(context.Background())
+	}()
+
+	recorder, err := newRecorder(traces, meters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, finish := recorder.BeginReconcile(context.Background())
+	finish(ReconcileSnapshot{Valid: true, Phase: "ready"}, nil)
+
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &collected); err != nil {
+		t.Fatal(err)
+	}
+	metricAttrs := make(map[string]string, len(collected.Resource.Attributes()))
+	for _, attr := range collected.Resource.Attributes() {
+		metricAttrs[string(attr.Key)] = attr.Value.String()
+	}
+	if !reflect.DeepEqual(metricAttrs, want) {
+		t.Fatalf("metric resource = %#v, want %#v", metricAttrs, want)
+	}
+	gotSpans := spans.GetSpans()
+	if len(gotSpans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(gotSpans))
+	}
+	spanAttrs := make(map[string]string, len(gotSpans[0].Resource.Attributes()))
+	for _, attr := range gotSpans[0].Resource.Attributes() {
+		spanAttrs[string(attr.Key)] = attr.Value.String()
+	}
+	if !reflect.DeepEqual(spanAttrs, want) {
+		t.Fatalf("span resource = %#v, want %#v", spanAttrs, want)
+	}
+}
+
+func TestOTELHeadersAreNeverEchoedInProblems(t *testing.T) {
+	for _, variable := range telemetryEnvironmentVariables() {
+		t.Setenv(variable, "")
+	}
+	const secretHeader = "Authorization=Bearer super-secret-otlp-token"
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", secretHeader)
+	t.Setenv("OTEL_TRACES_EXPORTER", "invalid-exporter")
+	_, problems := NewFromEnv(context.Background(), Options{HostID: "melo-desk-001", Version: "1.2.3"})
+	if len(problems) == 0 {
+		t.Fatal("expected exporter configuration problem")
+	}
+	for _, problem := range problems {
+		if strings.Contains(problem.Error(), "super-secret-otlp-token") {
+			t.Fatalf("telemetry problem leaked OTLP header: %v", problem)
+		}
+	}
+}
 
 func TestTelemetryIsDisabledWhenStandardOTELConfigurationIsUnset(t *testing.T) {
 	for _, variable := range telemetryEnvironmentVariables() {
