@@ -105,7 +105,7 @@ test("drift at the 7-day target opens a labeled issue listing every row", () => 
     ["| aged", "past target", "no"],
     ["| young", "within target", "no"],
   ]);
-  assert.match(body, /\(https:\/\/github\.com\/melodic-software\/ci-runner\/blob\/main\/docs\/releases\.md#freshness-policy\)/u);
+  assert.match(body, /\(https:\/\/github\.com\/melodic-software\/ci-runner\/blob\/main\/scripts\/Test-DependencyFreshness\.ps1\)/u);
 });
 
 test("an integrity row hard-fails at age 0 and updates the open issue in place by body marker even if retitled", () => {

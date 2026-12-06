@@ -55,6 +55,7 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     "go test -race ./...",
     "verify-worker-image.sh",
     "GOOS: windows",
+    "skip-checks:",
   ]) {
     assert.ok(verifyText.includes(required), `verify job missing required check: ${required}`);
   }

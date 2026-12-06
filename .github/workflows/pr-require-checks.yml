@@ -200,9 +200,8 @@ jobs:
         uses: melodic-software/ci-workflows/.github/actions/check-machine-paths@main
         with:
           # These files assert the official image's fixed runner home, not a host path:
-          # https://github.com/melodic-software/ci-runner/blob/main/docs/worker-image.md
+          # https://github.com/melodic-software/ci-runner/blob/main/scripts/verify-worker-image.sh
           exclude: >-
-            :(exclude)docs/worker-image.md
             :(exclude)scripts/Test-ReleasePins.ps1
             :(exclude)scripts/verify-worker-image.sh
             :(exclude)worker/capture-cgroup.sh
