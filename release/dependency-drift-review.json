@@ -162,6 +162,17 @@
       "rationale": "Dependency freshness promotion target drift (7 days, run 46829367019). Index digest sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 and linux/amd64 digest sha256:42f83d12c07dd51215962750b46707d4b3af5d96d2ff608bb8566e2d5fba9b2c come from docker buildx imagetools inspect of docker/buildkit-syft-scanner:1.13.0 (https://github.com/docker/buildkit-syft-scanner/releases/tag/v1.13.0).",
       "requiresFleetRollout": false,
       "rolloutNote": "Release-workflow SBOM scanner only; not baked into the worker image, so no fleet rollout."
+    },
+    {
+      "dependency": "github-hosted-gh",
+      "from": "2.105.0",
+      "to": "2.106.0",
+      "reviewedAt": "2026-12-07T00:00:00.0000000Z",
+      "cycle": "2026-12-07",
+      "decision": "bump",
+      "rationale": "Scheduled dependency freshness promotion target drift (10 days, run 47619605152, #677). The Ubuntu 24.04 hosted-image manifest at runner-images commit ab6736e9343b4ca60ed9b56f1b08e19b70508e2b lists GitHub CLI 2.106.0. Archive SHA-256 a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033 matches both the release asset digest and gh_2.106.0_checksums.txt (https://github.com/cli/cli/releases/tag/v2.106.0).",
+      "requiresFleetRollout": true,
+      "rolloutNote": "Baked into the worker image; ships with the next worker image release."
     }
   ]
 }

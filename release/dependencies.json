@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-03T00:00:00.0000000Z",
+  "resolvedAt": "2026-12-07T00:00:00.0000000Z",
   "go": {
     "version": "1.27.4",
     "source": "https://go.dev/dl/?mode=json"
@@ -42,11 +42,11 @@
     "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/645299bb55e5a4d81c20ecb8758ee4c24e91d9d2/images/ubuntu/Ubuntu2404-Readme.md"
   },
   "gh": {
-    "version": "2.105.0",
-    "linuxAmd64ArchiveSha256": "79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f",
-    "source": "https://github.com/cli/cli/releases/tag/v2.105.0",
-    "hostedImageManifestCommit": "645299bb55e5a4d81c20ecb8758ee4c24e91d9d2",
-    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/645299bb55e5a4d81c20ecb8758ee4c24e91d9d2/images/ubuntu/Ubuntu2404-Readme.md"
+    "version": "2.106.0",
+    "linuxAmd64ArchiveSha256": "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+    "source": "https://github.com/cli/cli/releases/tag/v2.106.0",
+    "hostedImageManifestCommit": "ab6736e9343b4ca60ed9b56f1b08e19b70508e2b",
+    "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/ab6736e9343b4ca60ed9b56f1b08e19b70508e2b/images/ubuntu/Ubuntu2404-Readme.md"
   },
   "govulncheck": {
     "version": "1.10.0",
