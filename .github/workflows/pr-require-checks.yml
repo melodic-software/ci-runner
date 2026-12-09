@@ -221,6 +221,31 @@ jobs:
       - name: Check index-level EOL drift
         uses: melodic-software/ci-workflows/.github/actions/check-line-endings@main
 
+  factory-checks:
+    name: Factory Checks
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: melodic-software/ci-workflows/.github/workflows/factory-checks.yml@main
+    with:
+      runner: ubuntu-24.04
+      timeout-minutes: 15
+      typos: false
+      gitleaks: false
+      editorconfig: false
+      markdown: false
+      shellcheck: false
+      actionlint: false
+      exec-bit: false
+      machine-specific-paths: false
+      eol-renormalize: false
+      comment-hygiene: false
+      lychee-offline: false
+      filters: |
+        all:
+          **/*
+
   pr-audit-workflows:
     name: Zizmor
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
@@ -416,6 +441,7 @@ jobs:
       - check-exec-bit
       - check-machine-paths
       - check-line-endings
+      - factory-checks
       - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
@@ -454,6 +480,7 @@ jobs:
             ${{ needs.check-exec-bit.result }}
             ${{ needs.check-machine-paths.result }}
             ${{ needs.check-line-endings.result }}
+            ${{ needs.factory-checks.result }}
             ${{ needs.pr-audit-workflows.result }}
             ${{ needs.test-policy-contracts.result }}
             ${{ needs.pr-run-checks-go.result }}
