@@ -173,6 +173,17 @@
       "rationale": "Scheduled dependency freshness promotion target drift (10 days, run 47619605152, #677). The Ubuntu 24.04 hosted-image manifest at runner-images commit ab6736e9343b4ca60ed9b56f1b08e19b70508e2b lists GitHub CLI 2.106.0. Archive SHA-256 a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033 matches both the release asset digest and gh_2.106.0_checksums.txt (https://github.com/cli/cli/releases/tag/v2.106.0).",
       "requiresFleetRollout": true,
       "rolloutNote": "Baked into the worker image; ships with the next worker image release."
+    },
+    {
+      "dependency": "actions-runner",
+      "from": "2.338.2",
+      "to": "2.339.0",
+      "reviewedAt": "2026-12-12T00:00:00.0000000Z",
+      "cycle": "2026-12-12",
+      "decision": "bump",
+      "rationale": "Scheduled dependency freshness critical hard fail (run 48943967955, #682). OCI index digest sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359 and linux/amd64 digest sha256:f785cf777eff0c86b6b5fc77c12879a09f00f89a138ae3dba9a268b2203dac50 come from docker buildx imagetools inspect of ghcr.io/actions/actions-runner:2.339.0. Release linux-x64 archive SHA-256 f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599 matches both the GitHub release asset digest and the release notes checksum (https://github.com/actions/runner/releases/tag/v2.339.0).",
+      "requiresFleetRollout": true,
+      "rolloutNote": "Worker base image; ships with the next worker image release."
     }
   ]
 }
