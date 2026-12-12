@@ -184,6 +184,17 @@
       "rationale": "Scheduled dependency freshness critical hard fail (run 48943967955, #682). OCI index digest sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359 and linux/amd64 digest sha256:f785cf777eff0c86b6b5fc77c12879a09f00f89a138ae3dba9a268b2203dac50 come from docker buildx imagetools inspect of ghcr.io/actions/actions-runner:2.339.0. Release linux-x64 archive SHA-256 f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599 matches both the GitHub release asset digest and the release notes checksum (https://github.com/actions/runner/releases/tag/v2.339.0).",
       "requiresFleetRollout": true,
       "rolloutNote": "Worker base image; ships with the next worker image release."
+    },
+    {
+      "dependency": "go",
+      "from": "1.27.4",
+      "to": "1.27.5",
+      "reviewedAt": "2026-12-12T00:00:00.0000000Z",
+      "cycle": "2026-12-12",
+      "decision": "bump",
+      "rationale": "Go 1.27.5 fixes stdlib vulnerabilities GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052 flagged as reachable by PR Run Checks Go / Govulncheck on PR #683 (https://go.dev/dl/).",
+      "requiresFleetRollout": false,
+      "rolloutNote": "Controller build toolchain only; ships with the next controller release."
     }
   ]
 }
