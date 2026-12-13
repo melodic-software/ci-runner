@@ -916,6 +916,146 @@ func TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates(t *testing.T) {
 	t.Fatalf("registration checks + retirements covered %d/%d workers within %d steps (cap=2 per step); rotation must not starve any candidate: %#v", len(accountedFor()), wantWorkers, maxSteps, accountedFor())
 }
 
+func TestAssignedExcessKeepsBothListenersOpenUntilWorkClears(t *testing.T) {
+	for _, workers := range []int{4, 5, 6, 9} {
+		t.Run(fmt.Sprintf("%d-workers", workers), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, model.ModeEnabled)
+				cfg := &h.controller.config
+				cfg.Resources.MaximumConcurrentWorkers = 10
+				cfg.Resources.Worker.Memory = 2 << 30
+				cfg.Resources.WorkerMemoryBudget = 23 << 30
+				regular := &cfg.GitHub.Targets[0]
+				regular.MaxCapacity, regular.WarmIdle, regular.Priority = 9, 3, 10
+				review := *regular
+				review.ID, review.MaxCapacity, review.WarmIdle, review.Priority = "review", 1, 0, 0
+				review.ScaleSetName = "review-ubuntu-24.04-x64"
+				cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
+				h.runtime.workers = idleWorkers("org", workers)
+				h.runtime.workers[0].State = model.WorkerBusy
+
+				wantStarts := 0
+				step := func(assigned, capacity, confirmations, count int) {
+					t.Helper()
+					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: assigned}
+					result, err := h.controller.Step(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					p, q := result.Observed.Pools[0], result.Observed.Pools[1]
+					if !p.CapacityAcknowledged || !q.CapacityAcknowledged || q.MaxCapacity != 1 ||
+						p.MaxCapacity != capacity || p.TotalAssignedJobs != assigned || p.DesiredWorkers != assigned+3 ||
+						p.ZeroCapacityConfirmations != confirmations || len(h.runtime.snapshot()) != count ||
+						len(h.runtime.startRequests()) != wantStarts || len(result.Observed.Problems) != 0 {
+						t.Fatalf("at %s: pools=%+v workers=%d starts=%d problems=%+v", time.Since(h.now),
+							result.Observed.Pools, len(h.runtime.snapshot()), len(h.runtime.startRequests()), result.Observed.Problems)
+					}
+					if assigned > 0 && (result.Observed.Phase != model.PhaseReady || result.Observed.QuiesceReason != "") {
+						t.Fatalf("draining with an assignment at %s: %+v", time.Since(h.now), result.Observed)
+					}
+					time.Sleep(cfg.Controller.ReconcileInterval.Duration)
+				}
+				for time.Since(h.now) <= time.Minute {
+					step(1, 9, 0, workers)
+				}
+
+				h.runtime.workers = h.runtime.workers[1:]
+				if workers == 4 {
+					wantStarts = 1
+					step(0, 9, 0, 4)
+					step(0, 9, 0, 4)
+					return
+				}
+				step(0, 9, 0, workers-1)
+				if workers == 5 {
+					step(0, 9, 0, workers-1)
+					return
+				}
+				step(0, 0, 1, workers-1)
+				step(1, 0, 0, workers-1)
+				step(1, 9, 0, workers-1)
+				step(0, 9, 0, workers-1)
+				step(0, 0, 1, workers-1)
+				step(0, 0, 2, 3)
+				step(0, 9, 0, 3)
+			})
+		})
+	}
+}
+
+func TestAssignedExcessRetiresBeforeStartingWaitingSibling(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ warm, hostLimit, reviewGiB int }{{3, 4, 2}, {4, 4, 2}, {4, 12, 2}, {4, 12, 4}, {4, 12, 10}} {
+		t.Run(fmt.Sprintf("warm-%d-limit-%d-review-%d", tc.warm, tc.hostLimit, tc.reviewGiB), func(t *testing.T) {
+			h := newHarness(t, model.ModeEnabled)
+			cfg := &h.controller.config
+			cfg.Resources.MaximumConcurrentWorkers = tc.hostLimit
+			cfg.Resources.Worker.Memory = 2 << 30
+			if tc.hostLimit > 4 {
+				cfg.Resources.WorkerMemoryBudget = 8 << 30
+			}
+			regular := &cfg.GitHub.Targets[0]
+			regular.MaxCapacity, regular.WarmIdle, regular.Priority = 4, tc.warm, 10
+			review := *regular
+			review.ID, review.MaxCapacity, review.WarmIdle, review.Priority = "review", 1, 0, 0
+			review.ScaleSetName = "review-ubuntu-24.04-x64"
+			memory := config.ByteSize(tc.reviewGiB) << 30
+			review.Resources.Worker = &config.WorkerOverrides{Memory: &memory, MemorySwap: &memory}
+			cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
+			h.runtime.workers = idleWorkers("org", 4)
+			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "review", ScaleSetID: 2, ListenerID: "listener-review", TotalAssignedJobs: 1, MaxCapacity: 1, CapacityAcknowledged: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			type observation struct{ zeros, workers, starts int }
+			steps := []observation{{1, 4, 0}, {2, 3, 0}, {0, 4, 1}}
+			switch tc.reviewGiB {
+			case 4:
+				steps = []observation{{1, 4, 0}, {2, 3, 0}, {2, 2, 0}, {0, 3, 1}}
+			case 10:
+				steps = []observation{{1, 4, 0}, {0, 4, 0}, {0, 4, 0}}
+			}
+			for i, want := range steps {
+				result, err := h.controller.Step(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				requests := h.runtime.startRequests()
+				if result.Observed.Pools[0].ZeroCapacityConfirmations != want.zeros ||
+					result.Observed.Pools[1].MaxCapacity != want.starts ||
+					len(h.runtime.snapshot()) != want.workers || len(requests) != want.starts ||
+					(len(requests) > 0 && requests[0].PoolID != "review") {
+					t.Fatalf("step %d: pools=%+v workers=%d starts=%d", i+1, result.Observed.Pools, len(h.runtime.snapshot()), len(requests))
+				}
+			}
+		})
+	}
+}
+
+func TestAssignedExcessBusyWorkerExitsDuringFirstPoll(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeEnabled)
+	h.controller.config.Resources.MaximumConcurrentWorkers = 6
+	h.controller.config.GitHub.Targets[0].MaxCapacity = 6
+	h.runtime.workers = idleWorkers("org", 6)
+	h.runtime.workers[0].State = model.WorkerBusy
+	h.runtime.listAfter = func() {
+		if h.runtime.lists == 2 {
+			h.runtime.workers = h.runtime.workers[1:]
+		}
+	}
+	result, err := h.controller.Step(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Observed.Phase != model.PhaseDraining || result.Observed.Pools[0].MaxCapacity != 6 ||
+		len(result.Observed.Problems) != 0 || len(h.runtime.snapshot()) != 5 {
+		t.Fatalf("positive-to-empty poll: %+v", result.Observed)
+	}
+}
+
 func TestEnabledQuiescePreservesAllWorkersWhenAssignmentArrives(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)

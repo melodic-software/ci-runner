@@ -454,17 +454,18 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			continue
 		}
 		identities[target.ID] = identity
-		assigned := previousPools[target.ID].TotalAssignedJobs
-		drainCapacity := previousPools[target.ID].DrainServiceCapacity
-		if drainCapacity == 0 && previousPools[target.ID].MaxCapacity > 0 {
-			drainCapacity = previousPools[target.ID].MaxCapacity
+		saved := previousPools[target.ID]
+		drainCapacity := saved.DrainServiceCapacity
+		if drainCapacity == 0 && saved.MaxCapacity > 0 {
+			drainCapacity = saved.MaxCapacity
 		}
 		if remembered := r.rememberedDrainCapacity(target.ID); remembered > drainCapacity {
 			drainCapacity = remembered
 		}
 		pools = append(pools, PoolSnapshot{
-			TargetID: target.ID, Identity: identity, TotalAssignedJobs: assigned,
-			DrainServiceCapacity: drainCapacity, Ready: true,
+			TargetID: target.ID, Identity: identity, TotalAssignedJobs: saved.TotalAssignedJobs,
+			AssignmentsUnconfirmed: !saved.CapacityAcknowledged || prior == nil || *prior != identity,
+			DrainServiceCapacity:   drainCapacity, Ready: true,
 		})
 	}
 	if reregister && !reregisterFailed {
@@ -603,6 +604,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		pool.Identity = result.identity
 		identities[pool.TargetID] = result.identity
 		pool.TotalAssignedJobs = result.stats.TotalAssignedJobs
+		pool.AssignmentsUnconfirmed = false
 		if result.advertised > 0 {
 			pool.DrainServiceCapacity = result.advertised
 			r.rememberDrainCapacity(pool.TargetID, result.advertised)
@@ -772,15 +774,19 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			staleThisStep = true
 			continue
 		}
+		pool := findPool(pools, worker.PoolID)
 		if worker.State != model.WorkerExited && configuredPool && requiredCapacity != 0 {
-			record("worker-retirement-quiescence-required", "automatic retirement was deferred because the pool still advertises assignment headroom", worker.PoolID, false, nil)
+			if pool.TotalAssignedJobs == 0 && (provisional.deferredShrink[worker.PoolID] > 0 || previousPools[worker.PoolID].TotalAssignedJobs > 0) {
+				note("worker-removal-zero-unconfirmed", "the last assignment cleared during a positive capacity poll; waiting for zero capacity", worker.PoolID)
+			} else {
+				record("worker-retirement-quiescence-required", "automatic retirement was deferred because the pool still advertises assignment headroom", worker.PoolID, false, nil)
+			}
 			continue
 		}
 		if configuredPool && requiredCapacity == 0 && !zeroAcknowledged[worker.PoolID] {
 			note("worker-removal-zero-unconfirmed", "idle worker removal was deferred until the listener acknowledges zero capacity", worker.PoolID)
 			continue
 		}
-		pool := findPool(pools, worker.PoolID)
 		if worker.State != model.WorkerExited && (pool.TotalAssignedJobs != 0 || zeroConfirmations[worker.PoolID] < 2) {
 			note("worker-retirement-zero-stability-unconfirmed", "automatic retirement was deferred until two capacity-zero polls report no assigned jobs", worker.PoolID)
 			continue

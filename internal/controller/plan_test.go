@@ -867,6 +867,137 @@ func TestWarmSevenAcrossTwoPoolsNeverAdvertisesPastHostLimit(t *testing.T) {
 	}
 }
 
+func TestAssignedExcessDefersOnlyVoluntaryDownscales(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		edit func(*PlanInput)
+		want int
+	}{
+		{"assignment before busy hook", func(*PlanInput) {}, 8},
+		{"budget funds only existing workers", func(in *PlanInput) { in.Config.Resources.WorkerMemoryBudget = 12 << 30 }, 6},
+		{"budget reduced", func(in *PlanInput) { in.Config.Resources.WorkerMemoryBudget = 11 << 30 }, 0},
+		{"engine limit reduced", func(in *PlanInput) { in.EngineMemoryTotalBytes = 11 << 30 }, 0},
+		{"host at memory floor", func(in *PlanInput) { in.Resources.AvailableMemoryBytes = 9 << 30 }, 0},
+		{"host limit reduced", func(in *PlanInput) { in.Config.Resources.MaximumConcurrentWorkers = 5 }, 0},
+		{"temporary override", func(in *PlanInput) { in.Desired.TemporaryCapacityOverride = new(5) }, 0},
+		{"pool limit reduced", func(in *PlanInput) { in.Config.GitHub.Targets[0].MaxCapacity = 5 }, 0},
+		{"interactive limit", func(in *PlanInput) {
+			in.Config.Resources.InteractiveMaximumConcurrentWorkers = 5
+			in.Config.Resources.InteractiveIdleThreshold.Duration = time.Minute
+			in.InputIdle = new(time.Duration)
+		}, 0},
+		{"CPU blocked", func(in *PlanInput) {
+			in.Previous.ResourceGate = model.ResourceGateState{Blocked: true, Reason: model.ResourceGateReasonCPU}
+			in.Resources.CPUUtilizationPercent = 90
+		}, 0},
+		{"battery", func(in *PlanInput) {
+			in.Config.Power.Policy = config.PowerACOnly
+			in.Power.ACConnected = false
+		}, 0},
+		{"disabled", func(in *PlanInput) { in.Desired.Mode = model.ModeDisabled }, 0},
+		{"gaming", func(in *PlanInput) { in.Desired.Mode = model.ModeGaming }, 0},
+		{"unavailable", func(in *PlanInput) { in.Pools[0].Ready = false }, 0},
+		{"unconfirmed assignment", func(in *PlanInput) { in.Pools[0].AssignmentsUnconfirmed = true }, 0},
+		{"invalid count", func(in *PlanInput) {
+			in.Pools[0].TotalAssignedJobs = -1
+			in.Workers[0].State = model.WorkerBusy
+		}, 0},
+		{"old assignment cleared", func(in *PlanInput) {
+			in.Previous.Pools = []model.PoolObservation{{ID: "default", TotalAssignedJobs: 1, MaxCapacity: 8}}
+			in.Pools[0].TotalAssignedJobs = 0
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := budgetInput()
+			input.Pools[0].TotalAssignedJobs = 1
+			input.Workers = idleWorkers("default", 6)
+			tc.edit(&input)
+			plan := BuildPlan(input)
+			if got := plan.AdvertisedCapacity["default"]; got != tc.want || len(plan.Start) != 0 {
+				t.Fatalf("capacity=%d want=%d starts=%v", got, tc.want, plan.Start)
+			}
+			if tc.want > 0 && (len(plan.Remove) != 0 || plan.DesiredWorkers["default"] != 1 || plan.Phase != model.PhaseReady) {
+				t.Fatalf("unexpected turnover with assigned work: %+v", plan)
+			}
+		})
+	}
+}
+
+func TestAssignedExcessYieldsToSiblingReservations(t *testing.T) {
+	t.Parallel()
+	input := budgetInput()
+	input.Config.Resources.MaximumConcurrentWorkers = 7
+	input.Workers = idleWorkers("default", 6)
+	input.Pools[0].TotalAssignedJobs = 1
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{ID: "review", MaxCapacity: 2})
+	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "review", Ready: true, TotalAssignedJobs: 1})
+	plan := BuildPlan(input)
+	if plan.AdvertisedCapacity["default"] != 6 || plan.AdvertisedCapacity["review"] != 1 || totalStarts(plan.Start) != 1 {
+		t.Fatalf("lost a serviceable sibling assignment: %+v", plan)
+	}
+	input.Pools[1].TotalAssignedJobs = 2
+	plan = BuildPlan(input)
+	if plan.AdvertisedCapacity["default"] != 0 || plan.AdvertisedCapacity["review"] != 1 || totalStarts(plan.Start) != 1 ||
+		plan.DesiredWorkers["review"] != 2 || !hasProblem(plan.Problems, "assigned-job-capacity-unavailable", "review") {
+		t.Fatalf("retained extras needed by the sibling: %+v", plan)
+	}
+}
+
+func TestAssignedExcessFreesReservedSiblingWarmSlot(t *testing.T) {
+	t.Parallel()
+	input := budgetInput()
+	input.Config.Resources.MaximumConcurrentWorkers = 4
+	input.Config.GitHub.Targets[0].WarmIdle = 3
+	input.Workers = idleWorkers("default", 4)
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{ID: "review", MaxCapacity: 1, WarmIdle: 1})
+	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "review", Ready: true})
+	plan := BuildPlan(input)
+	if plan.DesiredWorkers["review"] != 1 || totalStarts(plan.Start) != 0 || len(plan.Remove) != 1 ||
+		plan.AdvertisedCapacity["default"] != 0 || plan.AdvertisedCapacity["review"] != 0 {
+		t.Fatalf("warm reservation blocked by retained inventory: %+v", plan)
+	}
+}
+
+func TestAssignedExcessSharesLegacyMemoryWithHigherPriorityPool(t *testing.T) {
+	t.Parallel()
+	input := budgetInput()
+	input.Config.Resources.WorkerMemoryBudget = 0
+	input.Config.Resources.MinimumAvailableMemoryPct = 25
+	input.Workers = idleWorkers("default", 6)
+	input.Pools[0].TotalAssignedJobs = 1
+	input.Config.GitHub.Targets[0].Priority = 10
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{ID: "review", MaxCapacity: 1, Priority: 0})
+	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "review", Ready: true})
+	for _, want := range []struct{ available, regular, review int }{{26, 0, 1}, {28, 5, 1}, {30, 6, 1}} {
+		input.Resources.AvailableMemoryBytes = uint64(want.available) << 30
+		got := BuildPlan(input).AdvertisedCapacity
+		if got["default"] != want.regular || got["review"] != want.review ||
+			advertisedCapacityExceedsMemoryFunding(got, input.Resources, input.Workers, input.Config, 0) {
+			t.Fatalf("%d GiB available: capacity=%v", want.available, got)
+		}
+	}
+}
+
+func TestAssignedExcessHonorsPollFundingForSmallerSibling(t *testing.T) {
+	t.Parallel()
+	input := budgetInput()
+	input.Config.Resources.WorkerMemoryBudget = 13 << 30
+	input.Config.GitHub.Targets[0].Priority = 10
+	input.Workers = idleWorkers("default", 6)
+	input.Pools[0].TotalAssignedJobs = 1
+	small := config.ByteSize(1 << 30)
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
+		ID: "review", MaxCapacity: 1, Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &small, MemorySwap: &small}},
+	})
+	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "review", Ready: true})
+	input.Previous.Pools = []model.PoolObservation{{ID: "review", MaxCapacity: 1, CapacityAcknowledged: true}}
+	got := BuildPlan(input).AdvertisedCapacity
+	if got["default"] != 5 || got["review"] != 1 || advertisedCapacityExceedsMemoryFunding(got, input.Resources, input.Workers, input.Config, 0) {
+		t.Fatalf("capacity=%v", got)
+	}
+}
+
 func TestEnabledPoolQuiescesBeforeShrinkingMultipleExcessIdleWorkers(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()

@@ -293,17 +293,20 @@ func memoryFundingSlots(resources model.ResourceSnapshot, workers []model.Worker
 	gate := evaluateMemoryBasis(PlanInput{
 		Config: cfg, Workers: workers, Resources: resources, EngineMemoryTotalBytes: engineMemoryTotal,
 	})
-	workerMemory := cfg.Resources.Worker.Memory
-	if !gate.budgetActive {
-		return affordableWorkerCount(gate.remaining, workerMemory)
-	}
 	active := 0
 	for _, worker := range workers {
 		if worker.Active() {
 			active++
 		}
 	}
+	return gate.fundingSlots(cfg.Resources.Worker.Memory, active)
+}
+
+func (gate memoryBasis) fundingSlots(workerMemory config.ByteSize, active int) int {
 	additional := affordableWorkerCount(gate.remaining, workerMemory)
+	if gate.budget == 0 {
+		return additional
+	}
 	if gate.floorBlocked {
 		additional = 0
 	}
