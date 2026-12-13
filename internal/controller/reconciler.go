@@ -450,7 +450,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 				reregisterFailed = true
 			}
 			record("scale-set-ensure-error", safeScaleSetMessage("ensure", ensureErr), target.ID, scaleset.Retryable(ensureErr), ensureErr)
-			pools = append(pools, PoolSnapshot{TargetID: target.ID})
+			pools = append(pools, PoolSnapshot{
+				TargetID: target.ID, TotalAssignedJobs: previousPools[target.ID].TotalAssignedJobs, AssignmentsUnconfirmed: true,
+			})
 			continue
 		}
 		identities[target.ID] = identity
@@ -488,8 +490,8 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 				note("desktop-started", "controller started Docker Desktop", "")
 			}
 		}
-		if len(provisional.Start) > 0 {
-			if err := r.executePlannedStarts(ctx, cancel, provisional.Start, identities, pools, previous, desired, power, resources, desktop, now, record, &reservedMemory, &operationErrors); err != nil {
+		if starts := r.startsBeforePoll(provisional, previousPools, pools, workers); len(starts) > 0 {
+			if err := r.executePlannedStarts(ctx, cancel, starts, identities, pools, previous, desired, power, resources, desktop, now, record, &reservedMemory, &operationErrors); err != nil {
 				return ReconcileResult{}, err
 			}
 			if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
@@ -1156,6 +1158,43 @@ func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.Desire
 			}
 		}
 	}
+}
+
+func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObservation, pools []PoolSnapshot, workers []model.Worker) []StartDecision {
+	if len(p.Start) == 0 {
+		return p.Start
+	}
+	active := make(map[string]int, len(p.AdvertisedCapacity))
+	for _, w := range workers {
+		if w.Active() {
+			active[w.PoolID]++
+		}
+	}
+	withdrawing := make(map[string]bool)
+	for id, capacity := range p.AdvertisedCapacity {
+		if previous[id].MaxCapacity > max(capacity, active[id]) {
+			withdrawing[id] = true
+		}
+	}
+	var starts []StartDecision
+	for _, start := range p.Start {
+		pool := findPool(pools, start.PoolID)
+		assigned := pool.TotalAssignedJobs
+		if pool.AssignmentsUnconfirmed && assigned > active[start.PoolID] {
+			if p.Phase != model.PhaseReady {
+				continue
+			}
+			assigned = 0
+			start.Count = min(start.Count, r.target(start.PoolID).WarmIdle-active[start.PoolID])
+		}
+		if len(withdrawing) > 1 || (len(withdrawing) == 1 && !withdrawing[start.PoolID]) {
+			start.Count = min(start.Count, assigned-active[start.PoolID])
+		}
+		if start.Count > 0 {
+			starts = append(starts, start)
+		}
+	}
+	return starts
 }
 
 func (r *Reconciler) executePlannedStarts(

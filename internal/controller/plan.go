@@ -368,13 +368,36 @@ func BuildPlan(input PlanInput) Plan {
 		reserved := hostLimit - remaining
 		remaining = max(min(activeWorkers, hostLimit)-reserved-reclaimSlots, 0)
 	}
+	var reservedHeadroom uint64
 	for _, target := range targets {
+		active := busyByPool[target.ID] + nonbusyByPool[target.ID]
+		memory := target.EffectiveWorker(input.Config.Resources.Worker).Memory
 		if !ready[target.ID] {
+			if reservedHeadroom == 0 && min(poolByID[target.ID].TotalAssignedJobs, target.MaxCapacity) > active &&
+				uint64(memory) <= memoryRemaining {
+				reservedHeadroom = uint64(memory)
+			}
 			continue
 		}
 		assigned := assignmentReservations[target.ID]
 		requested := min(target.MaxCapacity, assigned+target.WarmIdle)
 		requested = max(requested, assigned, busyByPool[target.ID])
+		if reservedHeadroom == 0 && requested == 0 && active == 0 && target.MaxCapacity > 0 {
+			cost := uint64(memory)
+			if previousCapacityByPool[target.ID] <= 0 {
+				cost = saturatingAddUint64(cost, capacityGrowthMargin(memory, input.Config.Resources.MemoryCapacityIncreaseMarginPct))
+			}
+			if cost <= memoryRemaining {
+				reservedHeadroom = cost
+			}
+		}
+		if reservedHeadroom > 0 && reservedHeadroom <= memoryRemaining && projectedWorkers < hostLimit {
+			spare := min(hostLimit-projectedWorkers-1, affordableWorkerCount(memoryRemaining-reservedHeadroom, memory))
+			covered := max(active, plan.DesiredWorkers[target.ID])
+			if covered+spare > 0 {
+				requested = min(requested, covered+spare)
+			}
+		}
 		allocate(target, requested)
 	}
 
@@ -804,12 +827,16 @@ func affordableWorkerCount(memoryAvailable uint64, workerMemory config.ByteSize)
 	return int(slots)
 }
 
+func capacityGrowthMargin(memory config.ByteSize, percent float64) uint64 {
+	return uint64(math.Ceil(float64(memory) * percent / 100))
+}
+
 func affordableWorkerCountWithMargin(memoryAvailable uint64, workerMemory config.ByteSize, marginPercent float64) int {
 	memoryBytes := uint64(workerMemory)
 	if memoryBytes == 0 {
 		return 0
 	}
-	margin := uint64(math.Ceil(float64(memoryBytes) * marginPercent / 100))
+	margin := capacityGrowthMargin(workerMemory, marginPercent)
 	if memoryAvailable <= margin {
 		return 0
 	}
