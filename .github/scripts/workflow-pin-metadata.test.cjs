@@ -12,26 +12,19 @@ const advisoryReference =
 const referenceAtMain =
   /^\s*uses:\s+melodic-software\/ci-workflows\/(?<reference>[^\s@#]+)@main(?:\s+#.*)?$/u;
 
+const schemaReferenceAtMain =
+  /^\s*schemafile:\s+https:\/\/raw\.githubusercontent\.com\/melodic-software\/ci-workflows\/main\/schemas\/\S+$/u;
+
 const expectedCiWorkflowsCallers = [
-  ["factory-pr-pipeline.yml", ".github/workflows/factory-pr-pipeline.yml"],
-  ["pr-require-checks.yml", ".github/actions/actionlint"],
-  ["pr-require-checks.yml", ".github/actions/check-comment-markers"],
-  ["pr-require-checks.yml", ".github/actions/check-exec-bit"],
+  ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
+  ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
   ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
-  ["pr-require-checks.yml", ".github/actions/check-line-endings"],
-  ["pr-require-checks.yml", ".github/actions/check-machine-paths"],
-  ["pr-require-checks.yml", ".github/actions/editorconfig-checker"],
-  ["pr-require-checks.yml", ".github/actions/gitleaks"],
-  ["pr-require-checks.yml", ".github/actions/lychee-offline"],
-  ["pr-require-checks.yml", ".github/actions/markdownlint"],
   ["pr-require-checks.yml", ".github/actions/pr-require-checks/report-ci-status"],
-  ["pr-require-checks.yml", ".github/actions/shellcheck"],
   ["pr-require-checks.yml", ".github/actions/shfmt"],
-  ["pr-require-checks.yml", ".github/actions/typos"],
-  ["pr-require-checks.yml", ".github/workflows/factory-checks.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-audit-workflows.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-run-checks-go.yml"],
+  ["pr-require-checks.yml", ".github/workflows/run-checks.yml"],
   ["release-publish-image.yml", ".github/actions/download-standards"],
   ["release-publish-image.yml", ".github/actions/zizmor"],
 ];
@@ -110,6 +103,10 @@ function ciWorkflowsCallers() {
     const lines = source.split(/\r?\n/u);
     for (const [index, line] of lines.entries()) {
       if (!line.includes(ciWorkflowsReference) || /^\s*#/u.test(line)) {
+        continue;
+      }
+
+      if (schemaReferenceAtMain.test(line)) {
         continue;
       }
 
@@ -192,20 +189,9 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
 test("ci-status is the stable gateway for every Go lane", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const expectedNeeds = [
-    "markdownlint",
-    "shellcheck",
+    "run-checks",
     "shfmt",
-    "typos",
-    "editorconfig-checker",
-    "gitleaks",
-    "lychee",
-    "check-comment-markers",
-    "actionlint",
     "jsonschema",
-    "check-exec-bit",
-    "check-machine-paths",
-    "check-line-endings",
-    "factory-checks",
     "pr-audit-workflows",
     "test-policy-contracts",
     "pr-run-checks-go",

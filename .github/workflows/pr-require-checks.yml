@@ -24,35 +24,121 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  markdownlint:
-    name: Markdown
+  run-checks:
+    name: Run Checks
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Lint Markdown
-        uses: melodic-software/ci-workflows/.github/actions/markdownlint@main
-        with:
-          config: .markdownlint-cli2.jsonc
-
-  shellcheck:
-    name: ShellCheck
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Lint shell
-        uses: melodic-software/ci-workflows/.github/actions/shellcheck@main
-        with:
-          rcfile: .shellcheckrc
+    permissions:
+      contents: read
+      pull-requests: read # Detect changed files via the pull requests API.
+    uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
+    with:
+      runner: ubuntu-24.04
+      config-path: automation.json
+      comment-lint: true
+      policy-ratchets: true
+      check-jsonschema: true
+      check-jsonschema-files: .github/dependabot.yml
+      check-jsonschema-builtin-schema: vendor.dependabot
+      # These files assert the official image's fixed runner home, not a host path:
+      # https://github.com/melodic-software/ci-runner/blob/main/scripts/verify-worker-image.sh
+      machine-specific-paths-exclude: >-
+        :(exclude)scripts/Test-ReleasePins.ps1
+        :(exclude)scripts/verify-worker-image.sh
+        :(exclude)worker/capture-cgroup.sh
+        :(exclude)worker/entrypoint.sh
+        :(exclude)worker/set-state.sh
+      filters: |
+        comment-lint:
+          .github/**
+          docs/**
+          AGENTS.md
+          CLAUDE.md
+          **/*.go
+          **/*.sh
+          **/*.bash
+          **/*.js
+          **/*.cjs
+          **/*.mjs
+          **/*.ps1
+          **/*.psm1
+        markdown:
+          .github/**
+          docs/**
+          **/*.md
+          .markdownlint*
+        lychee-offline:
+          .github/**
+          docs/**
+          **/*.md
+          .lycheeignore
+        shellcheck:
+          .github/**
+          **/*.sh
+          **/*.bash
+          .shellcheckrc
+        actionlint:
+          .github/**
+        check-jsonschema:
+          .github/dependabot.yml
+          .github/workflows/**
+        policy-ratchets:
+          .github/**
+          cmd/**
+          internal/**
+          scripts/**
+          worker/**
+          docs/**
+          automation.json
+          AGENTS.md
+          CLAUDE.md
+          **/*.md
+          **/*.go
+          **/*.sh
+          **/*.bash
+          **/*.js
+          **/*.cjs
+          **/*.mjs
+          **/*.ps1
+          **/*.yml
+          **/*.yaml
+        max-file-lines:
+          **/*
+        osv-scanner:
+          go.mod
+          go.sum
+          release/dependencies.json
+        golangci:
+          go.mod
+          go.sum
+          **/*.go
+          .golangci*.yml
+        biome:
+          **/*.js
+          **/*.cjs
+          **/*.mjs
+          **/*.json
+          **/biome.json
+        ast-grep:
+          **/*.sh
+          **/*.bash
+          **/*.go
+          **/*.js
+          **/*.cjs
+          **/*.mjs
+        knip:
+          package.json
+          package-lock.json
+          **/*.js
+          **/*.cjs
+          **/*.mjs
+          **/*.ts
+        ruff:
+          **/*.py
+          **/ruff.toml
+          **/pyproject.toml
+        vulture:
+          **/*.py
+          **/pyproject.toml
 
   shfmt:
     name: Shfmt
@@ -67,91 +153,6 @@ jobs:
       - name: Check shell formatting
         uses: melodic-software/ci-workflows/.github/actions/shfmt@main
 
-  typos:
-    name: Spelling
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check spelling
-        uses: melodic-software/ci-workflows/.github/actions/typos@main
-        with:
-          config: _typos.toml
-
-  editorconfig-checker:
-    name: EditorConfig
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check EditorConfig conformance
-        uses: melodic-software/ci-workflows/.github/actions/editorconfig-checker@main
-        with:
-          config: .editorconfig-checker.json
-
-  gitleaks:
-    name: Gitleaks
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Scan for secrets
-        uses: melodic-software/ci-workflows/.github/actions/gitleaks@main
-        with:
-          config: .gitleaks.toml
-
-  lychee:
-    name: Lychee
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check local links and anchors
-        uses: melodic-software/ci-workflows/.github/actions/lychee-offline@main
-
-  check-comment-markers:
-    name: Check Comment Markers
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Scan comment hygiene
-        uses: melodic-software/ci-workflows/.github/actions/check-comment-markers@main
-
-  actionlint:
-    name: Actionlint
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Lint workflows
-        uses: melodic-software/ci-workflows/.github/actions/actionlint@main
-
   jsonschema:
     name: Jsonschema
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
@@ -162,89 +163,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Validate Dependabot configuration
-        uses: melodic-software/ci-workflows/.github/actions/check-jsonschema@main
-        with:
-          builtin-schema: vendor.dependabot
-          files: .github/dependabot.yml
       - name: Validate workflows
         uses: melodic-software/ci-workflows/.github/actions/check-jsonschema@main
         with:
           builtin-schema: vendor.github-workflows
           files: .github/workflows/*.yml
-
-  check-exec-bit:
-    name: Check Exec Bit
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
+      - name: Validate automation configuration
+        uses: melodic-software/ci-workflows/.github/actions/check-jsonschema@main
         with:
-          persist-credentials: false
-      - name: Check executable bits
-        uses: melodic-software/ci-workflows/.github/actions/check-exec-bit@main
-
-  check-machine-paths:
-    name: Check Machine Paths
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check machine-specific paths
-        uses: melodic-software/ci-workflows/.github/actions/check-machine-paths@main
-        with:
-          # These files assert the official image's fixed runner home, not a host path:
-          # https://github.com/melodic-software/ci-runner/blob/main/scripts/verify-worker-image.sh
-          exclude: >-
-            :(exclude)scripts/Test-ReleasePins.ps1
-            :(exclude)scripts/verify-worker-image.sh
-            :(exclude)worker/capture-cgroup.sh
-            :(exclude)worker/entrypoint.sh
-            :(exclude)worker/set-state.sh
-
-  check-line-endings:
-    name: Check Line Endings
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check index-level EOL drift
-        uses: melodic-software/ci-workflows/.github/actions/check-line-endings@main
-
-  factory-checks:
-    name: Factory Checks
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
-    permissions:
-      contents: read
-      pull-requests: read
-    uses: melodic-software/ci-workflows/.github/workflows/factory-checks.yml@main
-    with:
-      runner: ubuntu-24.04
-      timeout-minutes: 15
-      typos: false
-      gitleaks: false
-      editorconfig: false
-      markdown: false
-      shellcheck: false
-      actionlint: false
-      exec-bit: false
-      machine-specific-paths: false
-      eol-renormalize: false
-      comment-hygiene: false
-      lychee-offline: false
-      filters: |
-        all:
-          **/*
+          schemafile: https://raw.githubusercontent.com/melodic-software/ci-workflows/main/schemas/v1/automation.schema.json
+          files: automation.json
 
   pr-audit-workflows:
     name: Zizmor
@@ -253,6 +181,7 @@ jobs:
       contents: read
     uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
     with:
+      runner: ubuntu-24.04
       paths: .
       fail-on-severity: low
 
@@ -428,20 +357,9 @@ jobs:
     name: CI Status
     if: always()
     needs:
-      - markdownlint
-      - shellcheck
+      - run-checks
       - shfmt
-      - typos
-      - editorconfig-checker
-      - gitleaks
-      - lychee
-      - check-comment-markers
-      - actionlint
       - jsonschema
-      - check-exec-bit
-      - check-machine-paths
-      - check-line-endings
-      - factory-checks
       - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
@@ -467,20 +385,9 @@ jobs:
           # https://github.com/melodic-software/ci-workflows/blob/main/.github/actions/pr-require-checks/check-contract/README.md
           exempt-authors: 'dependabot[bot],melodic-standards-sync[bot]'
           results: >-
-            ${{ needs.markdownlint.result }}
-            ${{ needs.shellcheck.result }}
+            ${{ needs.run-checks.result }}
             ${{ needs.shfmt.result }}
-            ${{ needs.typos.result }}
-            ${{ needs.editorconfig-checker.result }}
-            ${{ needs.gitleaks.result }}
-            ${{ needs.lychee.result }}
-            ${{ needs.check-comment-markers.result }}
-            ${{ needs.actionlint.result }}
             ${{ needs.jsonschema.result }}
-            ${{ needs.check-exec-bit.result }}
-            ${{ needs.check-machine-paths.result }}
-            ${{ needs.check-line-endings.result }}
-            ${{ needs.factory-checks.result }}
             ${{ needs.pr-audit-workflows.result }}
             ${{ needs.test-policy-contracts.result }}
             ${{ needs.pr-run-checks-go.result }}

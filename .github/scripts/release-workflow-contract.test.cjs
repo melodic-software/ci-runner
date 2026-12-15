@@ -56,6 +56,7 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     "verify-worker-image.sh",
     "GOOS: windows",
     "skip-checks:",
+    "for candidate in .github/zizmor.yaml .github/zizmor.yml; do",
   ]) {
     assert.ok(verifyText.includes(required), `verify job missing required check: ${required}`);
   }

@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 set -euo pipefail
 
-GOLANGCI_LINT_VERSION="2.15.0"
+GOLANGCI_LINT_VERSION="2.16.0"
 
 if [[ "${1:-}" == "--print-version" ]]; then
   printf '%s\n' "$GOLANGCI_LINT_VERSION"
