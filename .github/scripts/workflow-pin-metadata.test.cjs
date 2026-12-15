@@ -229,3 +229,20 @@ test("ci-status fails closed on the report-ci-status contract and draft outputs"
   assert.ok(gate > report, "a later step must fail the job on any contract or draft outcome but success");
   assert.ok(block.slice(gate).some((line) => line.trim() === "exit 1"), "the gate step must exit 1");
 });
+
+test("on-pull-request-review resolves head-sha for workflow_dispatch triggers", () => {
+  const source = workflowSource("on-pull-request-review.yml");
+  const resolveBlock = jobBlock(source, "resolve-dispatch");
+  assert.ok(
+    resolveBlock.includes("    needs: [verify-trigger]"),
+    "resolve-dispatch must depend on verify-trigger",
+  );
+
+  const reviewBlock = jobBlock(source, "review-pull-request");
+  assert.ok(
+    reviewBlock.includes("    needs: [verify-trigger, resolve-dispatch]"),
+    "review-pull-request must depend on verify-trigger and resolve-dispatch",
+  );
+  const inputs = nestedMapping(reviewBlock, "with");
+  assert.match(inputs["head-sha"], /needs\.resolve-dispatch\.outputs\['head-sha'\]/u);
+});
