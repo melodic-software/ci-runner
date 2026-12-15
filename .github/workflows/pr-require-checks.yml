@@ -34,7 +34,18 @@ jobs:
     with:
       runner: ubuntu-24.04
       config-path: automation.json
+      typos: true
+      gitleaks: true
+      editorconfig: true
+      markdown: true
+      shellcheck: true
+      actionlint: true
+      exec-bit: true
+      machine-specific-paths: true
+      eol-renormalize: true
+      comment-hygiene: true
       comment-lint: true
+      lychee-offline: true
       policy-ratchets: true
       check-jsonschema: true
       check-jsonschema-files: .github/dependabot.yml
@@ -296,6 +307,7 @@ jobs:
           name: go-fuzz-failures-${{ github.run_id }}
           path: ${{ runner.temp }}/go-fuzz-failures
           if-no-files-found: ignore
+          retention-days: 7
       - name: Report fuzz failures
         if: >-
           always() &&
