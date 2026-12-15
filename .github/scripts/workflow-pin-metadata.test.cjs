@@ -232,7 +232,8 @@ test("ci-status fails closed on the report-ci-status contract and draft outputs"
 
 test("on-pull-request-review resolves and verifies same-repo head-sha for workflow_dispatch triggers", () => {
   const source = workflowSource("on-pull-request-review.yml");
-  assert.equal((source.match(/^ {4}branches:\s*\[main\]$/gmu) ?? []).length, 2);
+  assert.equal((source.match(/^ {4}branches:\s*\[main\]$/gmu) ?? []).length, 1);
+  assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
 
   const resolveBlock = jobBlock(source, "resolve-dispatch");
   assert.ok(
