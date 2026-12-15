@@ -9,22 +9,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
-func TestDiagnosticInterruptedRestart(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []drainTransition{
-		{"first positive", 0, 1, 1, 1},
-		{"shrink", 3, 1, 2, 1},
-		{"zero with work", 3, 0, 2, 3},
-		{"empty zero", 3, 0, 0, 0},
-	} {
-		for _, replace := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/replaced_%t", tc.name, replace), func(t *testing.T) {
-				tc.checkRestart(t, &interruptedObservation{permanent: true, replace: replace})
-			})
-		}
-	}
-}
-
 type missingReply struct {
 	scaleset.Client
 	fault error

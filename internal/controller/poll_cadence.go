@@ -315,18 +315,18 @@ func memoryFundingSlots(resources model.ResourceSnapshot, workers []model.Worker
 			active++
 		}
 	}
-	return gate.fundingSlots(cfg.Resources.Worker.Memory, active)
+	return gate.advertisementLimit(cfg.Resources.Worker.Memory, active)
 }
 
-func (gate memoryBasis) fundingSlots(workerMemory config.ByteSize, active int) int {
-	additional := affordableWorkerCount(gate.remaining, workerMemory)
+func (gate memoryBasis) advertisementLimit(workerMemory config.ByteSize, active int) int {
+	hostHeadroom := affordableWorkerCount(gate.remaining, workerMemory)
 	if gate.budget == 0 {
-		return additional
+		return hostHeadroom
 	}
 	if gate.floorBlocked {
-		additional = 0
+		return active
 	}
-	return active + additional
+	return active + hostHeadroom
 }
 
 func sameWorkerInventory(left, right []model.Worker) bool {

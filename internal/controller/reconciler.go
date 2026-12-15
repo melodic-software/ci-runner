@@ -1107,8 +1107,7 @@ func (r *Reconciler) statistics(ctx context.Context, target config.Target, ident
 	result.interrupted = attempts > 1
 	stale := errors.Is(result.err, scaleset.ErrStatisticsStale)
 	if !scaleset.IsKind(result.err, scaleset.ErrorNotFound) && !stale {
-		fault, ok := result.err.(*scaleset.Error)
-		result.rejected = attempts == 1 && ok && fault.Operation == "poll" && fault.Kind == scaleset.ErrorForbidden && fault.StatusCode == 403
+		result.rejected = attempts == 1 && rejectedPoll(result.err)
 		return result
 	}
 	recreated, ensureErr := r.ensure(ctx, target, nil)
@@ -1123,6 +1122,15 @@ func (r *Reconciler) statistics(ctx context.Context, target config.Target, ident
 	result.identity = recreated
 	result.stats, result.err = RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, poll)
 	return result
+}
+
+func rejectedPoll(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if fault, ok := err.(*scaleset.Error); ok {
+			return fault.Operation == "poll" && fault.Kind == scaleset.ErrorForbidden && fault.StatusCode == 403
+		}
+	}
+	return false
 }
 
 func (r *Reconciler) deregisterRunner(ctx context.Context, poolID string, runnerID int64) error {
@@ -1518,9 +1526,12 @@ func (r *Reconciler) saveObservation(ctx context.Context, observed model.Observe
 		if retryErr := r.deps.State.SaveObserved(persistContext, observed); retryErr != nil {
 			return errors.Join(err, retryErr)
 		}
+		r.writeLog(persistContext, LogEvent{
+			At: time.Now().UTC(), Code: "observed-save-recovered", Message: "closing observation saved on retry",
+		})
 	}
 	r.heartbeat.Store(observed.HeartbeatAt.UnixNano())
-	return err
+	return nil
 }
 
 func (r *Reconciler) persistPollCheckpoint(ctx context.Context, observed model.ObservedState) error {

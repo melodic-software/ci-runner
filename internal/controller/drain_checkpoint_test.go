@@ -83,10 +83,22 @@ func TestDrainLimitAcrossInterruptedSave(t *testing.T) {
 		{"zero with work", 3, 0, 2, 3},
 		{"empty zero", 3, 0, 0, 0},
 	} {
-		for _, replace := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/replaced_%t", tc.name, replace), func(t *testing.T) {
-				tc.checkRestart(t, &interruptedObservation{replace: replace})
-			})
+		for _, permanent := range []bool{false, true} {
+			for _, replace := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/permanent_%t/replaced_%t", tc.name, permanent, replace), func(t *testing.T) {
+					store := &interruptedObservation{permanent: permanent, replace: replace}
+					err := tc.checkRestart(t, store)
+					if store.attempts != 2 || store.newDeadline {
+						t.Fatalf("attempts=%d changed deadline=%t", store.attempts, store.newDeadline)
+					}
+					if permanent && !errors.Is(err, store.fault) {
+						t.Fatalf("lost failure: %v", err)
+					}
+					if !permanent && err != nil {
+						t.Fatalf("closing save recovered but reported failure: %v", err)
+					}
+				})
+			}
 		}
 	}
 }
@@ -146,20 +158,25 @@ func restartDraining(t *testing.T, h *harness, pending int) (model.PoolObservati
 	return next.Observed.Pools[0], fresh.runtime.startCount(), hasProblem(next.Observed.Problems, "assigned-job-capacity-unavailable", "org")
 }
 
-func (tc drainTransition) checkRestart(t *testing.T, store *interruptedObservation) {
+func (tc drainTransition) checkRestart(t *testing.T, store *interruptedObservation) error {
 	t.Helper()
 	h := liveDrainOffer(t, tc.prior, tc.offered)
+	logs := &testLogSink{}
+	h.controller.deps.Logs = logs
 	store.StateStore, store.closing, store.fault = h.store, true, errors.New("closing save failed")
 	h.controller.deps.State = store
 	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: tc.assigned}
 	first, err := h.controller.Step(t.Context())
-	if !errors.Is(err, store.fault) || len(first.Observed.Pools) != 1 || first.Observed.Pools[0].DrainServiceCapacity != tc.want ||
+	if len(first.Observed.Pools) != 1 || first.Observed.Pools[0].DrainServiceCapacity != tc.want ||
 		first.Observed.Pools[0].MaxCapacity != tc.offered || !first.Observed.Pools[0].CapacityAcknowledged {
 		t.Fatalf("err=%v first=%+v", err, first.Observed.Pools)
 	}
-	saved, err := h.store.LoadObserved(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	if logs.hasCode("observed-save-recovered") == store.permanent {
+		t.Fatalf("incorrect recovery event for permanent=%t", store.permanent)
+	}
+	saved, loadErr := h.store.LoadObserved(t.Context())
+	if loadErr != nil {
+		t.Fatal(loadErr)
 	}
 	requireColdHold(t, h, max(1, tc.assigned))
 	if store.permanent && !store.replace && saved.Pools[0].DrainServiceCapacity != min(tc.prior, tc.offered) {
@@ -170,6 +187,7 @@ func (tc drainTransition) checkRestart(t *testing.T, store *interruptedObservati
 			t.Fatalf("missing acknowledgement: %+v", saved.Pools[0])
 		}
 	}
+	return err
 }
 
 func TestDrainLimitCheckpointErrorWithSpareSlot(t *testing.T) {
@@ -228,6 +246,19 @@ func TestDrainLimitCheckpointErrorWithSpareSlot(t *testing.T) {
 	}
 }
 
+func TestMixedPollFailuresAreAmbiguous(t *testing.T) {
+	denied := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "poll"}
+	ambiguous := errors.Join(denied, &scaleset.Error{Kind: scaleset.ErrorTransport})
+	for _, tc := range []struct {
+		cause    error
+		rejected bool
+	}{{denied, true}, {ambiguous, false}} {
+		if got := rejectedPoll(fmt.Errorf("listener: %w", tc.cause)); got != tc.rejected {
+			t.Fatalf("cause=%v rejected=%t want=%t", tc.cause, got, tc.rejected)
+		}
+	}
+}
+
 func TestDrainLimitUnconfirmedOffer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -240,6 +271,7 @@ func TestDrainLimitUnconfirmedOffer(t *testing.T) {
 		{"first reply lost", 0, 0, true, &scaleset.Error{Kind: scaleset.ErrorTransport}},
 		{"stale maximum", 3, 0, false, &scaleset.Error{Kind: scaleset.ErrorTransport}},
 		{"shrink rejected", 3, 3, true, &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "poll"}},
+		{"wrapped rejection", 3, 3, true, fmt.Errorf("listener: %w", &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "poll"})},
 		{"shrink reply lost", 3, 3, true, &scaleset.Error{Kind: scaleset.ErrorTransport}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -405,7 +405,7 @@ func BuildPlan(input PlanInput) Plan {
 	capacityDebt := busyWorkers > hostLimit
 	advertisedBudget := hostLimit
 	blockedStarts := projectedWorkers > max(activeWorkers, hostLimit)
-	fundedLimit := min(hostLimit, gate.fundingSlots(input.Config.Resources.Worker.Memory, activeWorkers))
+	fundedLimit := min(hostLimit, gate.advertisementLimit(input.Config.Resources.Worker.Memory, activeWorkers))
 	canDeferShrink := !waitingForWorkers && projectedWorkers <= fundedLimit && !gate.floorBlocked && !gate.overBudget
 	advertisable := make(map[string]bool, len(targets))
 	type burstCandidate struct {
