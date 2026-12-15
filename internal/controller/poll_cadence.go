@@ -8,10 +8,12 @@ import (
 
 	"github.com/melodic-software/ci-runner/internal/config"
 	"github.com/melodic-software/ci-runner/internal/model"
+	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
 type pollCadenceState struct {
 	desired           model.DesiredState
+	beforePoll        model.ObservedState
 	observed          model.ObservedState
 	pools             []PoolSnapshot
 	workers           []model.Worker
@@ -23,10 +25,26 @@ type pollCadenceState struct {
 	engineMemoryTotal uint64
 }
 
+type withdrawnOffer struct {
+	identity scaleset.Identity
+	limit    int
+}
+
 type pollCadenceResult struct {
+	memoryLimits  map[string]int
 	observed      model.ObservedState
 	checkpointErr error
 	superseded    bool
+}
+
+func boundPendingDrain(checkpoint *model.ObservedState, offered map[string]int) {
+	for i := range checkpoint.Pools {
+		pool := &checkpoint.Pools[i]
+		if limit, ok := offered[pool.ID]; ok && pool.ScaleSetID > 0 && pool.ListenerID != "" && limit < pool.DrainServiceCapacity {
+			pool.DrainServiceCapacity = limit
+			pool.CapacityAcknowledged = false
+		}
+	}
 }
 
 func (r *Reconciler) pollCheckpoint(
@@ -48,14 +66,10 @@ func (r *Reconciler) pollCheckpoint(
 	for _, target := range r.config.GitHub.Targets {
 		pool := findPool(pools, target.ID)
 		prior := previousPools[target.ID]
-		acknowledged := prior.CapacityAcknowledged &&
+		acknowledged := prior.CapacityAcknowledged && !pool.AssignmentsUnconfirmed &&
 			prior.MaxCapacity == plan.AdvertisedCapacity[target.ID] &&
 			prior.ScaleSetID == pool.Identity.ScaleSetID &&
 			prior.ListenerID == pool.Identity.ListenerID
-		confirmations := 0
-		if acknowledged && prior.MaxCapacity == 0 {
-			confirmations = prior.ZeroCapacityConfirmations
-		}
 		updatedAt := r.poolAcknowledgementTransitionAt(
 			target.ID, prior, pool.Identity.ScaleSetID, pool.Identity.ListenerID,
 			prior.MaxCapacity, plan.AdvertisedCapacity[target.ID], acknowledged, now,
@@ -63,8 +77,8 @@ func (r *Reconciler) pollCheckpoint(
 		observedPools = append(observedPools, model.PoolObservation{
 			ID: target.ID, ScaleSetID: pool.Identity.ScaleSetID, ListenerID: pool.Identity.ListenerID,
 			TotalAssignedJobs: pool.TotalAssignedJobs, MaxCapacity: prior.MaxCapacity, CapacityAcknowledged: acknowledged,
-			ZeroCapacityConfirmations: confirmations, DrainServiceCapacity: pool.DrainServiceCapacity,
-			DesiredWorkers: plan.DesiredWorkers[target.ID], UpdatedAt: updatedAt,
+			DrainServiceCapacity: pool.DrainServiceCapacity,
+			DesiredWorkers:       plan.DesiredWorkers[target.ID], UpdatedAt: updatedAt,
 		})
 	}
 
@@ -183,8 +197,9 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 				r.noteInteractiveCap(ctx, input, now)
 				plan := BuildPlan(input)
 				r.noteResourceGate(ctx, plan.ResourceGate, resources, now)
-				plan.AdvertisedCapacity = sequenceCapacityTransfer(checkpoint, plan.AdvertisedCapacity)
+				plan.AdvertisedCapacity = sequenceCapacityTransfer(state.beforePoll, plan.AdvertisedCapacity)
 				checkpoint = r.pollCheckpoint(checkpoint, state.pools, state.workers, resources, power, state.desktop, plan, now, state.operationProblems)
+				boundPendingDrain(&checkpoint, state.advertised)
 				state.observed = checkpoint
 				result.observed = checkpoint
 
@@ -199,7 +214,8 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 					message := "open listener poll was restarted to advertise restored capacity"
 					if withdrawn {
 						message = "open listener poll was restarted to withdraw advertised capacity"
-						r.seedPendingCapacity(memoryAffordableAdvertisedCapacity(state.advertised, resources, workers, r.config, state.engineMemoryTotal))
+						result.memoryLimits = memoryAffordableAdvertisedCapacity(state.advertised, resources, workers, r.config, state.engineMemoryTotal)
+						r.seedPendingCapacity(result.memoryLimits)
 					}
 					r.writeLog(ctx, LogEvent{At: now, Code: "listener-poll-superseded", Message: message})
 					result.superseded = true
@@ -293,21 +309,24 @@ func memoryFundingSlots(resources model.ResourceSnapshot, workers []model.Worker
 	gate := evaluateMemoryBasis(PlanInput{
 		Config: cfg, Workers: workers, Resources: resources, EngineMemoryTotalBytes: engineMemoryTotal,
 	})
-	workerMemory := cfg.Resources.Worker.Memory
-	if !gate.budgetActive {
-		return affordableWorkerCount(gate.remaining, workerMemory)
-	}
 	active := 0
 	for _, worker := range workers {
 		if worker.Active() {
 			active++
 		}
 	}
-	additional := affordableWorkerCount(gate.remaining, workerMemory)
-	if gate.floorBlocked {
-		additional = 0
+	return gate.advertisementLimit(cfg.Resources.Worker.Memory, active)
+}
+
+func (gate memoryBasis) advertisementLimit(workerMemory config.ByteSize, active int) int {
+	hostHeadroom := affordableWorkerCount(gate.remaining, workerMemory)
+	if gate.budget == 0 {
+		return hostHeadroom
 	}
-	return active + additional
+	if gate.floorBlocked {
+		return active
+	}
+	return active + hostHeadroom
 }
 
 func sameWorkerInventory(left, right []model.Worker) bool {

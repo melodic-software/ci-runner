@@ -127,6 +127,41 @@ func gateEvents(logs *testLogSink) (blocked, cleared []LogEvent) {
 	return blocked, cleared
 }
 
+func TestCPUBlockedPoolWaitsForBusyWorkerBeforeServingExtraAssignment(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeEnabled)
+	h.controller.config.GitHub.Targets[0].MaxCapacity = 1
+	h.controller.config.Resources.CPUObservationWindow.Duration = 0
+	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+	first, err := h.controller.Step(t.Context())
+	if err != nil || len(first.Observed.Workers) != 1 || first.Observed.Pools[0].MaxCapacity != 1 {
+		t.Fatalf("initial service: %v pools=%v", err, first.Observed.Pools)
+	}
+
+	h.runtime.workers[0].State = model.WorkerBusy
+	h.controller.deps.Resources = staticResources{snapshot: model.ResourceSnapshot{
+		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 90,
+	}}
+	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
+	blocked, err := h.controller.Step(t.Context())
+	if err != nil || blocked.Observed.Phase != model.PhaseResourceConstrained {
+		t.Fatalf("CPU gate: %v phase=%s", err, blocked.Observed.Phase)
+	}
+	pool := blocked.Observed.Pools[0]
+	if !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.TotalAssignedJobs != 2 ||
+		h.runtime.startCount() != 1 || len(blocked.Observed.Workers) != 1 || blocked.Observed.Workers[0].State != model.WorkerBusy ||
+		!hasProblem(blocked.Observed.Problems, "assigned-job-capacity-unavailable", "org") {
+		t.Fatalf("starts=%d pool=%+v problems=%v", h.runtime.startCount(), pool, blocked.Observed.Problems)
+	}
+
+	h.runtime.workers = nil
+	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+	next, err := h.controller.Step(t.Context())
+	if err != nil || h.runtime.startCount() != 2 || len(next.Observed.Workers) != 1 || next.Observed.Pools[0].MaxCapacity != 0 {
+		t.Fatalf("after vacancy: %v starts=%d pools=%v", err, h.runtime.startCount(), next.Observed.Pools)
+	}
+}
+
 func TestReconcilerLogsResourceGateTransitionsOnce(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -916,6 +951,651 @@ func TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates(t *testing.T) {
 	t.Fatalf("registration checks + retirements covered %d/%d workers within %d steps (cap=2 per step); rotation must not starve any candidate: %#v", len(accountedFor()), wantWorkers, maxSteps, accountedFor())
 }
 
+func TestAssignedExcessKeepsBothListenersOpenUntilWorkClears(t *testing.T) {
+	for _, workers := range []int{4, 5, 6, 9} {
+		t.Run(fmt.Sprintf("%d-workers", workers), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, model.ModeEnabled)
+				cfg := &h.controller.config
+				cfg.Resources.MaximumConcurrentWorkers = 10
+				cfg.Resources.Worker.Memory = 2 << 30
+				cfg.Resources.WorkerMemoryBudget = 23 << 30
+				regular := &cfg.GitHub.Targets[0]
+				regular.MaxCapacity, regular.WarmIdle, regular.Priority = 9, 3, 10
+				review := *regular
+				review.ID, review.MaxCapacity, review.WarmIdle, review.Priority = "review", 1, 0, 0
+				review.ScaleSetName = "review-ubuntu-24.04-x64"
+				cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
+				h.runtime.workers = idleWorkers("org", workers)
+				h.runtime.workers[0].State = model.WorkerBusy
+
+				wantStarts := 0
+				step := func(assigned, capacity, confirmations, count int) {
+					t.Helper()
+					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: assigned}
+					result, err := h.controller.Step(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					p, q := result.Observed.Pools[0], result.Observed.Pools[1]
+					if !p.CapacityAcknowledged || !q.CapacityAcknowledged || q.MaxCapacity != 1 ||
+						p.MaxCapacity != capacity || p.TotalAssignedJobs != assigned || p.DesiredWorkers != assigned+3 ||
+						p.ZeroCapacityConfirmations != confirmations || len(h.runtime.snapshot()) != count ||
+						len(h.runtime.startRequests()) != wantStarts || len(result.Observed.Problems) != 0 {
+						t.Fatalf("at %s: pools=%+v workers=%d starts=%d problems=%+v", time.Since(h.now),
+							result.Observed.Pools, len(h.runtime.snapshot()), len(h.runtime.startRequests()), result.Observed.Problems)
+					}
+					if assigned > 0 && (result.Observed.Phase != model.PhaseReady || result.Observed.QuiesceReason != "") {
+						t.Fatalf("draining with an assignment at %s: %+v", time.Since(h.now), result.Observed)
+					}
+					time.Sleep(cfg.Controller.ReconcileInterval.Duration)
+				}
+				for time.Since(h.now) <= time.Minute {
+					step(1, 9, 0, workers)
+				}
+
+				h.runtime.workers = h.runtime.workers[1:]
+				if workers == 4 {
+					wantStarts = 1
+					step(0, 9, 0, 4)
+					step(0, 9, 0, 4)
+					return
+				}
+				step(0, 9, 0, workers-1)
+				if workers == 5 {
+					step(0, 9, 0, workers-1)
+					return
+				}
+				step(0, 0, 1, workers-1)
+				step(1, 0, 0, workers-1)
+				step(1, 9, 0, workers-1)
+				step(0, 9, 0, workers-1)
+				step(0, 0, 1, workers-1)
+				step(0, 0, 2, 3)
+				step(0, 9, 0, 3)
+			})
+		})
+	}
+}
+
+func TestAssignedExcessRetiresBeforeStartingWaitingSibling(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ warm, hostLimit, reviewGiB int }{{3, 4, 2}, {4, 4, 2}, {4, 12, 2}, {4, 12, 4}, {4, 12, 10}} {
+		t.Run(fmt.Sprintf("warm-%d-limit-%d-review-%d", tc.warm, tc.hostLimit, tc.reviewGiB), func(t *testing.T) {
+			h := newHarness(t, model.ModeEnabled)
+			cfg := &h.controller.config
+			cfg.Resources.MaximumConcurrentWorkers = tc.hostLimit
+			cfg.Resources.Worker.Memory = 2 << 30
+			if tc.hostLimit > 4 {
+				cfg.Resources.WorkerMemoryBudget = 8 << 30
+			}
+			regular := &cfg.GitHub.Targets[0]
+			regular.MaxCapacity, regular.WarmIdle, regular.Priority = 4, tc.warm, 10
+			review := *regular
+			review.ID, review.MaxCapacity, review.WarmIdle, review.Priority = "review", 1, 0, 0
+			review.ScaleSetName = "review-ubuntu-24.04-x64"
+			memory := config.ByteSize(tc.reviewGiB) << 30
+			review.Resources.Worker = &config.WorkerOverrides{Memory: &memory, MemorySwap: &memory}
+			cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
+			h.runtime.workers = idleWorkers("org", 4)
+			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "review", ScaleSetID: 2, ListenerID: "listener-review", TotalAssignedJobs: 1, MaxCapacity: 1, CapacityAcknowledged: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			type observation struct{ zeros, workers, starts int }
+			steps := []observation{{1, 4, 0}, {2, 3, 0}, {0, 4, 1}}
+			switch tc.reviewGiB {
+			case 4:
+				steps = []observation{{1, 4, 0}, {2, 3, 0}, {2, 2, 0}, {0, 3, 1}}
+			case 10:
+				steps = []observation{{1, 4, 0}, {0, 4, 0}, {0, 4, 0}}
+			}
+			for i, want := range steps {
+				result, err := h.controller.Step(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				requests := h.runtime.startRequests()
+				if result.Observed.Pools[0].ZeroCapacityConfirmations != want.zeros ||
+					result.Observed.Pools[1].MaxCapacity != want.starts ||
+					len(h.runtime.snapshot()) != want.workers || len(requests) != want.starts ||
+					(len(requests) > 0 && requests[0].PoolID != "review") {
+					t.Fatalf("step %d: pools=%+v workers=%d starts=%d", i+1, result.Observed.Pools, len(h.runtime.snapshot()), len(requests))
+				}
+			}
+		})
+	}
+}
+
+func TestContestedWarmStartWaitsForFreshDemand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		review      int
+		want        string
+		memoryLimit bool
+	}{
+		{"review arrives", 1, "review", false},
+		{"memory contracts", 1, "review", true},
+		{"no review", 0, "org", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := competingPools(t)
+			h.controller.config.GitHub.Targets[1].Priority = 20
+			initial, err := h.controller.Step(t.Context())
+			if err != nil || len(initial.Observed.Pools) != 2 || !initial.Observed.Pools[1].CapacityAcknowledged || initial.Observed.Pools[1].MaxCapacity < 1 || h.runtime.startCount() != 2 {
+				t.Fatalf("initial review admission: %v pools=%+v", err, initial.Observed.Pools)
+			}
+			h.runtime.workers = h.runtime.workers[:1]
+			h.runtime.workers[0].State = model.WorkerBusy
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: tc.review}
+			if tc.memoryLimit {
+				h.controller.config.Resources.WorkerMemoryBudget = 16 << 30
+			} else {
+				h.controller.config.Resources.MaximumConcurrentWorkers = 2
+			}
+			if _, err := h.controller.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requireFirstVacancy(t, h, tc.want)
+		})
+	}
+}
+
+func TestAssignedReviewGetsFirstVacancyAcrossPollFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, failure, want string
+	}{
+		{"available", "", "review"},
+		{"poll recovers", "statistics:2", "review"},
+		{"ensure recovers", "ensure:review", "review"},
+		{"assignment clears", "statistics:2", "org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := competingPools(t)
+			if _, err := h.controller.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			h.controller.config.Resources.MaximumConcurrentWorkers = 2
+			h.runtime.workers[0].State = model.WorkerBusy
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			for range 3 {
+				result, err := h.controller.Step(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !hasProblem(result.Observed.Problems, "assigned-job-capacity-unavailable", "review") {
+					t.Fatal("missing blocked review assignment")
+				}
+				if len(h.runtime.snapshot()) != 2 || h.runtime.startCount() != 2 || h.runtime.workers[0].State != model.WorkerBusy {
+					t.Fatal("replaced a regular worker or exceeded the limit while saturated")
+				}
+			}
+			before := h.runtime.lists
+			h.runtime.listAfter = func() {
+				if h.runtime.lists == before+2 {
+					h.runtime.workers = h.runtime.workers[:1]
+				}
+			}
+			if failure := tc.failure; failure != "" {
+				fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "poll"}
+				h.scaleSets.Errors[failure] = fault
+				for range 2 {
+					result, err := h.controller.Step(t.Context())
+					if !errors.Is(err, fault) || len(result.Observed.Pools) != 2 {
+						t.Fatalf("listener failure: %v pools=%+v", err, result.Observed.Pools)
+					}
+					if result.Observed.Pools[1].CapacityAcknowledged || h.runtime.startCount() != 2 || len(h.runtime.snapshot()) != 1 {
+						t.Fatalf("lost vacancy during listener failure, starts=%d pools=%+v", h.runtime.startCount(), result.Observed.Pools)
+					}
+				}
+				delete(h.scaleSets.Errors, failure)
+				if tc.want == "org" {
+					h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{}
+					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
+				}
+			}
+			if _, err := h.controller.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requireFirstVacancy(t, h, tc.want)
+		})
+	}
+}
+
+func competingPools(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t, model.ModeEnabled)
+	cfg := &h.controller.config
+	cfg.Resources.MaximumConcurrentWorkers = 4
+	regular := &cfg.GitHub.Targets[0]
+	regular.WarmIdle, regular.MaxCapacity, regular.Priority = 2, 2, 10
+	review := *regular
+	review.ID, review.RunnerGroup, review.ScaleSetName = "review", "ci-local-review", "review-ubuntu-24.04-x64"
+	review.WarmIdle, review.Priority = 0, 0
+	cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func requireFirstVacancy(t *testing.T, h *harness, pool string) {
+	t.Helper()
+	requests := h.runtime.startRequests()
+	if len(requests) != 3 || requests[2].PoolID != pool || len(h.runtime.snapshot()) != 2 || h.runtime.workers[0].State != model.WorkerBusy {
+		t.Fatalf("want exactly one %s start beside the busy regular, got %d starts, workers=%+v", pool, len(requests), h.runtime.snapshot())
+	}
+}
+
+func TestUnavailablePoolOnlyDelaysExcessWarmStarts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                  string
+		limit, priority, assigned, warm, want int
+	}{
+		{"last slot", 1, 0, 1, 2, 1},
+		{"waiting review", 2, 0, 1, 2, 1},
+		{"spare slot", 3, 0, 1, 2, 2},
+		{"lower priority", 2, 20, 1, 2, 2},
+		{"no assignment", 2, 0, 0, 2, 2},
+		{"no warm demand", 2, 0, 1, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := healthyInput()
+			input.Config.Resources.MaximumConcurrentWorkers = tc.limit
+			regular := &input.Config.GitHub.Targets[0]
+			regular.WarmIdle, regular.MaxCapacity, regular.Priority = tc.warm, 2, 10
+			review := *regular
+			review.ID, review.WarmIdle, review.Priority = "review", 0, tc.priority
+			input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, review)
+			input.Pools = append(input.Pools, PoolSnapshot{TargetID: "review", TotalAssignedJobs: tc.assigned, AssignmentsUnconfirmed: true})
+			plan := BuildPlan(input)
+			if totalStarts(plan.Start) != tc.want || plan.DesiredWorkers["org"] != tc.want || plan.AdvertisedCapacity["org"] != min(2, tc.limit) || plan.AdvertisedCapacity["review"] != 0 {
+				t.Fatalf("desired=%v capacity=%v", plan.DesiredWorkers, plan.AdvertisedCapacity)
+			}
+		})
+	}
+}
+
+func TestDrainLimitAfterFailedSave(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int{1, 0} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			h := newHarness(t, model.ModeEnabled)
+			ctx := t.Context()
+			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, DrainServiceCapacity: 3,
+				CapacityAcknowledged: true, TotalAssignedJobs: 2 * limit,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if limit == 1 {
+				h.runtime.workers = []model.Worker{{ID: "active", PoolID: "org", State: model.WorkerBusy}}
+			}
+			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &limit}); err != nil {
+				t.Fatal(err)
+			}
+			fault := errors.New("observed state write failed")
+			h.controller.deps.State = &interruptedObservation{StateStore: h.store, closing: true, permanent: true, fault: fault}
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2 * limit}
+			first, err := h.controller.Step(ctx)
+			if !errors.Is(err, fault) || first.Observed.Pools[0].DrainServiceCapacity != limit {
+				t.Fatalf("injected failure: %v pools=%+v", err, first.Observed.Pools)
+			}
+			h.controller.deps.State = h.store
+			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
+				t.Fatal(err)
+			}
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1 + limit}
+			next, err := h.controller.Step(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := next.Observed.Pools[0]
+			if !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.DrainServiceCapacity != limit ||
+				h.runtime.startCount() != 0 || !hasProblem(next.Observed.Problems, "assigned-job-capacity-unavailable", "org") {
+				t.Fatalf("starts=%d pool=%+v problems=%v", h.runtime.startCount(), pool, next.Observed.Problems)
+			}
+		})
+	}
+}
+
+func TestDrainLimitAfterSupersededPoll(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeEnabled)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+		ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, DrainServiceCapacity: 3, CapacityAcknowledged: true,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	one := 1
+	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &one}); err != nil {
+		t.Fatal(err)
+	}
+	h.controller.config.GitHub.Targets[0].WarmIdle = 0
+	if err := h.controller.setWatchIntervalForTest(time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	listener := newAssignmentOnCancelScaleSet(h.scaleSets)
+	h.controller.deps.ScaleSets = listener
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.controller.Step(ctx)
+		done <- err
+	}()
+	waitForSignal(t, listener.entered, "listener did not open")
+	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	saved, err := h.store.LoadObserved(ctx)
+	if err != nil || fmt.Sprint(listener.capacitiesSnapshot()) != "[1 0]" || saved.Pools[0].DrainServiceCapacity != 1 || h.runtime.startCount() != 1 {
+		t.Fatalf("retry: %v limits=%v pools=%+v starts=%d", err, listener.capacitiesSnapshot(), saved.Pools, h.runtime.startCount())
+	}
+}
+
+func fundOnePerPool(t *testing.T, h *harness) {
+	t.Helper()
+	ctx := t.Context()
+	for i := range h.controller.config.GitHub.Targets {
+		target := &h.controller.config.GitHub.Targets[i]
+		target.MaxCapacity, target.WarmIdle = 1, 0
+	}
+	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
+		t.Fatal(err)
+	}
+	step, err := h.controller.Step(ctx)
+	if err != nil || h.runtime.startCount() != 0 || len(step.Observed.Pools) != len(h.controller.config.GitHub.Targets) {
+		t.Fatalf("funding: %v pools=%+v", err, step.Observed.Pools)
+	}
+	for _, p := range step.Observed.Pools {
+		if !p.CapacityAcknowledged || p.MaxCapacity != 1 {
+			t.Fatalf("missing live grant: %+v", p)
+		}
+	}
+	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDrainLimitAfterEnsureFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                     string
+		drain, assigned, started int
+	}{
+		{"confirmed work", 1, 1, 1},
+		{"assignment cleared", 1, 0, 0},
+		{"no service limit", 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, model.ModeDisabled)
+			if tc.drain > 0 {
+				fundOnePerPool(t, h)
+			}
+			h.desktop.status = model.DesktopStatus{}
+			ctx := t.Context()
+			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 1, DrainServiceCapacity: tc.drain, CapacityAcknowledged: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
+			h.scaleSets.Errors["ensure:org"] = fault
+			failed, err := h.controller.Step(ctx)
+			if !errors.Is(err, fault) || failed.Observed.Pools[0].CapacityAcknowledged || h.runtime.startCount() != 0 {
+				t.Fatalf("ensure: %v pools=%+v starts=%d", err, failed.Observed.Pools, h.runtime.startCount())
+			}
+			delete(h.scaleSets.Errors, "ensure:org")
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: tc.assigned}
+			next, err := h.controller.Step(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := next.Observed.Pools[0]
+			if !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.DrainServiceCapacity != tc.started ||
+				h.runtime.startCount() != tc.started || h.desktop.startCount() != tc.started ||
+				hasProblem(next.Observed.Problems, "assigned-job-capacity-unavailable", "org") != (tc.assigned > tc.started) {
+				t.Fatalf("prior drain=%d starts=%d desktop=%d pool=%+v problems=%v", failed.Observed.Pools[0].DrainServiceCapacity, h.runtime.startCount(), h.desktop.startCount(), pool, next.Observed.Problems)
+			}
+		})
+	}
+}
+
+func TestDrainLimitBelongsToScaleSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                           string
+		replacement                    string
+		acknowledged                   bool
+		drain, maximum, expectedStarts int
+	}{
+		{"new listener", "same", true, 1, 0, 1},
+		{"new scale set", "ensure", true, 1, 0, 0},
+		{"new scale set after disconnect", "retry", true, 1, 0, 0},
+		{"recreated after not found", "poll", true, 1, 0, 0},
+		{"legacy maximum without a current offer", "same", true, 0, 1, 0},
+		{"unconfirmed maximum", "same", false, 0, 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, model.ModeDisabled)
+			ctx := t.Context()
+			if tc.drain > 0 {
+				h.scaleSets.Identities["org"] = scaleset.Identity{ScaleSetID: 7, ListenerID: "before"}
+				fundOnePerPool(t, h)
+				delete(h.scaleSets.Identities, "org")
+			}
+			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "org", ScaleSetID: 7, ListenerID: "before", MaxCapacity: tc.maximum,
+				DrainServiceCapacity: tc.drain, CapacityAcknowledged: tc.acknowledged,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replacement == "retry" {
+				fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
+				h.scaleSets.Errors["ensure:org"] = fault
+				if _, err := h.controller.Step(ctx); !errors.Is(err, fault) {
+					t.Fatalf("ensure failure: %v", err)
+				}
+				delete(h.scaleSets.Errors, "ensure:org")
+			}
+			id := int64(1)
+			if tc.replacement == "same" {
+				id = 7
+			}
+			if tc.replacement == "poll" {
+				h.scaleSets.Errors["statistics:7"] = &scaleset.Error{Kind: scaleset.ErrorNotFound, StatusCode: 404}
+			} else {
+				h.scaleSets.Identities["org"] = scaleset.Identity{ScaleSetID: id, ListenerID: "after"}
+			}
+			h.scaleSets.Stats[fmt.Sprintf("statistics:%d", id)] = scaleset.Statistics{TotalAssignedJobs: 1}
+			next, err := h.controller.Step(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool := next.Observed.Pools[0]
+			if pool.ScaleSetID != id || !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.TotalAssignedJobs != 1 ||
+				pool.DrainServiceCapacity != tc.expectedStarts || h.runtime.startCount() != tc.expectedStarts {
+				t.Fatalf("starts=%d pool=%+v", h.runtime.startCount(), pool)
+			}
+		})
+	}
+}
+
+func TestDrainLimitRestartsZeroConfirmationsOnScaleSetReplacement(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeDisabled)
+	ctx := t.Context()
+	if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+		ID: "org", ScaleSetID: 7, ListenerID: "before", CapacityAcknowledged: true, ZeroCapacityConfirmations: 1,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	h.runtime.workers = []model.Worker{{ID: "idle", Name: "runner", PoolID: "org", RunnerID: 44, State: model.WorkerIdle}}
+	h.scaleSets.Identities["org"] = scaleset.Identity{ScaleSetID: 1, ListenerID: "after"}
+	first, err := h.controller.Step(ctx)
+	if err != nil || first.Observed.Pools[0].ZeroCapacityConfirmations != 1 || !h.runtime.hasWorker("idle") {
+		t.Fatalf("first poll: %v pools=%+v workers=%+v", err, first.Observed.Pools, first.Observed.Workers)
+	}
+	second, err := h.controller.Step(ctx)
+	if err != nil || second.Observed.Pools[0].ZeroCapacityConfirmations != 2 || h.runtime.hasWorker("idle") {
+		t.Fatalf("second poll: %v pools=%+v workers=%+v", err, second.Observed.Pools, second.Observed.Workers)
+	}
+}
+
+func TestDrainLimitReservesPriorityUntilListenerRefresh(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		review int
+		want   string
+	}{
+		{"review still assigned", 1, "review"},
+		{"review cleared", 0, "org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := competingPools(t)
+			ctx := t.Context()
+			fundOnePerPool(t, h)
+			h.controller.config.Resources.MaximumConcurrentWorkers = 1
+			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
+				{ID: "org", ScaleSetID: 1, ListenerID: "regular", TotalAssignedJobs: 1, DrainServiceCapacity: 1, CapacityAcknowledged: true},
+				{ID: "review", ScaleSetID: 2, ListenerID: "before", TotalAssignedJobs: 1, DrainServiceCapacity: 1, CapacityAcknowledged: true},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			h.scaleSets.Identities["review"] = scaleset.Identity{ScaleSetID: 2, ListenerID: "after"}
+			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: tc.review}
+			if _, err := h.controller.Step(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if starts := h.runtime.startRequests(); len(starts) != 1 || starts[0].PoolID != tc.want {
+				t.Fatalf("want one %s start, workers=%+v", tc.want, h.runtime.snapshot())
+			}
+		})
+	}
+}
+
+func TestUnconfirmedAssignmentCannotStartAfterEnsureFailure(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []model.Mode{model.ModeEnabled, model.ModeDisabled} {
+		t.Run(string(mode), func(t *testing.T) {
+			h := newHarness(t, mode)
+			if mode == model.ModeEnabled {
+				h.controller.config.GitHub.Targets[0].WarmIdle = 0
+			}
+			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 1, MaxCapacity: 1, CapacityAcknowledged: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
+			h.scaleSets.Errors["ensure:org"] = fault
+			result, err := h.controller.Step(t.Context())
+			if !errors.Is(err, fault) || len(result.Observed.Pools) != 1 {
+				t.Fatalf("ensure failure: %v pools=%+v", err, result.Observed.Pools)
+			}
+			if result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].TotalAssignedJobs != 1 {
+				t.Fatal("lost or confirmed the last known assignment during listener failure")
+			}
+			delete(h.scaleSets.Errors, "ensure:org")
+			if _, err := h.controller.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if h.runtime.startCount() != 0 {
+				t.Fatal("launched from a stale count before the replacement listener reported zero")
+			}
+		})
+	}
+}
+
+func TestVacantReviewSlotSurvivesRegularWarmup(t *testing.T) {
+	t.Parallel()
+	h := competingPools(t)
+	h.controller.config.Resources.MaximumConcurrentWorkers = 2
+	for range 2 {
+		result, err := h.controller.Step(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pools := result.Observed.Pools
+		if len(pools) != 2 || pools[0].MaxCapacity != 1 || pools[1].MaxCapacity != 1 || !pools[0].CapacityAcknowledged || !pools[1].CapacityAcknowledged || h.runtime.startCount() != 1 || h.runtime.startRequests()[0].PoolID != "org" {
+			t.Fatalf("want one warm regular and one open review slot, got %+v", pools)
+		}
+	}
+	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
+	h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
+	for range 3 {
+		if _, err := h.controller.Step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if h.runtime.startCount() != 2 || h.runtime.startRequests()[1].PoolID != "review" || len(h.runtime.snapshot()) != 2 {
+			t.Fatalf("unserved review or duplicate start: workers=%+v", h.runtime.snapshot())
+		}
+	}
+}
+
+func TestVacantReviewSlotRespectsGrowthMargin(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                         string
+		budget, previous, wantReview int
+	}{
+		{"insufficient growth margin", 16, 0, 0},
+		{"funded growth", 18, 0, 1},
+		{"held offer", 16, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := healthyInput()
+			in.Config.Resources.MaximumConcurrentWorkers = 2
+			in.Config.Resources.WorkerMemoryBudget = config.ByteSize(tc.budget) << 30
+			in.Config.GitHub.Targets = []config.Target{
+				{ID: "org", Priority: 10, MaxCapacity: 2, WarmIdle: 2},
+				{ID: "review", MaxCapacity: 1},
+			}
+			in.Pools = append(in.Pools, PoolSnapshot{TargetID: "review", Ready: true})
+			in.CapacityHysteresis = map[string]int{"review": tc.previous}
+			p := BuildPlan(in)
+			if p.AdvertisedCapacity["review"] != tc.wantReview || totalStarts(p.Start) != 2-tc.wantReview || plansStart(p, "review") {
+				t.Fatalf("capacity=%v starts=%v", p.AdvertisedCapacity, p.Start)
+			}
+		})
+	}
+}
+
+func TestAssignedExcessBusyWorkerExitsDuringFirstPoll(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeEnabled)
+	h.controller.config.Resources.MaximumConcurrentWorkers = 6
+	h.controller.config.GitHub.Targets[0].MaxCapacity = 6
+	h.runtime.workers = idleWorkers("org", 6)
+	h.runtime.workers[0].State = model.WorkerBusy
+	h.runtime.listAfter = func() {
+		if h.runtime.lists == 2 {
+			h.runtime.workers = h.runtime.workers[1:]
+		}
+	}
+	result, err := h.controller.Step(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Observed.Phase != model.PhaseDraining || result.Observed.Pools[0].MaxCapacity != 6 ||
+		len(result.Observed.Problems) != 0 || len(h.runtime.snapshot()) != 5 {
+		t.Fatalf("positive-to-empty poll: %+v", result.Observed)
+	}
+}
+
 func TestEnabledQuiescePreservesAllWorkersWhenAssignmentArrives(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -970,8 +1650,15 @@ func TestEnabledQuiesceResumesAfterRestartAndSecondZeroPoll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(harness.runtime.snapshot()) != 1 || second.Observed.Pools[0].ZeroCapacityConfirmations != 2 {
-		t.Fatalf("restart lost quiesce progress: %#v workers=%#v", second.Observed, harness.runtime.snapshot())
+	if len(harness.runtime.snapshot()) != 3 || second.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
+		t.Fatalf("reused an empty poll across restart: %#v workers=%#v", second.Observed, harness.runtime.snapshot())
+	}
+	third, err := harness.controller.Step(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(harness.runtime.snapshot()) != 1 || third.Observed.Pools[0].ZeroCapacityConfirmations != 2 {
+		t.Fatalf("two fresh empty polls did not quiesce: %#v workers=%#v", third.Observed, harness.runtime.snapshot())
 	}
 }
 

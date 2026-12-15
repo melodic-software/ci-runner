@@ -81,8 +81,10 @@ type officialTarget struct {
 	api        officialAPI
 	scaleSet   *actionsscale.RunnerScaleSet
 	session    officialSession
+	sessionID  string
 	lastID     int
 	statistics actionsscale.RunnerScaleSetStatistic
+	pendingAck Identity
 }
 
 func NewOfficialClient(options OfficialOptions) (*OfficialClient, error) {
@@ -158,10 +160,11 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 		return Identity{}, &Error{Kind: ErrorInvalid, Operation: "ensure", Err: errors.New("GitHub returned an empty scale-set identity")}
 	}
 
-	forceNewSession := previous == nil && target.session != nil
+	forceNewSession := target.session != nil && (previous == nil || target.session.Session().SessionID.String() != target.sessionID)
 	if target.session == nil || target.scaleSet == nil || target.scaleSet.ID != current.ID || forceNewSession {
 		if target.session != nil {
 			_ = target.session.Close(context.WithoutCancel(ctx))
+			target.session = nil
 		}
 		session, sessionErr := target.api.MessageSession(ctx, current.ID, c.opts.HostID+"-"+definition.TargetID)
 		if sessionErr != nil {
@@ -173,8 +176,12 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 			return Identity{}, &Error{Kind: ErrorInvalid, Operation: "create message session", Err: errors.New("GitHub returned an invalid initial session")}
 		}
 		target.session = session
-		target.lastID = 0
-		target.statistics = *initial.Statistics
+		target.sessionID = initial.SessionID.String()
+		if target.pendingAck != (Identity{ScaleSetID: int64(current.ID), ListenerID: target.sessionID}) {
+			target.lastID = 0
+			target.statistics = *initial.Statistics
+			target.pendingAck = Identity{}
+		}
 	}
 	target.definition = definition
 	target.scaleSet = current
@@ -187,7 +194,14 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 	}
 	c.byScaleSet[int64(current.ID)] = target
 	c.mu.Unlock()
-	return Identity{ScaleSetID: int64(current.ID), ListenerID: target.session.Session().SessionID.String()}, nil
+	return Identity{ScaleSetID: int64(current.ID), ListenerID: target.sessionID}, nil
+}
+
+func (t *officialTarget) checkSession(identity Identity) error {
+	if t.session == nil || t.sessionID != identity.ListenerID || t.session.Session().SessionID.String() != t.sessionID {
+		return &Error{Kind: ErrorNotFound, Operation: "poll", Err: errors.New("message-session identity changed")}
+	}
+	return nil
 }
 
 func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxCapacity int) (Statistics, error) {
@@ -202,16 +216,23 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	}
 	target.mu.Lock()
 	defer target.mu.Unlock()
-	if target.session == nil || target.session.Session().SessionID.String() != identity.ListenerID {
-		return Statistics{}, &Error{Kind: ErrorNotFound, Operation: "poll", Err: errors.New("message-session identity changed")}
+	if err := target.checkSession(identity); err != nil {
+		return Statistics{}, err
 	}
 	message, err := target.session.GetMessage(ctx, target.lastID, maxCapacity)
+	if changed := target.checkSession(identity); changed != nil {
+		return Statistics{}, changed
+	}
 	if err != nil {
 		return Statistics{}, translateOfficialError("poll", err)
 	}
 	if message == nil {
+		if target.pendingAck == identity {
+			return Statistics{}, &Error{Kind: ErrorTransport, Operation: "poll", Err: ErrStatisticsStale}
+		}
 		return Statistics{TotalAssignedJobs: target.statistics.TotalAssignedJobs}, nil
 	}
+	target.pendingAck = identity
 	if message.Statistics == nil {
 		return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "poll", Err: errors.New("message did not contain authoritative statistics")}
 	}
@@ -256,9 +277,16 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	for _, completed := range identifiedCompletions {
 		c.clearActiveJob(target.definition.TargetID, completed.RunnerName)
 	}
-	if err := target.session.DeleteMessage(context.WithoutCancel(ctx), message.MessageID); err != nil {
+	err = target.session.DeleteMessage(context.WithoutCancel(ctx), message.MessageID)
+	if changed := target.checkSession(identity); changed != nil {
+		return Statistics{}, changed
+	}
+	if err != nil {
 		return Statistics{}, translateOfficialError("acknowledge message", err)
 	}
+	target.pendingAck = Identity{}
+	target.lastID = message.MessageID
+	target.statistics = *message.Statistics
 	jobStartObservedAt := time.Now().UTC()
 	for _, started := range message.JobStartedMessages {
 		visibilityLag := time.Duration(0)
@@ -275,12 +303,14 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 		for _, available := range message.JobAvailableMessages {
 			requestIDs = append(requestIDs, available.RunnerRequestID)
 		}
-		if _, err := target.session.AcquireJobs(context.WithoutCancel(ctx), requestIDs); err != nil {
+		_, err := target.session.AcquireJobs(context.WithoutCancel(ctx), requestIDs)
+		if changed := target.checkSession(identity); changed != nil {
+			return Statistics{}, changed
+		}
+		if err != nil {
 			return Statistics{}, translateOfficialError("acquire jobs", err)
 		}
 	}
-	target.lastID = message.MessageID
-	target.statistics = *message.Statistics
 	return Statistics{TotalAssignedJobs: target.statistics.TotalAssignedJobs}, nil
 }
 

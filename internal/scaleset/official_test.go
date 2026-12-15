@@ -377,6 +377,164 @@ func TestOfficialPersistenceFailurePreventsAcquireAndMessageAcknowledgement(t *t
 	if got := api.session.callOrder(); fmt.Sprint(got) != "[get]" {
 		t.Fatalf("message was acquired or acknowledged after persistence failure: %v", got)
 	}
+	for range 2 {
+		if _, err := client.Statistics(t.Context(), identity, 0); !errors.Is(err, ErrStatisticsStale) {
+			t.Fatalf("reported cached zero after a failed write: %v", err)
+		}
+	}
+}
+
+func TestOfficialSessionChangesDuringPoll(t *testing.T) {
+	t.Parallel()
+	for _, operation := range []string{"get", "delete", "acquire"} {
+		t.Run(operation, func(t *testing.T) {
+			api := newFakeOfficialAPI()
+			client := newOfficialForTest(t, &fakeOfficialFactory{api: api})
+			ctx := t.Context()
+			id, err := client.Ensure(ctx, testDefinition(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.session.rotateOn = operation
+			if operation != "get" {
+				api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+					MessageID: 42, Statistics: &actionsscale.RunnerScaleSetStatistic{},
+					JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 77}}},
+				})
+			}
+			if _, err := client.Statistics(ctx, id, 1); !IsKind(err, ErrorNotFound) {
+				t.Fatalf("accepted statistics from a replaced session: %v", err)
+			}
+			if operation != "acquire" && len(api.session.acquiredRequestIDs()) > 0 {
+				t.Fatal("started work for a replaced session")
+			}
+			api.session.session.Statistics = &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1}
+			next, err := client.Ensure(ctx, testDefinition(), &id)
+			if err != nil || next == id {
+				t.Fatalf("fresh session: %+v %v", next, err)
+			}
+			if stats, err := client.Statistics(ctx, next, 0); err != nil || stats.TotalAssignedJobs != 1 {
+				t.Fatalf("new session statistics: %+v %v", stats, err)
+			}
+		})
+	}
+}
+
+func TestOfficialSilentReopenOfSameSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	api := newFakeOfficialAPI()
+	client := newOfficialForTest(t, &fakeOfficialFactory{api: api})
+	id, err := client.Ensure(ctx, testDefinition(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := &actionsscale.RunnerScaleSetMessage{MessageID: 15, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
+	api.session.messages = append(api.session.messages, msg)
+	api.session.deleteErr = errors.New("response lost")
+	if _, err := client.Statistics(ctx, id, 0); !errors.Is(err, api.session.deleteErr) {
+		t.Fatalf("first deletion: %v", err)
+	}
+	api.session.deleteErr = nil
+	initial := api.session.session.Statistics
+	api.session.session.Statistics = nil
+	if _, err := client.Ensure(ctx, testDefinition(), nil); err == nil {
+		t.Fatal("invalid refresh succeeded")
+	}
+	api.session.session.Statistics = initial
+	if got, err := client.Ensure(ctx, testDefinition(), nil); err != nil || id != got {
+		t.Fatalf("same session: %+v %v", got, err)
+	}
+	for range 2 {
+		if _, err := client.Statistics(ctx, id, 0); !errors.Is(err, ErrStatisticsStale) {
+			t.Fatalf("silence certified stale statistics: %v", err)
+		}
+	}
+	api.session.messages = append(api.session.messages, msg)
+	if stats, err := client.Statistics(ctx, id, 0); err != nil || stats.TotalAssignedJobs != 1 {
+		t.Fatalf("redelivery: %+v %v", stats, err)
+	}
+}
+
+func TestOfficialDeleteFailureBlocksEmptyPollUntilFreshStatistics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		before, latest int
+		forbidden      bool
+		newSession     bool
+	}{
+		{"stale zero", 0, 1, false, false},
+		{"stale positive", 3, 0, false, false},
+		{"persistent forbidden", 0, 2, true, false},
+		{"new session", 2, 1, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeOfficialAPI()
+			client := newOfficialForTest(t, &fakeOfficialFactory{api: api})
+			ctx := t.Context()
+			id, err := client.Ensure(ctx, testDefinition(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+				MessageID: 7, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.before},
+			})
+			for range 2 {
+				if stats, err := client.Statistics(ctx, id, 0); err != nil || stats.TotalAssignedJobs != tc.before {
+					t.Fatalf("healthy poll: %+v err=%v", stats, err)
+				}
+			}
+			batch := &actionsscale.RunnerScaleSetMessage{
+				MessageID:            13,
+				Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.latest},
+				JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
+			}
+			api.session.deleteErr = errors.New("delete response lost")
+			if tc.forbidden {
+				api.session.deleteErr = errors.New("delete failed(status=\"403 Forbidden\")")
+			}
+			for range 2 {
+				api.session.messages = append(api.session.messages, batch)
+				_, err = client.Statistics(ctx, id, 0)
+				if !errors.Is(err, api.session.deleteErr) || Retryable(err) == tc.forbidden {
+					t.Fatalf("unexpected deletion error: %v", err)
+				}
+			}
+			api.session.deleteErr = nil
+			if current, err := client.Ensure(ctx, testDefinition(), &id); err != nil || current != id {
+				t.Fatalf("session changed: %+v err=%v", current, err)
+			}
+			for range 2 {
+				stats, err := client.Statistics(ctx, id, 0)
+				if !errors.Is(err, ErrStatisticsStale) || !Retryable(err) || stats != (Statistics{}) {
+					t.Fatalf("empty poll after failed delete: %+v err=%v", stats, err)
+				}
+			}
+			if got := fmt.Sprint(api.session.lastMessageIDs()); got != "[0 7 7 7 7 7]" || len(api.session.acquiredRequestIDs()) != 0 {
+				t.Fatalf("unacknowledged batch: cursors=%s acquisitions=%v", got, api.session.acquiredRequestIDs())
+			}
+			if tc.newSession {
+				api.session = newFakeOfficialAPI().session
+				api.session.session.SessionID = uuid.MustParse("22222222-2222-2222-2222-222222222222")
+				api.session.session.Statistics.TotalAssignedJobs = tc.latest
+				id, err = client.Ensure(ctx, testDefinition(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				api.session.messages = append(api.session.messages, batch)
+			}
+			for range 2 {
+				if stats, err := client.Statistics(ctx, id, 0); err != nil || stats.TotalAssignedJobs != tc.latest {
+					t.Fatalf("recovery poll: %+v err=%v", stats, err)
+				}
+			}
+			if !tc.newSession && (fmt.Sprint(api.session.lastMessageIDs()) != "[0 7 7 7 7 7 7 13]" || fmt.Sprint(api.session.acquiredRequestIDs()) != "[101]") {
+				t.Fatalf("redelivery: cursors=%v acquisitions=%v", api.session.lastMessageIDs(), api.session.acquiredRequestIDs())
+			}
+		})
+	}
 }
 
 func TestOfficialPersistencePrecedesDeleteAndDeleteFailureNeverAcquires(t *testing.T) {
@@ -430,6 +588,9 @@ func TestOfficialPersistencePrecedesDeleteAndDeleteFailureNeverAcquires(t *testi
 	if got := api.session.callOrder(); fmt.Sprint(got) != "[get delete get delete acquire]" {
 		t.Fatalf("redelivery call order = %v", got)
 	}
+	if got := fmt.Sprint(api.session.lastMessageIDs()); got != "[0 0]" {
+		t.Fatalf("failed delete advanced the message cursor: %s", got)
+	}
 }
 
 func TestOfficialAcquireFailureRetainsPersistedActiveJobState(t *testing.T) {
@@ -461,6 +622,45 @@ func TestOfficialAcquireFailureRetainsPersistedActiveJobState(t *testing.T) {
 	}
 	if len(observer.starts) != 1 {
 		t.Fatalf("acknowledged message lost telemetry after acquire failure: %v", observer.starts)
+	}
+}
+
+func TestOfficialAcquireFailureRetryUsesAcknowledgedStatistics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		before, latest int
+	}{
+		{"work arrives", 0, 1},
+		{"fewer assignments", 3, 1},
+		{"work clears", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newFakeOfficialAPI()
+			api.session.session.Statistics.TotalAssignedJobs = tc.before
+			client := newOfficialForTest(t, &fakeOfficialFactory{api: api})
+			ctx := t.Context()
+			identity, err := client.Ensure(ctx, testDefinition(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+				MessageID:            13,
+				Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.latest},
+				JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
+			})
+			api.session.acquireErr = errors.New("acquire failed after delete")
+			if _, err := client.Statistics(ctx, identity, 0); !errors.Is(err, api.session.acquireErr) || !Retryable(err) {
+				t.Fatalf("expected retryable acquisition failure, got %v", err)
+			}
+			stats, err := client.Statistics(ctx, identity, 0)
+			if err != nil || stats.TotalAssignedJobs != tc.latest || fmt.Sprint(api.session.lastMessageIDs()) != "[0 13]" {
+				t.Fatalf("empty retry: assigned=%d want=%d cursors=%v err=%v", stats.TotalAssignedJobs, tc.latest, api.session.lastMessageIDs(), err)
+			}
+			if got := fmt.Sprint(api.session.callOrder()); got != "[get delete acquire get]" {
+				t.Fatalf("retry replayed the batch: %s", got)
+			}
+		})
 	}
 }
 
@@ -779,6 +979,15 @@ type fakeOfficialSession struct {
 	getMessageErr error
 	deleteErr     error
 	acquireErr    error
+	rotateOn      string
+}
+
+func (s *fakeOfficialSession) recordCall(name string) {
+	s.calls = append(s.calls, name)
+	if name == s.rotateOn {
+		s.session.SessionID = uuid.MustParse("22222222-2222-2222-2222-222222222222")
+		s.rotateOn = ""
+	}
 }
 
 func (s *fakeOfficialSession) Session() actionsscale.RunnerScaleSetSession {
@@ -789,7 +998,7 @@ func (s *fakeOfficialSession) Session() actionsscale.RunnerScaleSetSession {
 func (s *fakeOfficialSession) GetMessage(_ context.Context, lastID int, max int) (*actionsscale.RunnerScaleSetMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, "get")
+	s.recordCall("get")
 	s.lastIDs = append(s.lastIDs, lastID)
 	s.maxCapacity = max
 	if s.getMessageErr != nil {
@@ -805,13 +1014,13 @@ func (s *fakeOfficialSession) GetMessage(_ context.Context, lastID int, max int)
 func (s *fakeOfficialSession) DeleteMessage(context.Context, int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, "delete")
+	s.recordCall("delete")
 	return s.deleteErr
 }
 func (s *fakeOfficialSession) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, "acquire")
+	s.recordCall("acquire")
 	s.acquiredIDs = append(s.acquiredIDs, ids...)
 	return append([]int64(nil), ids...), s.acquireErr
 }
