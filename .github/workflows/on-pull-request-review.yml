@@ -1,0 +1,123 @@
+name: On Pull Request Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened, unlabeled]
+  # pull_request_target checks out main's base branch with a same-repo Dependabot guard so Dependabot PRs receive review verdicts.
+  pull_request_target: # zizmor: ignore[dangerous-triggers] trusted default-branch checkout with same-repo Dependabot check
+    types: [opened, synchronize, ready_for_review, reopened, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Positive integer pull request number to review.
+        required: true
+        type: string
+      head-sha:
+        description: Optional 40-hex head commit SHA to review (defaults to the PR's current head SHA).
+        required: false
+        type: string
+        default: ''
+      stage:
+        description: Review stage selector (all, code-review, security-review, spec-verify).
+        required: false
+        type: choice
+        options: [all, code-review, security-review, spec-verify]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  verify-trigger:
+    name: Verify Trigger
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/main'
+      && (vars.AUTOMATION_LANES_ENABLED == 'true' || (vars.AUTOMATION_LANES_ENABLED == '' && vars.FACTORY_LANES_ENABLED == 'true'))
+      && (vars.AUTOMATION_LANES_REPO_ENABLED == 'true' || (vars.AUTOMATION_LANES_REPO_ENABLED == '' && vars.FACTORY_LANES_REPO_ENABLED != 'false'))
+    permissions:
+      actions: read # Verify workflow_dispatch trigger provenance in verify-trigger.
+      contents: read
+      issues: read # Read trigger labels and issue fields when verifying dispatches.
+    cache-mode: none
+    uses: melodic-software/ci-workflows/.github/workflows/verify-trigger.yml@main
+    with:
+      runner: ubuntu-24.04
+
+  resolve-dispatch:
+    name: Resolve Dispatch
+    needs: [verify-trigger]
+    concurrency:
+      group: ${{ github.workflow }}-dispatch-${{ github.run_id }}
+      cancel-in-progress: true
+    if: >-
+      !cancelled()
+      && github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/main'
+      && needs.verify-trigger.outputs.proceed == 'true'
+      && (vars.AUTOMATION_LANES_ENABLED == 'true' || (vars.AUTOMATION_LANES_ENABLED == '' && vars.FACTORY_LANES_ENABLED == 'true'))
+      && (vars.AUTOMATION_LANES_REPO_ENABLED == 'true' || (vars.AUTOMATION_LANES_REPO_ENABLED == '' && vars.FACTORY_LANES_REPO_ENABLED != 'false'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # Look up the PR's head SHA when workflow_dispatch omits head-sha.
+    outputs:
+      head-sha: ${{ steps.head.outputs['head-sha'] }}
+    steps:
+      - name: Resolve PR head SHA
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs['pr-number'] }}
+          INPUT_HEAD_SHA: ${{ inputs['head-sha'] }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::pr-number must be a positive integer."
+            exit 1
+          fi
+          head_sha="$INPUT_HEAD_SHA"
+          if [[ -n "$head_sha" ]]; then
+            if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::head-sha must be a 40-hex commit SHA."
+              exit 1
+            fi
+          else
+            head_sha="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.head.sha')"
+            if [[ ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Resolved head SHA for PR #$PR_NUMBER is invalid."
+              exit 1
+            fi
+          fi
+          printf 'head-sha=%s\n' "$head_sha" >>"$GITHUB_OUTPUT"
+
+  review-pull-request:
+    name: Review Pull Request
+    needs: [verify-trigger, resolve-dispatch]
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    # magic-id: allow dependabot[bot] (49699333) and melodic-release[bot] (337859524) user IDs (https://github.com/melodic-software/standards/blob/main/components/no-magic-ids/check-no-magic-ids.mjs)
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && needs.verify-trigger.outputs.proceed == 'true' && needs.resolve-dispatch.result == 'success') || (github.event_name != 'workflow_dispatch' && needs.verify-trigger.result == 'skipped' && needs.resolve-dispatch.result == 'skipped')) && (vars.AUTOMATION_LANES_ENABLED == 'true' || (vars.AUTOMATION_LANES_ENABLED == '' && vars.FACTORY_LANES_ENABLED == 'true')) && (vars.AUTOMATION_LANES_REPO_ENABLED == 'true' || (vars.AUTOMATION_LANES_REPO_ENABLED == '' && vars.FACTORY_LANES_REPO_ENABLED != 'false')) && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.id == github.repository_id && !github.event.pull_request.draft && (github.event.action != 'unlabeled' || github.event.label.name == 'do-not-merge') && !contains(github.event.pull_request.labels.*.name, 'do-not-merge') && !(github.event.sender.id == 337859524 && github.event.pull_request.user.login == 'melodic-release[bot]' && github.event.pull_request.user.id == 337859524 && startsWith(github.event.pull_request.head.ref, 'release/')) && ((github.event_name == 'pull_request' && github.event.sender.id != 49699333) || (github.event_name == 'pull_request_target' && github.event.sender.id == 49699333 && github.event.pull_request.user.id == 49699333)))) }}
+    cache-mode: none
+    permissions:
+      contents: read
+      id-token: write # Mint OIDC tokens for split-runner review stages.
+      issues: write # Record review telemetry and issue status updates.
+      pull-requests: write # Post SHA-bound review verdicts and resolve bot threads.
+    uses: melodic-software/ci-workflows/.github/workflows/review-pull-request.yml@main
+    with:
+      agent-runner: ubuntu-24.04
+      control-runner: ubuntu-slim
+      pr-number: ${{ inputs['pr-number'] || format('{0}', github.event.pull_request.number) }}
+      head-sha: ${{ github.event_name == 'workflow_dispatch' && needs.resolve-dispatch.outputs['head-sha'] || github.event.pull_request.head.sha }}
+      stage: ${{ inputs.stage || 'all' }}
+      role: reviews
+      config-path: automation.json
+      broker-url: ${{ vars.LANES_BROKER_URL }}
+      broker-audience: ${{ vars.LANES_BROKER_AUDIENCE }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}
+      FALLBACK_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.FALLBACK_CLAUDE_CODE_OAUTH_TOKEN }}

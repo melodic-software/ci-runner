@@ -105,11 +105,30 @@ jobs:
         id: standards
         uses: melodic-software/ci-workflows/.github/actions/download-standards@main
 
+      - name: Resolve the standards zizmor config
+        id: zizmor-config
+        env:
+          STANDARDS_CHECKOUT: ${{ steps.standards.outputs.path }}
+        run: |
+          set -Eeuo pipefail
+          config=""
+          for candidate in .github/zizmor.yaml .github/zizmor.yml; do
+            if [[ -f "$STANDARDS_CHECKOUT/$candidate" ]]; then
+              config="$STANDARDS_CHECKOUT/$candidate"
+              break
+            fi
+          done
+          if [[ -z "$config" ]]; then
+            echo "::error::standards checkout has no .github/zizmor.yaml or .github/zizmor.yml." >&2
+            exit 1
+          fi
+          echo "file=$config" >>"$GITHUB_OUTPUT"
+
       - name: Audit workflow security
         uses: melodic-software/ci-workflows/.github/actions/zizmor@main
         with:
           paths: .
-          config: ${{ steps.standards.outputs.path }}/.github/zizmor.yml
+          config: ${{ steps.zizmor-config.outputs.file }}
           persona: pedantic
           degraded-fails: true
 
