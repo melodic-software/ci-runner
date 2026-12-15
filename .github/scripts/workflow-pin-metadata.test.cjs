@@ -230,13 +230,20 @@ test("ci-status fails closed on the report-ci-status contract and draft outputs"
   assert.ok(block.slice(gate).some((line) => line.trim() === "exit 1"), "the gate step must exit 1");
 });
 
-test("on-pull-request-review resolves head-sha for workflow_dispatch triggers", () => {
+test("on-pull-request-review resolves and verifies same-repo head-sha for workflow_dispatch triggers", () => {
   const source = workflowSource("on-pull-request-review.yml");
+  assert.equal((source.match(/^ {4}branches:\s*\[main\]$/gmu) ?? []).length, 1);
+  assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
+
   const resolveBlock = jobBlock(source, "resolve-dispatch");
   assert.ok(
     resolveBlock.includes("    needs: [verify-trigger]"),
     "resolve-dispatch must depend on verify-trigger",
   );
+  const resolveText = resolveBlock.join("\n");
+  assert.match(resolveText, /head_repo.*!=.*"\$REPO"/u);
+  assert.match(resolveText, /head_repo_id.*!=.*"\$REPO_ID"/u);
+  assert.match(resolveText, /INPUT_HEAD_SHA.*!=.*"\$resolved_sha"/u);
 
   const reviewBlock = jobBlock(source, "review-pull-request");
   assert.ok(
@@ -245,4 +252,39 @@ test("on-pull-request-review resolves head-sha for workflow_dispatch triggers", 
   );
   const inputs = nestedMapping(reviewBlock, "with");
   assert.match(inputs["head-sha"], /needs\.resolve-dispatch\.outputs\['head-sha'\]/u);
+});
+
+test("run-checks explicitly enables repo hygiene checks and uploads bound retention-days", () => {
+  const prChecks = workflowSource("pr-require-checks.yml");
+  const runChecksInputs = nestedMapping(jobBlock(prChecks, "run-checks"), "with");
+  for (const key of [
+    "typos",
+    "gitleaks",
+    "editorconfig",
+    "markdown",
+    "shellcheck",
+    "actionlint",
+    "exec-bit",
+    "machine-specific-paths",
+    "eol-renormalize",
+    "comment-hygiene",
+    "comment-lint",
+    "lychee-offline",
+    "policy-ratchets",
+    "check-jsonschema",
+  ]) {
+    assert.equal(runChecksInputs[key], "true", `run-checks must explicitly enable ${key}`);
+  }
+
+  for (const [workflow, expectedDays] of [
+    ["pr-require-checks.yml", "7"],
+    ["release-publish-image.yml", "30"],
+  ]) {
+    const content = workflowSource(workflow);
+    assert.match(
+      content,
+      new RegExp(`actions/upload-artifact@v7[\\s\\S]*?retention-days:\\s*${expectedDays}\\b`, "u"),
+      `${workflow} must declare retention-days: ${expectedDays} on upload-artifact`,
+    );
+  }
 });
