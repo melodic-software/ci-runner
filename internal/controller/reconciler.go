@@ -52,6 +52,17 @@ type Dependencies struct {
 	ACL Hardener
 }
 
+type drainLimit struct {
+	scaleSetID int64
+	listenerID string
+	maximum    int
+	capacity   int
+	assigned   int
+	confirmed  bool
+	unsettled  bool
+	emptyZero  bool
+}
+
 type Reconciler struct {
 	config  config.Config
 	version string
@@ -64,7 +75,7 @@ type Reconciler struct {
 	backoff           BackoffPolicy
 	watchInterval     time.Duration
 	currentStepCancel context.CancelCauseFunc
-	drainCapacity     map[string]int
+	drainCapacity     map[string]drainLimit
 	sequence          uint64
 	shuttingDown      bool
 	pendingCapacity   map[string]int
@@ -134,7 +145,7 @@ func NewReconciler(cfg config.Config, version string, deps Dependencies) (*Recon
 			MaxAttempts: cfg.GitHub.Retry.MaxAttempts, Jitter: cryptoJitter,
 		},
 		watchInterval:   watchInterval,
-		drainCapacity:   make(map[string]int),
+		drainCapacity:   make(map[string]drainLimit),
 		pendingCapacity: make(map[string]int),
 	}, nil
 }
@@ -200,6 +211,7 @@ func (r *Reconciler) Step(ctx context.Context) (result ReconcileResult, resultEr
 		finishTelemetry(telemetrySnapshot(result), resultErr)
 	}()
 
+	memoryRetry := make(map[string]withdrawnOffer)
 	for reruns := 0; ; reruns++ {
 		if err := ctx.Err(); err != nil {
 			return ReconcileResult{}, err
@@ -210,7 +222,7 @@ func (r *Reconciler) Step(ctx context.Context) (result ReconcileResult, resultEr
 		r.stateMu.Unlock()
 		r.finalAdmissionAttempt = reruns >= maxImmediateReruns
 
-		result, err := r.step(stepCtx, cancel)
+		result, err := r.step(stepCtx, cancel, memoryRetry)
 		cause := context.Cause(stepCtx)
 		r.stateMu.Lock()
 		r.currentStepCancel = nil
@@ -261,7 +273,7 @@ func telemetrySnapshot(result ReconcileResult) telemetry.ReconcileSnapshot {
 	return snapshot
 }
 
-func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (ReconcileResult, error) {
+func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, memoryRetry map[string]withdrawnOffer) (ReconcileResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -435,10 +447,23 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		})
 	}
 	reregisterFailed := false
+	beforePoll := previous
+	beforePoll.Pools = make([]model.PoolObservation, 0, len(r.config.GitHub.Targets))
+	ceilings := model.ObservedState{Pools: make([]model.PoolObservation, 0, len(r.config.GitHub.Targets))}
 	for _, target := range r.config.GitHub.Targets {
+		saved := previousPools[target.ID]
+		limit := r.drainServiceLimit(target.ID, saved)
+		baseline := saved
+		baseline.ID, baseline.ScaleSetID, baseline.ListenerID = target.ID, limit.scaleSetID, limit.listenerID
+		baseline.MaxCapacity, baseline.CapacityAcknowledged = limit.maximum, limit.confirmed
+		baseline.TotalAssignedJobs = limit.assigned
+		previousPools[target.ID] = baseline
+		beforePoll.Pools = append(beforePoll.Pools, baseline)
+		baseline.CapacityAcknowledged = !limit.unsettled
+		ceilings.Pools = append(ceilings.Pools, baseline)
 		var prior *scaleset.Identity
-		if saved, ok := previousPools[target.ID]; ok && saved.ScaleSetID > 0 && saved.ListenerID != "" {
-			value := scaleset.Identity{ScaleSetID: saved.ScaleSetID, ListenerID: saved.ListenerID}
+		if limit.scaleSetID > 0 && limit.listenerID != "" {
+			value := scaleset.Identity{ScaleSetID: limit.scaleSetID, ListenerID: limit.listenerID}
 			prior = &value
 		}
 		if reregister {
@@ -450,47 +475,64 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 				reregisterFailed = true
 			}
 			record("scale-set-ensure-error", safeScaleSetMessage("ensure", ensureErr), target.ID, scaleset.Retryable(ensureErr), ensureErr)
-			pools = append(pools, PoolSnapshot{
-				TargetID: target.ID, TotalAssignedJobs: previousPools[target.ID].TotalAssignedJobs, AssignmentsUnconfirmed: true,
-			})
+			pool := PoolSnapshot{
+				TargetID: target.ID, TotalAssignedJobs: limit.assigned, AssignmentsUnconfirmed: true,
+				Identity:             scaleset.Identity{ScaleSetID: limit.scaleSetID},
+				DrainServiceCapacity: limit.capacity,
+			}
+			limit.confirmed, limit.emptyZero = false, false
+			r.rememberDrainLimit(target.ID, limit)
+			pools = append(pools, pool)
 			continue
 		}
 		identities[target.ID] = identity
-		saved := previousPools[target.ID]
-		drainCapacity := saved.DrainServiceCapacity
-		if drainCapacity == 0 && saved.MaxCapacity > 0 {
-			drainCapacity = saved.MaxCapacity
+		if identity.ScaleSetID != limit.scaleSetID {
+			limit.capacity = 0
+			limit.confirmed = false
 		}
-		if remembered := r.rememberedDrainCapacity(target.ID); remembered > drainCapacity {
-			drainCapacity = remembered
-		}
+		coldOffer := limit.confirmed && limit.maximum > 0 && limit.capacity == 0
+		waiting := limit.assigned > limit.capacity && !coldOffer
 		pools = append(pools, PoolSnapshot{
-			TargetID: target.ID, Identity: identity, TotalAssignedJobs: saved.TotalAssignedJobs,
-			AssignmentsUnconfirmed: !saved.CapacityAcknowledged || prior == nil || *prior != identity,
-			DrainServiceCapacity:   drainCapacity, Ready: true,
+			TargetID: target.ID, Identity: identity, TotalAssignedJobs: limit.assigned,
+			AssignmentsUnconfirmed: !limit.confirmed || prior == nil || *prior != identity,
+			DrainServiceCapacity:   limit.capacity, Ready: true,
+			AwaitingCapacity: waiting || (limit.scaleSetID > 0 && !limit.confirmed),
 		})
 	}
 	if reregister && !reregisterFailed {
 		r.clearStaleHandshake()
 	}
 
+	pending := r.pendingCapacitySnapshot()
 	provisional := BuildPlan(PlanInput{
-		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: r.pendingCapacitySnapshot(), Pools: pools,
+		Config: r.config, Desired: desired, Previous: beforePoll, CapacityHysteresis: pending, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
 		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
 	})
 	r.noteResourceGate(ctx, provisional.ResourceGate, resources, now)
+	pollPlan := provisional
+	pollPlan.AdvertisedCapacity = sequenceCapacityTransfer(ceilings, provisional.AdvertisedCapacity)
+	for i := range pools {
+		id := pools[i].TargetID
+		if limit, ok := pending[id]; ok {
+			pollPlan.AdvertisedCapacity[id] = min(pollPlan.AdvertisedCapacity[id], limit)
+		}
+		if pollPlan.AdvertisedCapacity[id] < provisional.AdvertisedCapacity[id] {
+			pools[i].AwaitingCapacity = true
+		}
+	}
 	var reservedMemory uint64
 	prePollRefreshFailed := false
 	if !recoveryOnly {
-		if provisional.StartDesktop {
+		starts := r.startsBeforePoll(provisional, previousPools, pools, workers)
+		if provisional.StartDesktop && (provisional.Phase == model.PhaseStarting || len(starts) > 0) {
 			if startErr := r.deps.Desktop.Start(ctx, r.config.DockerDesktop.StartTimeout.Duration); startErr != nil {
 				record("desktop-start-error", "Docker Desktop did not start within the configured policy", "", true, startErr)
 			} else {
 				note("desktop-started", "controller started Docker Desktop", "")
 			}
 		}
-		if starts := r.startsBeforePoll(provisional, previousPools, pools, workers); len(starts) > 0 {
+		if len(starts) > 0 {
 			if err := r.executePlannedStarts(ctx, cancel, starts, identities, pools, previous, desired, power, resources, desktop, now, record, &reservedMemory, &operationErrors); err != nil {
 				return ReconcileResult{}, err
 			}
@@ -513,15 +555,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 			}
 		}
 	}
-	pollPlan := provisional
-	pollPlan.AdvertisedCapacity = sequenceCapacityTransfer(previous, provisional.AdvertisedCapacity)
-	if pending := r.pendingCapacitySnapshot(); pending != nil {
-		for poolID, capacity := range pollPlan.AdvertisedCapacity {
-			if limit, ok := pending[poolID]; ok && capacity > limit {
-				pollPlan.AdvertisedCapacity[poolID] = limit
-			}
-		}
-	}
 	if prePollRefreshFailed {
 		for poolID := range pollPlan.AdvertisedCapacity {
 			pollPlan.AdvertisedCapacity[poolID] = 0
@@ -530,7 +563,8 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 	if superseded(ctx) {
 		return ReconcileResult{}, context.Cause(ctx)
 	}
-	checkpoint := r.pollCheckpoint(previous, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
+	checkpoint := r.pollCheckpoint(beforePoll, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
+	boundPendingDrain(&checkpoint, pollPlan.AdvertisedCapacity)
 	var (
 		stopPollWatch context.CancelFunc
 		pollWatchDone chan pollCadenceResult
@@ -541,7 +575,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		stopPollWatch = stop
 		pollWatchDone = make(chan pollCadenceResult, 1)
 		cadenceState := pollCadenceState{
-			desired: desired, observed: checkpoint, pools: pools, workers: workers, desktop: desktop,
+			desired: desired, beforePoll: ceilings, observed: checkpoint, pools: pools, workers: workers, desktop: desktop,
 			advertised: pollPlan.AdvertisedCapacity, operationProblems: operationProblems,
 			engineMemoryTotal: r.engineMemoryTotal,
 			forcedZero:        recoveryOnly || desiredLoadErr != nil || observationFailed || r.ShuttingDown() || desired.Mode != model.ModeEnabled,
@@ -550,13 +584,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		go func() {
 			pollWatchDone <- r.watchPollCadence(pollWatchContext, cancel, cadenceState)
 		}()
-	}
-	type pollResult struct {
-		index      int
-		stats      scaleset.Statistics
-		identity   scaleset.Identity
-		advertised int
-		err        error
 	}
 	pollResults := make(chan pollResult, len(pools))
 	acknowledgedCapacity := make(map[string]int, len(pools))
@@ -572,8 +599,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		go func(index int, pool PoolSnapshot) {
 			defer polls.Done()
 			advertised := pollPlan.AdvertisedCapacity[pool.TargetID]
-			stats, identity, statsErr := r.statistics(ctx, r.target(pool.TargetID), pool.Identity, advertised)
-			pollResults <- pollResult{index: index, stats: stats, identity: identity, advertised: advertised, err: statsErr}
+			result := r.statistics(ctx, r.target(pool.TargetID), pool.Identity, advertised)
+			result.index = index
+			pollResults <- result
 		}(index, pool)
 	}
 	polls.Wait()
@@ -595,34 +623,67 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 	close(pollResults)
 	for result := range pollResults {
 		pool := &pools[result.index]
+		if !pollSuperseded(result.err) || result.interrupted {
+			delete(cadenceResult.memoryLimits, pool.TargetID)
+		}
+		if result.identity.ScaleSetID != pool.Identity.ScaleSetID {
+			pool.DrainServiceCapacity = 0
+		}
+		if !result.rejected && (result.err != nil || result.interrupted) {
+			pool.DrainServiceCapacity = min(pool.DrainServiceCapacity, result.advertised)
+		}
+		pool.Identity = result.identity
+		identities[pool.TargetID] = result.identity
 		if result.err != nil {
+			pool.AwaitingCapacity = true
 			pool.Ready = false
+			pool.AssignmentsUnconfirmed = true
+			prior := ceilings.Pools[result.index]
+			unsettled := !prior.CapacityAcknowledged || (!result.rejected && result.advertised > prior.MaxCapacity)
+			r.rememberDrainLimit(pool.TargetID, drainLimit{
+				scaleSetID: pool.Identity.ScaleSetID, listenerID: pool.Identity.ListenerID, maximum: prior.MaxCapacity,
+				capacity: pool.DrainServiceCapacity, assigned: pool.TotalAssignedJobs, unsettled: unsettled,
+			})
 			if pollSuperseded(result.err) {
 				continue
 			}
 			record("scale-set-statistics-error", safeScaleSetMessage("poll", result.err), pool.TargetID, scaleset.Retryable(result.err), result.err)
 			continue
 		}
-		pool.Identity = result.identity
-		identities[pool.TargetID] = result.identity
 		pool.TotalAssignedJobs = result.stats.TotalAssignedJobs
 		pool.AssignmentsUnconfirmed = false
 		if result.advertised > 0 {
 			pool.DrainServiceCapacity = result.advertised
-			r.rememberDrainCapacity(pool.TargetID, result.advertised)
 		} else if result.stats.TotalAssignedJobs == 0 {
 			pool.DrainServiceCapacity = 0
-			r.rememberDrainCapacity(pool.TargetID, 0)
+		}
+		retry := memoryRetry[pool.TargetID]
+		if result.advertised > 0 && !result.interrupted && retry.identity == pool.Identity && retry.limit == result.advertised {
+			pool.AwaitingCapacity = false
+		}
+		if result.advertised == 0 && pool.TotalAssignedJobs > pool.DrainServiceCapacity {
+			pool.AwaitingCapacity = true
 		}
 		acknowledgedCapacity[pool.TargetID] = result.advertised
 		capacityAcknowledged[pool.TargetID] = true
 		zeroAcknowledged[pool.TargetID] = result.advertised == 0
-		if result.advertised == 0 && result.stats.TotalAssignedJobs == 0 {
+		emptyZero := result.advertised == 0 && result.stats.TotalAssignedJobs == 0
+		if emptyZero {
 			zeroConfirmations[pool.TargetID] = 1
-			prior := previousPools[pool.TargetID]
-			if prior.CapacityAcknowledged && prior.MaxCapacity == 0 && prior.TotalAssignedJobs == 0 && prior.ZeroCapacityConfirmations > 0 {
-				zeroConfirmations[pool.TargetID] = min(2, prior.ZeroCapacityConfirmations+1)
+			prior := r.drainServiceLimit(pool.TargetID, previousPools[pool.TargetID])
+			if !result.interrupted && prior.scaleSetID == pool.Identity.ScaleSetID && prior.listenerID == pool.Identity.ListenerID && prior.emptyZero {
+				zeroConfirmations[pool.TargetID] = 2
 			}
+		}
+		r.rememberDrainLimit(pool.TargetID, drainLimit{
+			scaleSetID: pool.Identity.ScaleSetID, listenerID: pool.Identity.ListenerID, maximum: result.advertised,
+			capacity: pool.DrainServiceCapacity, assigned: pool.TotalAssignedJobs, confirmed: true, emptyZero: emptyZero,
+		})
+	}
+	clear(memoryRetry)
+	for id, limit := range cadenceResult.memoryLimits {
+		if pool := findPool(pools, id); limit > 0 && limit < pollPlan.AdvertisedCapacity[id] && !pool.Ready {
+			memoryRetry[id] = withdrawnOffer{identity: pool.Identity, limit: limit}
 		}
 	}
 	if cause := context.Cause(ctx); cause != nil {
@@ -635,7 +696,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc) (
 		if len(operationProblems) == 0 {
 			operationProblems = append(operationProblems, problem(time.Now().UTC(), "reconcile-canceled", "reconciliation was canceled before a serving checkpoint; new work is blocked", "", true))
 		}
-		canceledObserved := r.pollCheckpoint(previous, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
+		canceledObserved := r.pollCheckpoint(beforePoll, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
 		if saveErr := r.persistObserved(ctx, canceledObserved); saveErr != nil {
 			operationErrors = append(operationErrors, fmt.Errorf("save observed state: %w", saveErr))
 		}
@@ -1025,24 +1086,43 @@ func (r *Reconciler) ensure(ctx context.Context, target config.Target, previous 
 	})
 }
 
-func (r *Reconciler) statistics(ctx context.Context, target config.Target, identity scaleset.Identity, maxCapacity int) (scaleset.Statistics, scaleset.Identity, error) {
-	stats, err := RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, func(callCtx context.Context) (scaleset.Statistics, error) {
-		return r.deps.ScaleSets.Statistics(callCtx, identity, maxCapacity)
-	})
-	if err == nil {
-		return stats, identity, nil
+type pollResult struct {
+	index       int
+	identity    scaleset.Identity
+	advertised  int
+	stats       scaleset.Statistics
+	err         error
+	rejected    bool
+	interrupted bool
+}
+
+func (r *Reconciler) statistics(ctx context.Context, target config.Target, identity scaleset.Identity, maxCapacity int) pollResult {
+	result := pollResult{identity: identity, advertised: maxCapacity}
+	attempts := 0
+	poll := func(callCtx context.Context) (scaleset.Statistics, error) {
+		attempts++
+		return r.deps.ScaleSets.Statistics(callCtx, result.identity, maxCapacity)
 	}
-	if !scaleset.IsKind(err, scaleset.ErrorNotFound) {
-		return scaleset.Statistics{}, identity, err
+	result.stats, result.err = RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, poll)
+	result.interrupted = attempts > 1
+	stale := errors.Is(result.err, scaleset.ErrStatisticsStale)
+	if !scaleset.IsKind(result.err, scaleset.ErrorNotFound) && !stale {
+		fault, ok := result.err.(*scaleset.Error)
+		result.rejected = attempts == 1 && ok && fault.Operation == "poll" && fault.Kind == scaleset.ErrorForbidden && fault.StatusCode == 403
+		return result
 	}
 	recreated, ensureErr := r.ensure(ctx, target, nil)
 	if ensureErr != nil {
-		return scaleset.Statistics{}, identity, errors.Join(err, ensureErr)
+		result.err = errors.Join(result.err, ensureErr)
+		return result
 	}
-	stats, statsErr := RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, func(callCtx context.Context) (scaleset.Statistics, error) {
-		return r.deps.ScaleSets.Statistics(callCtx, recreated, maxCapacity)
-	})
-	return stats, recreated, statsErr
+	if stale && recreated == identity {
+		return result
+	}
+	result.interrupted = true
+	result.identity = recreated
+	result.stats, result.err = RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, poll)
+	return result
 }
 
 func (r *Reconciler) deregisterRunner(ctx context.Context, poolID string, runnerID int64) error {
@@ -1100,20 +1180,23 @@ func (r *Reconciler) safetyWatchInterval() time.Duration {
 	return r.watchInterval
 }
 
-func (r *Reconciler) rememberedDrainCapacity(poolID string) int {
+func (r *Reconciler) drainServiceLimit(poolID string, saved model.PoolObservation) drainLimit {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	return r.drainCapacity[poolID]
+	if limit, ok := r.drainCapacity[poolID]; ok {
+		return limit
+	}
+	return drainLimit{
+		scaleSetID: saved.ScaleSetID, listenerID: saved.ListenerID, maximum: saved.MaxCapacity,
+		assigned: saved.TotalAssignedJobs, confirmed: saved.CapacityAcknowledged,
+		unsettled: saved.ScaleSetID > 0 && !saved.CapacityAcknowledged,
+	}
 }
 
-func (r *Reconciler) rememberDrainCapacity(poolID string, capacity int) {
+func (r *Reconciler) rememberDrainLimit(id string, limit drainLimit) {
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
-	if capacity <= 0 {
-		delete(r.drainCapacity, poolID)
-		return
-	}
-	r.drainCapacity[poolID] = capacity
+	r.drainCapacity[id] = limit
 }
 
 func (r *Reconciler) seedPendingCapacity(capacity map[string]int) {
@@ -1160,6 +1243,13 @@ func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.Desire
 	}
 }
 
+func (r *Reconciler) confirmedDemand(pool PoolSnapshot) bool {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	last, ok := r.drainCapacity[pool.TargetID]
+	return ok && last.confirmed && last.scaleSetID == pool.Identity.ScaleSetID && last.assigned == pool.TotalAssignedJobs
+}
+
 func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObservation, pools []PoolSnapshot, workers []model.Worker) []StartDecision {
 	if len(p.Start) == 0 {
 		return p.Start
@@ -1180,7 +1270,10 @@ func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObse
 	for _, start := range p.Start {
 		pool := findPool(pools, start.PoolID)
 		assigned := pool.TotalAssignedJobs
-		if pool.AssignmentsUnconfirmed && assigned > active[start.PoolID] {
+		if pool.AwaitingCapacity {
+			start.Count = min(start.Count, pool.DrainServiceCapacity-active[start.PoolID])
+		}
+		if assigned > active[start.PoolID] && (pool.AssignmentsUnconfirmed || !r.confirmedDemand(pool)) {
 			if p.Phase != model.PhaseReady {
 				continue
 			}
@@ -1411,17 +1504,27 @@ const ObservedPersistTimeout = 5 * time.Second
 const StepDetachedPersistDrain = 3 * ObservedPersistTimeout
 
 func (r *Reconciler) persistObserved(ctx context.Context, observed model.ObservedState) error {
+	return r.saveObservation(ctx, observed, true)
+}
+
+func (r *Reconciler) saveObservation(ctx context.Context, observed model.ObservedState, closing bool) error {
 	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), ObservedPersistTimeout)
 	defer cancel()
-	if err := r.deps.State.SaveObserved(persistContext, observed); err != nil {
-		return err
+	err := r.deps.State.SaveObserved(persistContext, observed)
+	if err != nil {
+		if !closing || persistContext.Err() != nil {
+			return err
+		}
+		if retryErr := r.deps.State.SaveObserved(persistContext, observed); retryErr != nil {
+			return errors.Join(err, retryErr)
+		}
 	}
 	r.heartbeat.Store(observed.HeartbeatAt.UnixNano())
-	return nil
+	return err
 }
 
 func (r *Reconciler) persistPollCheckpoint(ctx context.Context, observed model.ObservedState) error {
-	if err := r.persistObserved(ctx, observed); err != nil {
+	if err := r.saveObservation(ctx, observed, false); err != nil {
 		return err
 	}
 	pools := make([]telemetry.CapacityCheckpointPool, 0, len(observed.Pools))

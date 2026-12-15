@@ -33,6 +33,8 @@ type Statistics struct {
 	TotalAssignedJobs int
 }
 
+var ErrStatisticsStale = errors.New("no fresh statistics after an unacknowledged message")
+
 // SecretMaterial contains an in-memory PEM credential loaded from a native
 // secret store. Formatting always redacts it and Reveal returns a copy.
 type SecretMaterial struct{ value []byte }

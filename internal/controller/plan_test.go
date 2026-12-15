@@ -242,6 +242,37 @@ func TestResourceGatedAssignmentsHonorTemporaryCapacityOverride(t *testing.T) {
 	}
 }
 
+func TestOutstandingAssignmentsCountBusyWorkersAgainstServiceLimits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                                 string
+		maximum, drain, assigned, wantStarts int
+	}{
+		{"pool full", 1, 3, 2, 0},
+		{"last acknowledged capacity full", 3, 1, 2, 0},
+		{"one slot remains", 2, 2, 3, 1},
+		{"all work fits", 2, 2, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := healthyInput()
+			input.Desired.Mode = model.ModeDisabled
+			input.Config.GitHub.Targets[0].MaxCapacity = tc.maximum
+			input.Pools[0].DrainServiceCapacity = tc.drain
+			input.Pools[0].TotalAssignedJobs = tc.assigned
+			input.Workers = []model.Worker{{ID: "active", PoolID: "org", State: model.WorkerBusy}}
+
+			plan := BuildPlan(input)
+			assertNotRemoved(t, plan.Remove, "active")
+			if totalStarts(plan.Start) != tc.wantStarts || plan.DesiredWorkers["org"] != 1+tc.wantStarts || plan.AdvertisedCapacity["org"] != 0 {
+				t.Fatalf("starts=%v desired=%v advertised=%v", plan.Start, plan.DesiredWorkers, plan.AdvertisedCapacity)
+			}
+			if hasProblem(plan.Problems, "assigned-job-capacity-unavailable", "org") != (tc.assigned > 1+tc.wantStarts) {
+				t.Fatalf("unexpected assignment diagnostics: %v", plan.Problems)
+			}
+		})
+	}
+}
+
 func TestAssignmentReservationNeverExceedsPoolMaximum(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()

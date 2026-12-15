@@ -18,6 +18,7 @@ type PoolSnapshot struct {
 	TotalAssignedJobs      int
 	AssignmentsUnconfirmed bool
 	DrainServiceCapacity   int
+	AwaitingCapacity       bool
 	Ready                  bool
 }
 
@@ -428,7 +429,11 @@ func BuildPlan(input PlanInput) Plan {
 				plan.Remove = append(plan.Remove, worker)
 			}
 		}
-		if count := startNow[target.ID]; count > 0 {
+		count := startNow[target.ID]
+		if pool := poolByID[target.ID]; pool.AwaitingCapacity {
+			count = min(count, pool.DrainServiceCapacity-active)
+		}
+		if count > 0 {
 			plan.Start = append(plan.Start, StartDecision{PoolID: target.ID, Count: count})
 		}
 		if blocked := desired - active - startNow[target.ID]; blocked > 0 {
@@ -595,7 +600,8 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 				nonbusy++
 			}
 		}
-		serviceable := min(uncovered, pool.DrainServiceCapacity, target.MaxCapacity)
+		serviceLimit := min(pool.DrainServiceCapacity, target.MaxCapacity)
+		serviceable := min(uncovered, max(0, serviceLimit-busy))
 		workerMemory := target.EffectiveWorker(input.Config.Resources.Worker).Memory
 		start := min(max(0, serviceable-nonbusy), remaining)
 		if input.Desired.Mode == model.ModeGaming {
@@ -613,7 +619,7 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 			if memoryObservationValid {
 				memoryRemaining -= uint64(start) * uint64(workerMemory)
 			}
-			if !input.Desktop.DesktopRunning || !input.Desktop.EngineReachable {
+			if !pool.AssignmentsUnconfirmed && (!input.Desktop.DesktopRunning || !input.Desktop.EngineReachable) {
 				plan.StartDesktop = true
 			}
 		}
