@@ -3722,3 +3722,69 @@ func TestPollCadenceAndRefreshesUseListSnapshotInsteadOfFullList(t *testing.T) {
 		}
 	})
 }
+
+type cancellingDesiredStore struct {
+	statepkg.Store
+	cancel context.CancelFunc
+}
+
+func (s cancellingDesiredStore) LoadDesired(ctx context.Context) (model.DesiredState, error) {
+	s.cancel()
+	return model.DesiredState{}, ctx.Err()
+}
+
+type cancellingPower struct {
+	cancel context.CancelFunc
+}
+
+func (p cancellingPower) Snapshot(ctx context.Context) (model.PowerSnapshot, error) {
+	p.cancel()
+	return model.PowerSnapshot{}, ctx.Err()
+}
+
+func TestWatchSafetyInputsIgnoresWatchCancellationDuringProbes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		powerMode config.PowerPolicy
+		failPower bool
+	}{
+		{name: "load-desired-canceled", powerMode: config.PowerAlways, failPower: false},
+		{name: "power-snapshot-canceled", powerMode: config.PowerACOnly, failPower: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				harness := newHarness(t, model.ModeEnabled)
+				harness.controller.config.Power.Policy = tc.powerMode
+				watchCtx, stopWatch := context.WithCancel(context.Background())
+				defer stopWatch()
+				stepCtx, cancelStep := context.WithCancelCause(context.Background())
+				defer cancelStep(nil)
+
+				if tc.failPower {
+					harness.controller.deps.Power = cancellingPower{cancel: stopWatch}
+				} else {
+					harness.controller.deps.State = cancellingDesiredStore{Store: harness.store, cancel: stopWatch}
+				}
+
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					harness.controller.watchSafetyInputs(
+						watchCtx,
+						model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled},
+						model.PowerSnapshot{ACConnected: true},
+						cancelStep,
+						false,
+					)
+				}()
+				<-done
+				if cause := context.Cause(stepCtx); cause != nil {
+					t.Fatalf("step context canceled with %v, want nil when watch context stops during probe", cause)
+				}
+			})
+		})
+	}
+}
