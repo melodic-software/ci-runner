@@ -206,6 +206,17 @@
       "rationale": "Scheduled dependency freshness promotion target drift (9 days, run 49737667969, #687). The official index lists v26.15.0 (LTS Lithium, security release) as the newest LTS. The linux-x64 archive SHA-256 a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0 matches SHASUMS256.txt (https://nodejs.org/dist/v26.15.0/).",
       "requiresFleetRollout": true,
       "rolloutNote": "Baked into the worker image and used by setup-node in CI; ships with the next worker image release."
+    },
+    {
+      "dependency": "actions-runner",
+      "from": "2.339.0",
+      "to": "2.339.1",
+      "reviewedAt": "2026-12-16T14:56:00.0000000Z",
+      "cycle": "2026-12-16",
+      "decision": "bump",
+      "rationale": "Release freshness gate critical hard fail on v0.1.43 (run 49825337281) after GitHub published actions/runner v2.339.1 at 2026-12-16T14:41:58Z. OCI index digest sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f and linux/amd64 digest sha256:f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7 come from docker buildx imagetools inspect of ghcr.io/actions/actions-runner:2.339.1. Release linux-x64 archive SHA-256 54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f matches the GitHub release asset digest (https://github.com/actions/runner/releases/tag/v2.339.1).",
+      "requiresFleetRollout": true,
+      "rolloutNote": "Worker base image; ships with the next worker image release."
     }
   ]
 }
