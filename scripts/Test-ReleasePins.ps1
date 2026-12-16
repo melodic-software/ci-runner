@@ -8,9 +8,9 @@ $ErrorActionPreference = 'Stop'
 
 $dependencies = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'release\dependencies.json') | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'ReleasePinSources.ps1')
-foreach ($retired in @('runner', 'githubActions', 'zizmor')) {
+foreach ($retired in @('runner', 'githubActions', 'zizmor', 'actionlint')) {
     if ($dependencies.PSObject.Properties.Name -contains $retired) {
-        throw "release/dependencies.json must not record $retired; runner and githubActions are read from Dockerfile and workflow uses: lines (scripts/ReleasePinSources.ps1), and zizmor is pinned in melodic-software/ci-workflows .github/actions/zizmor/action.yml"
+        throw "release/dependencies.json must not record $retired; runner and githubActions are read from Dockerfile and workflow uses: lines (scripts/ReleasePinSources.ps1), and zizmor/actionlint are pinned in melodic-software/ci-workflows .github/actions/{zizmor,actionlint}/action.yml"
     }
 }
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
@@ -159,6 +159,7 @@ foreach ($required in @(
         'release validate --manifest',
         'run: bash .github/scripts/verify-existing-release.sh',
         'release-transaction.cjs reconcile',
+        'uses: melodic-software/ci-workflows/.github/actions/actionlint@main',
         'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
         'persona: pedantic')) {
     if (-not $workflowText.Contains($required)) {
@@ -305,7 +306,6 @@ foreach ($pin in $dependencies.repositoryPins) {
 $observedReusableWorkflows = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $observedRepositoryPins = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $toolPins = @{
-    actionlint = "github.com/rhysd/actionlint/cmd/actionlint@v$($dependencies.actionlint.version)"
     govulncheck = "golang.org/x/vuln/cmd/govulncheck@v$($dependencies.govulncheck.version)"
     syft = "$($dependencies.syft.image)@$($dependencies.syft.digest)"
     node = "node-version: $($dependencies.node.version)"
