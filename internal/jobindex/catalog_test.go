@@ -788,20 +788,28 @@ func TestLockScopeIsolatesJobIndexFromStateStore(t *testing.T) {
 
 func TestRecordSucceededClassifiesExplicitSuccessesOnly(t *testing.T) {
 	t.Parallel()
-	for result, want := range map[string]bool{
-		"succeeded": true,
-		"Succeeded": true,
-		"success":   true,
-		" SUCCESS ": true,
-		"failed":    false,
-		"failure":   false,
-		"canceled":  false,
-		"cancelled": false,
-		"skipped":   false,
-		"":          false,
-	} {
-		if got := (Record{Result: result}).Succeeded(); got != want {
-			t.Errorf("Record{Result: %q}.Succeeded() = %v, want %v", result, got, want)
+	cases := []struct {
+		result string
+		want   bool
+	}{
+		{"succeeded", true},
+		{"Succeeded", true},
+		{"success", true},
+		{" SUCCESS ", true},
+		{"failed", false},
+		{"failure", false},
+		{"canceled", false},
+		{"cancelled", false},
+		{"skipped", false},
+		{"", false},
+	}
+	var mismatches []string
+	for _, tc := range cases {
+		if got := (Record{Result: tc.result}).Succeeded(); got != tc.want {
+			mismatches = append(mismatches, fmt.Sprintf("%q: got %v, want %v", tc.result, got, tc.want))
 		}
+	}
+	if len(mismatches) > 0 {
+		t.Fatalf("unexpected Succeeded() classifications: %v", mismatches)
 	}
 }
