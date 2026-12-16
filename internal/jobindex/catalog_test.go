@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	statefs "github.com/melodic-software/ci-runner/internal/state/fs"
 )
 
 type legacyRecord struct {
@@ -516,7 +518,7 @@ func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
 	live := Record{PoolID: "org", RunnerName: "runner-live", JobID: "job-live", JobStartedAt: now, UpdatedAt: now}
 	catalog.Records = append(catalog.Records, live)
 	Sort(&catalog)
-	if encoded, err := json.MarshalIndent(catalog, "", "  "); err != nil {
+	if encoded, err := encodeCatalog(catalog); err != nil {
 		t.Fatal(err)
 	} else if len(encoded) <= maximumJobState {
 		t.Fatalf("fixture must exceed the save cap, got %d bytes", len(encoded))
@@ -581,7 +583,7 @@ func TestSaveCompactsOldestCompletedRecordsWhenNoTombstonesRemain(t *testing.T) 
 	}
 	catalog.Records = append(catalog.Records, open, active, finalizedActive)
 	Sort(&catalog)
-	if encoded, err := json.MarshalIndent(catalog, "", "  "); err != nil {
+	if encoded, err := encodeCatalog(catalog); err != nil {
 		t.Fatal(err)
 	} else if len(encoded) <= maximumJobState {
 		t.Fatalf("fixture must exceed the save cap, got %d bytes", len(encoded))
@@ -701,4 +703,105 @@ func newFileStoreWithDependencies(t *testing.T, directory string, locker *testLo
 		t.Fatal(err)
 	}
 	return store
+}
+
+func TestSaveWritesCompactJSONReadableByStrictSchemaV1Decoder(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	store := newFileStoreForTest(t, directory)
+	assignedAt := time.Unix(400, 0).UTC()
+	if _, err := store.Upsert(context.Background(), Patch{
+		PoolID: "org", RunnerName: "runner-compact", JobID: "job-1",
+		Result: "Succeeded", RunnerAssignedAt: assignedAt,
+		JobStartedAt: assignedAt.Add(time.Second), CompletedAt: assignedAt.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{jobsFilename, assignTimesFilename} {
+		raw, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+			t.Fatalf("%s must end with a single newline", name)
+		}
+		if bytes.Contains(raw, []byte("\n  ")) {
+			t.Fatalf("%s contains pretty-print indentation; want compact JSON:\n%s", name, raw)
+		}
+	}
+	rawCatalog, err := os.ReadFile(filepath.Join(directory, jobsFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy struct {
+		SchemaVersion int            `json:"schemaVersion"`
+		Records       []legacyRecord `json:"records"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(rawCatalog))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&legacy); err != nil {
+		t.Fatalf("strict schema v1 decode failed: %v", err)
+	}
+	if legacy.SchemaVersion != SchemaVersion || len(legacy.Records) != 1 || legacy.Records[0].RunnerName != "runner-compact" {
+		t.Fatalf("decoded legacy catalog = %+v", legacy)
+	}
+	reloaded, err := store.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Records) != 1 || reloaded.Records[0].RunnerAssignedAt == nil || !reloaded.Records[0].RunnerAssignedAt.Equal(assignedAt) {
+		t.Fatalf("reloaded records = %+v, want hydrated RunnerAssignedAt=%v", reloaded.Records, assignedAt)
+	}
+}
+
+func TestLockScopeIsolatesJobIndexFromStateStore(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	jobScope := LockScope(stateDir)
+	if jobScope == filepath.Clean(stateDir) {
+		t.Fatalf("LockScope(%q) = %q, must differ from state store scope", stateDir, jobScope)
+	}
+	stateLocker, err := statefs.NewPlatformLocker(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobLocker, err := statefs.NewPlatformLocker(jobScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlockState, err := stateLocker.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unlockState() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	unlockJobs, err := jobLocker.Lock(ctx)
+	if err != nil {
+		t.Fatalf("holding state store lock blocked job index lock: %v", err)
+	}
+	if err := unlockJobs(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecordSucceededClassifiesExplicitSuccessesOnly(t *testing.T) {
+	t.Parallel()
+	for result, want := range map[string]bool{
+		"succeeded": true,
+		"Succeeded": true,
+		"success":   true,
+		" SUCCESS ": true,
+		"failed":    false,
+		"failure":   false,
+		"canceled":  false,
+		"cancelled": false,
+		"skipped":   false,
+		"":          false,
+	} {
+		if got := (Record{Result: result}).Succeeded(); got != want {
+			t.Errorf("Record{Result: %q}.Succeeded() = %v, want %v", result, got, want)
+		}
+	}
 }

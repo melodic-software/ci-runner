@@ -249,29 +249,48 @@ func (r *Runtime) Close() error {
 	return r.close()
 }
 
-func (r *Runtime) List(ctx context.Context) ([]model.Worker, error) {
+var _ controller.WorkerInventoryLister = (*Runtime)(nil)
+
+func (r *Runtime) listContainers(ctx context.Context) ([]model.Worker, []ArtifactMetadata, error) {
 	if err := r.validateEngine(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	filters := make(client.Filters).Add("label", managedLabel+"=true", hostLabel+"="+r.opts.HostID)
 	result, err := r.engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
 	if err != nil {
-		return nil, fmt.Errorf("list managed worker containers: %w", err)
+		return nil, nil, fmt.Errorf("list managed worker containers: %w", err)
 	}
 	workers := make([]model.Worker, 0, len(result.Items))
 	adopted := make([]ArtifactMetadata, 0, len(result.Items))
 	for _, item := range result.Items {
 		worker, inspectErr := r.workerFromContainer(ctx, item.ID, item.Labels, string(item.State), item.Created)
 		if inspectErr != nil {
-			r.opts.OnError(inspectErr)
+			if ctx.Err() == nil {
+				r.opts.OnError(inspectErr)
+			}
 			worker.State = model.WorkerStarting
 		}
 		workers = append(workers, worker)
 		adopted = append(adopted, metadataFromLabels(item.ID, item.Labels))
 	}
+	return workers, adopted, nil
+}
+
+func (r *Runtime) ListSnapshot(ctx context.Context) ([]model.Worker, error) {
+	workers, _, err := r.listContainers(ctx)
+	return workers, err
+}
+
+func (r *Runtime) List(ctx context.Context) ([]model.Worker, error) {
+	workers, adopted, err := r.listContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if err := r.opts.Artifacts.AdoptAndCleanup(ctx, adopted); err != nil {
 		err = fmt.Errorf("adopt workers before artifact cleanup: %w", err)
-		r.opts.OnError(err)
+		if ctx.Err() == nil {
+			r.opts.OnError(err)
+		}
 		return nil, err
 	}
 	for _, metadata := range adopted {

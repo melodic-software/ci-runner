@@ -2,7 +2,6 @@ package jobindex
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,7 +65,7 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 	}
 	catalog.Records = append(catalog.Records, open, active, finalizedActive)
 	Sort(&catalog)
-	if encoded, err := json.MarshalIndent(catalog, "", "  "); err != nil {
+	if encoded, err := encodeCatalog(catalog); err != nil {
 		t.Fatal(err)
 	} else if len(encoded) <= maximumJobState {
 		t.Fatalf("fixture must exceed the save cap, got %d bytes", len(encoded))

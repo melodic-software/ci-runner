@@ -53,6 +53,14 @@ type WorkerRuntime interface {
 	RemoveIfIdle(context.Context, string) (bool, error)
 }
 
+// WorkerInventoryLister is an optional read-only inventory path for callers
+// (such as poll-cadence watches and mid-step refreshes) that only need current
+// managed worker state without running artifact adoption, retention cleanup, or
+// finalizer startup.
+type WorkerInventoryLister interface {
+	ListSnapshot(context.Context) ([]model.Worker, error)
+}
+
 type DesktopManager interface {
 	Status(context.Context) (model.DesktopStatus, error)
 	Start(context.Context, time.Duration) error

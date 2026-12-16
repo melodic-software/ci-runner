@@ -171,7 +171,7 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 			if resourceErr != nil {
 				observationSources = append(observationSources, "resources")
 			}
-			workers, workerErr := r.deps.Workers.List(ctx)
+			workers, workerErr := r.listWorkerSnapshot(ctx)
 			if workerErr != nil {
 				observationSources = append(observationSources, "workers")
 			} else {

@@ -33,6 +33,13 @@ type AccessController interface {
 	Verify(string) error
 }
 
+// LockScope returns the platform-locker scope dedicated to the durable job
+// index inside stateDirectory so jobs.json writes do not serialize against
+// observed.json and desired.json checkpoints in the same directory.
+func LockScope(stateDirectory string) string {
+	return filepath.Join(filepath.Clean(stateDirectory), jobsFilename)
+}
+
 func NewFileStore(directory string, locker statefs.Locker, acl AccessController) (*FileStore, error) {
 	if !filepath.IsAbs(directory) || locker == nil || acl == nil {
 		return nil, errors.New("job index requires an absolute state directory, locker, and access controller")
@@ -367,7 +374,7 @@ func encodeWithinCapacity(catalog *Catalog) ([]byte, []Record, error) {
 }
 
 func encodeCatalog(catalog Catalog) ([]byte, error) {
-	encoded, err := json.MarshalIndent(catalog, "", "  ")
+	encoded, err := json.Marshal(catalog)
 	if err != nil {
 		return nil, fmt.Errorf("encode jobs.json: %w", err)
 	}

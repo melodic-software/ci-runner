@@ -14,9 +14,9 @@ type LockWaitClass string
 
 const (
 	// LockWaitInProcess is the per-scope token that serializes every in-process
-	// user of one state scope. bootstrap.go and controller_main.go each share a
-	// single locker between the state store and the jobs index, so this stage
-	// is contended by the controller's own concurrent state work.
+	// user of one state scope. The state store and jobs index use distinct
+	// scopes, so this stage is contended only by concurrent work on the same
+	// store inside this process.
 	LockWaitInProcess LockWaitClass = "in-process-token"
 	// LockWaitWin32Mutex is the named Win32 mutex that serializes across
 	// processes on the host. Only the Windows locker reaches this stage; a

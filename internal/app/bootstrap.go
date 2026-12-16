@@ -67,7 +67,12 @@ func RunMain(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		writef(errOut, "create state store: %v\n", err)
 		return ExitInvalidConfig
 	}
-	jobs, err := jobindex.NewFileStore(cfg.Paths.State, locker, acl)
+	jobLocker, err := statefs.NewPlatformLocker(jobindex.LockScope(cfg.Paths.State))
+	if err != nil {
+		writef(errOut, "create job index mutex: %v\n", err)
+		return ExitInvalidConfig
+	}
+	jobs, err := jobindex.NewFileStore(cfg.Paths.State, jobLocker, acl)
 	if err != nil {
 		writef(errOut, "create job index: %v\n", err)
 		return ExitInvalidConfig
