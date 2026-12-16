@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-12T00:00:00.0000000Z",
+  "resolvedAt": "2026-12-16T00:00:00.0000000Z",
   "go": {
     "version": "1.27.5",
     "source": "https://go.dev/dl/?mode=json"
   },
   "node": {
-    "version": "26.14.0",
-    "linuxX64ArchiveSha256": "a7fa9204c3f21869de0e3e6658ad8fbd119ade99de373d5791c3b72a7f34341c",
-    "source": "https://nodejs.org/dist/v26.14.0/"
+    "version": "26.15.0",
+    "linuxX64ArchiveSha256": "a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0",
+    "source": "https://nodejs.org/dist/v26.15.0/"
   },
   "buildx": {
     "version": "0.39.1",

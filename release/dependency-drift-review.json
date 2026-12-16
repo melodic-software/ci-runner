@@ -195,6 +195,17 @@
       "rationale": "Go 1.27.5 fixes stdlib vulnerabilities GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052 flagged as reachable by PR Run Checks Go / Govulncheck on PR #683 (https://go.dev/dl/).",
       "requiresFleetRollout": false,
       "rolloutNote": "Controller build toolchain only; ships with the next controller release."
+    },
+    {
+      "dependency": "node-lts",
+      "from": "26.14.0",
+      "to": "26.15.0",
+      "reviewedAt": "2026-12-16T00:00:00.0000000Z",
+      "cycle": "2026-12-16",
+      "decision": "bump",
+      "rationale": "Scheduled dependency freshness promotion target drift (9 days, run 49737667969, #687). The official index lists v26.15.0 (LTS Lithium, security release) as the newest LTS. The linux-x64 archive SHA-256 a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0 matches SHASUMS256.txt (https://nodejs.org/dist/v26.15.0/).",
+      "requiresFleetRollout": true,
+      "rolloutNote": "Baked into the worker image and used by setup-node in CI; ships with the next worker image release."
     }
   ]
 }
