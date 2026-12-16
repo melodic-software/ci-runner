@@ -1231,6 +1231,9 @@ func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.Desire
 		case <-ticker.C:
 			if !forcedZero {
 				latestDesired, err := r.deps.State.LoadDesired(ctx)
+				if ctx.Err() != nil {
+					return
+				}
 				if errors.Is(err, statepkg.ErrNotFound) {
 					latestDesired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}
 					err = nil
@@ -1242,6 +1245,9 @@ func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.Desire
 			}
 			if !forcedZero && r.config.Power.Policy == config.PowerACOnly {
 				latestPower, err := r.deps.Power.Snapshot(ctx)
+				if ctx.Err() != nil {
+					return
+				}
 				if err != nil || latestPower.ACConnected != power.ACConnected {
 					cancel(errReconcileInputsChanged)
 					return
