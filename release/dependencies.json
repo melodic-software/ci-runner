@@ -52,10 +52,6 @@
     "version": "1.10.0",
     "source": "https://proxy.golang.org/golang.org/x/vuln/@v/v1.10.0.info"
   },
-  "actionlint": {
-    "version": "1.7.12",
-    "source": "https://github.com/rhysd/actionlint/releases/tag/v1.7.12"
-  },
   "syft": {
     "version": "1.57.2",
     "image": "ghcr.io/anchore/syft:v1.57.2",

@@ -101,6 +101,17 @@ test("re-adding a retired zizmor pin to release/dependencies.json fails", () => 
   assert.match(result.stderr + result.stdout, /release\/dependencies\.json must not record zizmor/u);
 });
 
+test("re-adding a retired actionlint pin to release/dependencies.json fails", () => {
+  const result = checkPins((root) => {
+    const manifestPath = join(root, "release", "dependencies.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    manifest.actionlint = {version: "1.7.12", source: "https://github.com/rhysd/actionlint/releases/tag/v1.7.12"};
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr + result.stdout, /release\/dependencies\.json must not record actionlint/u);
+});
+
 test("a Dockerfile NODE_SHA256 mismatch against release/dependencies.json fails", () => {
   const result = checkPins((root) => {
     const manifestPath = join(root, "release", "dependencies.json");

@@ -100,7 +100,7 @@ jobs:
         run: node --test .github/scripts/*.test.cjs
 
       - name: Lint workflow syntax and shell
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color
+        uses: melodic-software/ci-workflows/.github/actions/actionlint@main
 
       - name: Check out the standards zizmor config
         id: standards

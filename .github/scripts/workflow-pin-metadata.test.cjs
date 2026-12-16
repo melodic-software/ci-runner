@@ -25,6 +25,7 @@ const expectedCiWorkflowsCallers = [
   ["pr-require-checks.yml", ".github/workflows/pr-audit-workflows.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-run-checks-go.yml"],
   ["pr-require-checks.yml", ".github/workflows/run-checks.yml"],
+  ["release-publish-image.yml", ".github/actions/actionlint"],
   ["release-publish-image.yml", ".github/actions/download-standards"],
   ["release-publish-image.yml", ".github/actions/zizmor"],
 ];

@@ -254,16 +254,6 @@ foreach ($action in $githubActions) {
         ([DateTimeOffset]$pinnedActionRelease.published_at) $pinnedActionRelease.html_url
 }
 
-foreach ($tool in @(
-    @{ Name = 'actionlint'; Repository = 'rhysd/actionlint'; Pinned = $dependencies.actionlint.version }
-)) {
-    $releases = Get-GitHubReleases $tool.Repository
-    $latest = Get-LatestRelease $releases
-    $pendingDate = Get-FirstUnadoptedReleaseDate $releases $tool.Pinned
-    $driftDate = if ($pendingDate) { $pendingDate } else { [DateTimeOffset]$latest.published_at }
-    Add-Drift $tool.Name $tool.Pinned $latest.tag_name.TrimStart('v') $driftDate $latest.html_url
-}
-
 $syftReleases = Get-GitHubReleases 'anchore/syft'
 $syft = Get-LatestRelease $syftReleases
 $syftPendingDate = Get-FirstUnadoptedReleaseDate $syftReleases $dependencies.syft.version
