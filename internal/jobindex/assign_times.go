@@ -126,7 +126,7 @@ func saveAssignTimesUnlocked(directory string, acl AccessController, catalog Cat
 		}
 		return nil
 	}
-	encoded, err := json.MarshalIndent(times, "", "  ")
+	encoded, err := json.Marshal(times)
 	if err != nil {
 		return fmt.Errorf("encode assign-times sidecar: %w", err)
 	}

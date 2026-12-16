@@ -878,6 +878,222 @@ func (a *recordingArtifactACL) wasHardened(path string) bool {
 	return a.hardened[filepath.Clean(path)]
 }
 
+type scriptedLoadJobStore struct {
+	jobindex.Store
+	loads     int
+	failLoads map[int]error
+}
+
+func (s *scriptedLoadJobStore) Load(ctx context.Context) (jobindex.Catalog, error) {
+	s.loads++
+	if err, ok := s.failLoads[s.loads]; ok {
+		return jobindex.Catalog{}, err
+	}
+	return s.Store.Load(ctx)
+}
+
+func TestCanceledCleanupDoesNotAdvanceScheduleAndRetriesImmediately(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	baseStore := newTestJobStore(t, filepath.Join(root, "state"))
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	store := &scriptedLoadJobStore{
+		Store:     baseStore,
+		failLoads: map[int]error{2: context.Canceled},
+	}
+	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
+		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
+		Retention: 24 * time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: 24 * time.Hour,
+	})
+	sink.now = func() time.Time { return now }
+	expiredPath := filepath.Join(root, "logs", "expired.log")
+	if err := os.WriteFile(expiredPath, []byte("expired"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	if _, err := baseStore.Upsert(context.Background(), jobindex.Patch{
+		PoolID: "org", RunnerName: "expired", ContainerID: "container-expired",
+		LogPath: expiredPath, FinalizedAt: now.Add(-48 * time.Hour), Open: &closed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sink.AdoptAndCleanup(context.Background(), nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first sweep error = %v, want context.Canceled", err)
+	}
+	if _, err := os.Stat(expiredPath); err != nil {
+		t.Fatalf("expired artifact disappeared despite canceled cleanup: %v", err)
+	}
+
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatalf("immediate retry after cancellation = %v", err)
+	}
+	if _, err := os.Stat(expiredPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired artifact still exists after immediate retry: %v", err)
+	}
+}
+
+func TestFailedCleanupRetriesAfterBoundedBackoffInsteadOfFullCleanupEvery(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	baseStore := newTestJobStore(t, filepath.Join(root, "state"))
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	transientErr := errors.New("temporary disk error")
+	store := &scriptedLoadJobStore{
+		Store:     baseStore,
+		failLoads: map[int]error{2: transientErr},
+	}
+	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
+		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
+		Retention: 24 * time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: 24 * time.Hour,
+	})
+	sink.now = func() time.Time { return now }
+	expiredPath := filepath.Join(root, "logs", "expired.log")
+	if err := os.WriteFile(expiredPath, []byte("expired"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	if _, err := baseStore.Upsert(context.Background(), jobindex.Patch{
+		PoolID: "org", RunnerName: "expired", ContainerID: "container-expired",
+		LogPath: expiredPath, FinalizedAt: now.Add(-48 * time.Hour), Open: &closed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sink.AdoptAndCleanup(context.Background(), nil); !errors.Is(err, transientErr) {
+		t.Fatalf("first sweep error = %v, want transient error", err)
+	}
+
+	now = now.Add(failedCleanupRetryDelay - time.Minute)
+	beforeBackoffLoads := store.loads
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatalf("tick inside retry backoff = %v", err)
+	}
+	if store.loads-beforeBackoffLoads != 1 {
+		t.Fatalf("loads inside backoff = %d, want adoption only (1)", store.loads-beforeBackoffLoads)
+	}
+
+	now = now.Add(time.Minute)
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatalf("retry at backoff boundary = %v", err)
+	}
+	if _, err := os.Stat(expiredPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired artifact was not cleaned up after backoff retry: %v", err)
+	}
+
+	now = now.Add(failedCleanupRetryDelay)
+	afterSuccessLoads := store.loads
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatalf("tick after successful sweep = %v", err)
+	}
+	if store.loads-afterSuccessLoads != 1 {
+		t.Fatalf("loads after successful sweep = %d, want adoption only (1)", store.loads-afterSuccessLoads)
+	}
+}
+
+func TestTotalCapEvictsSucceededArtifactsBeforeNonSucceeded(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := newTestJobStore(t, filepath.Join(root, "state"))
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
+		MaxFileSizeBytes: 10, RawDiagnosticMaxInputBytes: 20,
+		Retention: 24 * time.Hour, TotalCapBytes: 25, CleanupEvery: time.Nanosecond,
+	})
+	sink.now = func() time.Time { return now }
+
+	closed := false
+	entries := []struct {
+		name   string
+		result string
+		age    time.Duration
+	}{
+		{name: "old-failed", result: "failed", age: 4 * time.Hour},
+		{name: "old-canceled", result: "canceled", age: 3 * time.Hour},
+		{name: "newer-succeeded", result: "Succeeded", age: 2 * time.Hour},
+		{name: "newest-success", result: "success", age: 1 * time.Hour},
+	}
+	paths := make(map[string]string, len(entries))
+	for index, entry := range entries {
+		path := filepath.Join(root, "logs", entry.name+".log")
+		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths[entry.name] = path
+		if _, err := store.Upsert(context.Background(), jobindex.Patch{
+			PoolID: "org", RunnerName: entry.name, ContainerID: "container-" + entry.name,
+			Result: entry.result, LogPath: path, FinalizedAt: now.Add(-entry.age), Open: &closed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, evicted := range []string{"newer-succeeded", "newest-success"} {
+		if _, err := os.Stat(paths[evicted]); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("succeeded artifact %q was not evicted under cap pressure: %v", evicted, err)
+		}
+	}
+	for _, kept := range []string{"old-failed", "old-canceled"} {
+		if _, err := os.Stat(paths[kept]); err != nil {
+			t.Fatalf("non-succeeded artifact %q was evicted before succeeded artifacts: %v", kept, err)
+		}
+	}
+}
+
+func TestTotalCapStillEvictsExpiredFailuresAndFallsBackToNonSucceededOverCap(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := newTestJobStore(t, filepath.Join(root, "state"))
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
+		MaxFileSizeBytes: 10, RawDiagnosticMaxInputBytes: 20,
+		Retention: 24 * time.Hour, TotalCapBytes: 15, CleanupEvery: time.Nanosecond,
+	})
+	sink.now = func() time.Time { return now }
+
+	closed := false
+	entries := []struct {
+		name   string
+		result string
+		age    time.Duration
+	}{
+		{name: "expired-failed", result: "failed", age: 30 * time.Hour},
+		{name: "older-failed", result: "failed", age: 3 * time.Hour},
+		{name: "middle-unknown", result: "", age: 2 * time.Hour},
+		{name: "newer-failed", result: "failed", age: 1 * time.Hour},
+		{name: "recent-succeeded", result: "succeeded", age: 30 * time.Minute},
+	}
+	paths := make(map[string]string, len(entries))
+	for index, entry := range entries {
+		path := filepath.Join(root, "logs", entry.name+".log")
+		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths[entry.name] = path
+		if _, err := store.Upsert(context.Background(), jobindex.Patch{
+			PoolID: "org", RunnerName: entry.name, ContainerID: "container-" + entry.name,
+			Result: entry.result, LogPath: path, FinalizedAt: now.Add(-entry.age), Open: &closed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, evicted := range []string{"expired-failed", "recent-succeeded", "older-failed", "middle-unknown"} {
+		if _, err := os.Stat(paths[evicted]); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("artifact %q should have been evicted: %v", evicted, err)
+		}
+	}
+	if _, err := os.Stat(paths["newer-failed"]); err != nil {
+		t.Fatalf("newest non-expired failure was evicted past cap floor: %v", err)
+	}
+}
+
 func (a *recordingArtifactACL) wasVerified(path string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

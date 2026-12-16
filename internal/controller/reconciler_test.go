@@ -3655,3 +3655,70 @@ func (s *cancellingStateStore) observedSaves() (attempted, attached int) {
 	defer s.mu.Unlock()
 	return s.attempted, s.attached
 }
+
+type snapshotTrackingRuntime struct {
+	*testRuntime
+	mu            sync.Mutex
+	fullLists     int
+	snapshotLists int
+}
+
+func (r *snapshotTrackingRuntime) List(ctx context.Context) ([]model.Worker, error) {
+	r.mu.Lock()
+	r.fullLists++
+	r.mu.Unlock()
+	return r.testRuntime.List(ctx)
+}
+
+func (r *snapshotTrackingRuntime) ListSnapshot(ctx context.Context) ([]model.Worker, error) {
+	r.mu.Lock()
+	r.snapshotLists++
+	r.mu.Unlock()
+	return r.testRuntime.List(ctx)
+}
+
+func (r *snapshotTrackingRuntime) counts() (full, snapshots int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fullLists, r.snapshotLists
+}
+
+type delayedStatisticsScaleSets struct {
+	ScaleSetClient
+	delay time.Duration
+}
+
+func (s delayedStatisticsScaleSets) Statistics(ctx context.Context, identity scaleset.Identity, advertisedCapacity int) (scaleset.Statistics, error) {
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return scaleset.Statistics{}, ctx.Err()
+	case <-timer.C:
+	}
+	return s.ScaleSetClient.Statistics(ctx, identity, advertisedCapacity)
+}
+
+func TestPollCadenceAndRefreshesUseListSnapshotInsteadOfFullList(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		harness := newHarness(t, model.ModeEnabled)
+		tracker := &snapshotTrackingRuntime{testRuntime: harness.runtime}
+		harness.controller.deps.Workers = tracker
+		harness.controller.deps.ScaleSets = delayedStatisticsScaleSets{
+			ScaleSetClient: harness.scaleSets,
+			delay:          2*harness.controller.config.Controller.ReconcileInterval.Duration + time.Second,
+		}
+
+		if _, err := harness.controller.Step(context.Background()); err != nil {
+			t.Fatalf("Step error = %v", err)
+		}
+		fullLists, snapshotLists := tracker.counts()
+		if fullLists != 1 {
+			t.Fatalf("full List calls = %d, want 1 (step start only)", fullLists)
+		}
+		if snapshotLists < 3 {
+			t.Fatalf("ListSnapshot calls = %d, want at least 3 (poll cadence ticks + post-poll/final refreshes)", snapshotLists)
+		}
+	})
+}

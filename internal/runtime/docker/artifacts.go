@@ -21,7 +21,10 @@ import (
 
 var ErrArtifactTooLarge = errors.New("worker artifact exceeds configured size limit")
 
-const truncationMarker = "\n[ci-runner: worker output truncated at configured diagnostics.maxFileSize]\n"
+const (
+	truncationMarker        = "\n[ci-runner: worker output truncated at configured diagnostics.maxFileSize]\n"
+	failedCleanupRetryDelay = 15 * time.Minute
+)
 
 type ArtifactMetadata struct {
 	ContainerID  string
@@ -59,9 +62,10 @@ type FileArtifactSink struct {
 	jobs                jobindex.Store
 	acl                 jobindex.AccessController
 	policy              ArtifactPolicy
+	now                 func() time.Time
 
 	mu            sync.Mutex
-	lastCleanupAt time.Time
+	nextCleanupAt time.Time
 }
 
 func NewFileArtifactSink(logDirectory, diagnosticDirectory string, jobs jobindex.Store, acl jobindex.AccessController, policy ArtifactPolicy) (*FileArtifactSink, error) {
@@ -90,6 +94,7 @@ func NewFileArtifactSink(logDirectory, diagnosticDirectory string, jobs jobindex
 	return &FileArtifactSink{
 		logDirectory: logDirectory, diagnosticDirectory: diagnosticDirectory,
 		jobs: jobs, acl: acl, policy: policy,
+		now: func() time.Time { return time.Now().UTC() },
 	}, nil
 }
 
@@ -310,25 +315,47 @@ func (s *FileArtifactSink) Finalize(ctx context.Context, metadata ArtifactMetada
 	return nil
 }
 
+func (s *FileArtifactSink) currentTime() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *FileArtifactSink) recordCleanupAttempt(ctx context.Context, now time.Time, err error) {
+	if err != nil && isContextTermination(ctx, err) {
+		return
+	}
+	delay := s.policy.CleanupEvery
+	if err != nil {
+		delay = min(delay, failedCleanupRetryDelay)
+	}
+	s.mu.Lock()
+	s.nextCleanupAt = now.Add(delay)
+	s.mu.Unlock()
+}
+
+func isContextTermination(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []ArtifactMetadata) error {
 	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now := s.currentTime()
 	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	due := s.lastCleanupAt.IsZero() || now.Sub(s.lastCleanupAt) >= s.policy.CleanupEvery
+	due := s.nextCleanupAt.IsZero() || !now.Before(s.nextCleanupAt)
 	s.mu.Unlock()
 	if !due {
 		return nil
 	}
 	err = s.cleanup(ctx, adopted, now)
-	s.mu.Lock()
-	s.lastCleanupAt = now
-	s.mu.Unlock()
+	s.recordCleanupAttempt(ctx, now, err)
 	return err
 }
 
@@ -340,16 +367,14 @@ func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMet
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now := s.currentTime()
 	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
 		return err
 	}
 	if err := s.cleanup(ctx, adopted, now); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.lastCleanupAt = now
-	s.mu.Unlock()
+	s.recordCleanupAttempt(ctx, now, nil)
 	return nil
 }
 
@@ -362,7 +387,7 @@ func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactM
 	for index, record := range catalog.Records {
 		indexes[record.PoolID+"\x00"+record.RunnerName] = index
 	}
-	now := time.Now().UTC()
+	now := s.currentTime()
 	adoptedIDs := make(map[string]struct{}, len(adopted))
 	for _, metadata := range adopted {
 		adoptedIDs[metadata.ContainerID] = struct{}{}
@@ -420,6 +445,26 @@ type artifactCleanupCandidate struct {
 	size         uint64
 }
 
+func cleanupCandidateTier(record jobindex.Record, now time.Time, retention time.Duration) int {
+	if now.Sub(record.FinalizedAt) >= retention {
+		return 0
+	}
+	if record.Succeeded() {
+		return 1
+	}
+	return 2
+}
+
+func compareCleanupCandidates(a, b artifactCleanupCandidate, now time.Time, retention time.Duration) int {
+	if tierA, tierB := cleanupCandidateTier(a.record, now, retention), cleanupCandidateTier(b.record, now, retention); tierA != tierB {
+		return tierA - tierB
+	}
+	if !a.record.FinalizedAt.Equal(b.record.FinalizedAt) {
+		return a.record.FinalizedAt.Compare(b.record.FinalizedAt)
+	}
+	return a.record.UpdatedAt.Compare(b.record.UpdatedAt)
+}
+
 func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetadata, now time.Time) error {
 	adoptedIDs := make(map[string]struct{}, len(adopted))
 	for _, metadata := range adopted {
@@ -459,10 +504,7 @@ func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetada
 		}
 	}
 	slices.SortFunc(candidates, func(a, b artifactCleanupCandidate) int {
-		if !a.record.FinalizedAt.Equal(b.record.FinalizedAt) {
-			return a.record.FinalizedAt.Compare(b.record.FinalizedAt)
-		}
-		return a.record.UpdatedAt.Compare(b.record.UpdatedAt)
+		return compareCleanupCandidates(a, b, now, s.policy.Retention)
 	})
 
 	cleanupErrors = append(cleanupErrors, s.runArtifactSweeps(ctx, referenced, candidates, now))

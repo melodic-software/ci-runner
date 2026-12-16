@@ -2323,5 +2323,53 @@ func TestDiagnosticsCaptureDoesNotInspectWhileArchiveStreamIsOpen(t *testing.T) 
 	}
 }
 
+func TestListSnapshotListsContainersWithoutArtifactAdoptionOrWatch(t *testing.T) {
+	t.Parallel()
+	engine := newFakeEngine()
+	engine.addContainer("busy-worker", "busy", "running")
+	engine.addContainer("exited-worker", "completed", "exited")
+	sink := &memoryArtifacts{}
+	runtime := newTestRuntime(t, engine, sink)
+	defer closeRuntime(t, runtime)
+
+	workers, err := runtime.ListSnapshot(context.Background())
+	if err != nil {
+		t.Fatalf("ListSnapshot error = %v", err)
+	}
+	if len(workers) != 2 {
+		t.Fatalf("ListSnapshot returned %d workers, want 2", len(workers))
+	}
+	sink.mu.Lock()
+	events := append([]string(nil), sink.events...)
+	sink.mu.Unlock()
+	if len(events) != 0 {
+		t.Fatalf("ListSnapshot triggered artifact events %v, want none", events)
+	}
+	if watch := runtime.watchForTest("exited-worker"); watch != nil {
+		t.Fatal("ListSnapshot started a finalizer watch; only List may adopt and watch")
+	}
+}
+
+func TestListSuppressesOnErrorWhenCallerContextCanceled(t *testing.T) {
+	t.Parallel()
+	var reported []error
+	options := testOptions(&memoryArtifacts{adoptErr: context.Canceled})
+	options.OnError = func(err error) { reported = append(reported, err) }
+	runtime, err := New(newFakeEngine(), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeRuntime(t, runtime)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := runtime.List(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("List error = %v, want context.Canceled", err)
+	}
+	if len(reported) != 0 {
+		t.Fatalf("OnError reported %v on canceled context, want none", reported)
+	}
+}
+
 var _ Engine = (*fakeEngine)(nil)
 var _ client.ImagePullResponse = (*fakePull)(nil)

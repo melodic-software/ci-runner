@@ -45,6 +45,19 @@ type Record struct {
 	TombstonedAt     *time.Time `json:"tombstonedAt,omitempty"`
 }
 
+// Succeeded reports whether the record carries an explicit successful job
+// completion result. Empty, failed, canceled, or unknown results return false
+// so retention eviction treats only confirmed successes as lower-priority
+// diagnostic evidence.
+func (r Record) Succeeded() bool {
+	switch strings.ToLower(strings.TrimSpace(r.Result)) {
+	case "succeeded", "success":
+		return true
+	default:
+		return false
+	}
+}
+
 type Patch struct {
 	PoolID            string
 	RunnerName        string

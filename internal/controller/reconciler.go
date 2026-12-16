@@ -537,7 +537,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 				return ReconcileResult{}, err
 			}
 			if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-				if latest, listErr := r.deps.Workers.List(ctx); listErr != nil {
+				if latest, listErr := r.listWorkerSnapshot(ctx); listErr != nil {
 					jobStateKnown = false
 					observationFailed = true
 					prePollRefreshFailed = true
@@ -710,7 +710,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 
 	if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-		if latest, listErr := r.deps.Workers.List(ctx); listErr != nil {
+		if latest, listErr := r.listWorkerSnapshot(ctx); listErr != nil {
 			jobStateKnown = false
 			observationFailed = true
 			resources = model.ResourceSnapshot{}
@@ -895,7 +895,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		var currentWorkers []model.Worker
 		var inventoryErr error
 		if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-			currentWorkers, inventoryErr = r.deps.Workers.List(ctx)
+			currentWorkers, inventoryErr = r.listWorkerSnapshot(ctx)
 		}
 		if inventoryErr != nil {
 			record("gaming-preflight-error", "gaming shutdown was deferred because worker status could not be verified", "", true, inventoryErr)
@@ -929,7 +929,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		record("desktop-final-status-error", "final Docker Desktop status failed", "", true, statusErr)
 	}
 	if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-		if latest, listErr := r.deps.Workers.List(ctx); listErr == nil {
+		if latest, listErr := r.listWorkerSnapshot(ctx); listErr == nil {
 			if enriched, lookupErr := r.enrichWorkerJobs(ctx, latest); lookupErr != nil {
 				record("job-index-final-error", "final durable job lifecycle state could not be read", "", true, lookupErr)
 			} else {
@@ -1432,7 +1432,7 @@ func (r *Reconciler) freshStartAllowed(
 	if err != nil {
 		return false, true, err
 	}
-	workers, err := r.deps.Workers.List(ctx)
+	workers, err := r.listWorkerSnapshot(ctx)
 	if err != nil {
 		return false, true, err
 	}
@@ -1693,6 +1693,13 @@ func gamingTeardownConfirmed(targets []config.Target, pools []PoolSnapshot, ackn
 
 func mayHaveManagedWorkers(desktop model.DesktopStatus, statusKnown bool) bool {
 	return !statusKnown || desktop.DesktopRunning || desktop.EngineReachable
+}
+
+func (r *Reconciler) listWorkerSnapshot(ctx context.Context) ([]model.Worker, error) {
+	if lister, ok := r.deps.Workers.(WorkerInventoryLister); ok {
+		return lister.ListSnapshot(ctx)
+	}
+	return r.deps.Workers.List(ctx)
 }
 
 func (r *Reconciler) enrichWorkerJobs(ctx context.Context, workers []model.Worker) ([]model.Worker, error) {

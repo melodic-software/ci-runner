@@ -139,7 +139,11 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 	if err != nil {
 		return fail("state-store-error", err)
 	}
-	jobs, err := jobindex.NewFileStore(cfg.Paths.State, locker, acl)
+	jobLocker, err := statefs.NewPlatformLocker(jobindex.LockScope(cfg.Paths.State))
+	if err != nil {
+		return fail("job-index-mutex-error", err)
+	}
+	jobs, err := jobindex.NewFileStore(cfg.Paths.State, jobLocker, acl)
 	if err != nil {
 		return fail("job-index-error", err)
 	}
