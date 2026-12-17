@@ -1,7 +1,13 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const test = require("node:test");
@@ -15,7 +21,10 @@ const {
 
 const repositoryRoot = resolve(__dirname, "..", "..");
 const currentPin = parseLocalPin(
-  readFileSync(join(repositoryRoot, "scripts", "install-golangci-lint.sh"), "utf8"),
+  readFileSync(
+    join(repositoryRoot, "scripts", "install-golangci-lint.sh"),
+    "utf8",
+  ),
 );
 
 function withTempWorkflow(workflowContent, scriptVersion, fn) {
@@ -27,7 +36,10 @@ function withTempWorkflow(workflowContent, scriptVersion, fn) {
     if (scriptVersion !== undefined) {
       mkdirSync(join(dir, "scripts"), { recursive: true });
       scriptPath = join(dir, "scripts", "install-golangci-lint.sh");
-      writeFileSync(scriptPath, `#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="${scriptVersion}"\n`);
+      writeFileSync(
+        scriptPath,
+        `#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="${scriptVersion}"\n`,
+      );
     }
     return fn({ workflowPath, scriptPath });
   } finally {
@@ -50,7 +62,10 @@ function withTempRepo(files, fn) {
 }
 
 test("parseLocalPin reads the single GOLANGCI_LINT_VERSION assignment", () => {
-  assert.equal(parseLocalPin('#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n'), "9.99.0");
+  assert.equal(
+    parseLocalPin('#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n'),
+    "9.99.0",
+  );
   assert.throws(() => parseLocalPin("echo no pin\n"), /Expected exactly one/u);
 });
 
@@ -73,9 +88,11 @@ test("parseCiWorkflowPin reads consistent GOLANGCI_LINT_VERSION lines and reject
 test("checkNoDuplicatePins rejects missing script references and duplicate pins in any tracked file", () => {
   withTempRepo(
     {
-      ".cursor/environment.json": '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
+      ".cursor/environment.json":
+        '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
       "AGENTS.md": "Run `bash ./scripts/install-golangci-lint.sh`.\n",
-      "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
+      "scripts/install-golangci-lint.sh":
+        '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "README.md": "Use the install script.\n",
     },
     (dir) => {
@@ -98,7 +115,8 @@ test("checkNoDuplicatePins rejects missing script references and duplicate pins 
 
   withTempRepo(
     {
-      ".cursor/environment.json": '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
+      ".cursor/environment.json":
+        '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
       "AGENTS.md": "Run golangci-lint.\n",
     },
     (dir) => {
@@ -111,9 +129,11 @@ test("checkNoDuplicatePins rejects missing script references and duplicate pins 
 
   withTempRepo(
     {
-      ".cursor/environment.json": '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
+      ".cursor/environment.json":
+        '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
       "AGENTS.md": "Run `bash ./scripts/install-golangci-lint.sh`.\n",
-      "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
+      "scripts/install-golangci-lint.sh":
+        '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "docs/lint.md": `go install github.com/golangci/${"golangci-lint/v2/cmd/golangci-lint"}@${"v9.99.0"}\n`,
     },
     (dir) => {
@@ -126,9 +146,11 @@ test("checkNoDuplicatePins rejects missing script references and duplicate pins 
 
   withTempRepo(
     {
-      ".cursor/environment.json": '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
+      ".cursor/environment.json":
+        '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
       "AGENTS.md": "Run `bash ./scripts/install-golangci-lint.sh`.\n",
-      "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
+      "scripts/install-golangci-lint.sh":
+        '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "README.md": `Pin ${"golangci-lint"}@${"v9.98.0"} here.\n`,
     },
     (dir) => {
@@ -158,21 +180,27 @@ test("verifyPin passes when local script matches workflow pin", async () => {
 test("verifyPin fails on a deliberately wrong pin", async () => {
   await withTempRepo(
     {
-      ".cursor/environment.json": '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
+      ".cursor/environment.json":
+        '{"install": "bash ./scripts/install-golangci-lint.sh"}\n',
       "AGENTS.md": "Run `bash ./scripts/install-golangci-lint.sh`.\n",
-      "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.98.0"\n',
+      "scripts/install-golangci-lint.sh":
+        '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.98.0"\n',
     },
     async (dir) => {
-      await withTempWorkflow("      GOLANGCI_LINT_VERSION: 9.99.0\n", undefined, async ({ workflowPath }) => {
-        await assert.rejects(
-          () =>
-            verifyPin({
-              repoRoot: dir,
-              ciWorkflowPath: workflowPath,
-            }),
-          /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pr-run-checks-go\.yml pins 9\.99\.0/u,
-        );
-      });
+      await withTempWorkflow(
+        "      GOLANGCI_LINT_VERSION: 9.99.0\n",
+        undefined,
+        async ({ workflowPath }) => {
+          await assert.rejects(
+            () =>
+              verifyPin({
+                repoRoot: dir,
+                ciWorkflowPath: workflowPath,
+              }),
+            /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pr-run-checks-go\.yml pins 9\.99\.0/u,
+          );
+        },
+      );
     },
   );
 });

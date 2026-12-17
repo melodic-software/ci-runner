@@ -1,10 +1,17 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} = require("node:fs");
-const {tmpdir} = require("node:os");
-const {join, resolve} = require("node:path");
-const {spawnSync} = require("node:child_process");
+const {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join, resolve } = require("node:path");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const script = resolve(__dirname, "verify-existing-release.sh");
@@ -25,7 +32,10 @@ function run(mode) {
     join(directory, "Dockerfile"),
     `FROM ghcr.io/actions/actions-runner:2.338.2@sha256:${"0".repeat(64)}\n`,
   );
-  writeShim(bin, "gh", `
+  writeShim(
+    bin,
+    "gh",
+    `
 case "\${1:-} \${2:-}" in
   "api --include")
     case "\${FAKE_GH_MODE}" in
@@ -60,17 +70,22 @@ case "\${1:-} \${2:-}" in
     fi
     ;;
   *) ;;
-esac`);
+esac`,
+  );
   writeShim(bin, "node", ":");
   writeShim(bin, "go", ":");
-  writeShim(bin, "jq", `
+  writeShim(
+    bin,
+    "jq",
+    `
 for argument in "$@"; do
   if [[ "$argument" == '.worker.digest' ]]; then
     printf 'sha256:%064d\\n' 0
     exit 0
   fi
 done
-exit 0`);
+exit 0`,
+  );
 
   const result = spawnSync(process.env.BASH || "bash", [script], {
     cwd: directory,
@@ -88,8 +103,13 @@ exit 0`);
     },
   });
   const outputs = readFileSync(output, "utf8");
-  rmSync(directory, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
-  return {...result, outputs};
+  rmSync(directory, {
+    recursive: true,
+    force: true,
+    maxRetries: 3,
+    retryDelay: 100,
+  });
+  return { ...result, outputs };
 }
 
 test("reports an absent release only for an explicit HTTP 404 status line", () => {

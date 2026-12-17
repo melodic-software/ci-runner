@@ -49,52 +49,39 @@ jobs:
       group: ${{ github.workflow }}-dispatch-${{ github.run_id }}
       cancel-in-progress: true
     if: >-
-      !cancelled()
-      && github.event_name == 'workflow_dispatch'
-      && github.ref == 'refs/heads/main'
-      && needs.verify-trigger.outputs.proceed == 'true'
+      ${{ !cancelled()
       && vars.AUTOMATION_LANES_ENABLED == 'true'
-      && vars.AUTOMATION_LANES_REPO_ENABLED == 'true'
+      && vars.AUTOMATION_LANES_REPO_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read # Verify same-repo PR metadata and head SHA for workflow_dispatch.
     outputs:
+      proceed: ${{ steps.head.outputs.proceed }}
+      pr-number: ${{ steps.head.outputs['pr-number'] }}
       head-sha: ${{ steps.head.outputs['head-sha'] }}
+      options-json: ${{ steps.head.outputs['options-json'] }}
     steps:
-      - name: Resolve PR head SHA
+      - name: Check out trusted scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.ref }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Resolve PR review trigger and head SHA
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          VERIFY_PROCEED: ${{ needs.verify-trigger.outputs.proceed }}
           PR_NUMBER: ${{ inputs['pr-number'] }}
           INPUT_HEAD_SHA: ${{ inputs['head-sha'] }}
+          INPUT_STAGE: ${{ inputs.stage }}
           REPO: ${{ github.repository }}
           REPO_ID: ${{ github.repository_id }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::pr-number must be a positive integer."
-            exit 1
-          fi
-          pr_meta="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '[.head.sha, (.head.repo.full_name // ""), ((.head.repo.id // "") | tostring)] | join("\n")')"
-          mapfile -t meta <<<"$pr_meta"
-          resolved_sha="${meta[0]:-}"
-          head_repo="${meta[1]:-}"
-          head_repo_id="${meta[2]:-}"
-          if [[ "$head_repo" != "$REPO" || "$head_repo_id" != "$REPO_ID" ]]; then
-            echo "::error::PR #$PR_NUMBER does not originate from $REPO."
-            exit 1
-          fi
-          if [[ ! "$resolved_sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Resolved head SHA for PR #$PR_NUMBER is invalid."
-            exit 1
-          fi
-          if [[ -n "$INPUT_HEAD_SHA" && "$INPUT_HEAD_SHA" != "$resolved_sha" ]]; then
-            echo "::error::Supplied head-sha does not match PR #$PR_NUMBER head ($resolved_sha)."
-            exit 1
-          fi
-          printf 'head-sha=%s\n' "$resolved_sha" >>"$GITHUB_OUTPUT"
+        run: bash .github/scripts/resolve-review-dispatch.sh
 
   review-pull-request:
     name: Review Pull Request
@@ -102,8 +89,7 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
-    # magic-id: allow dependabot[bot] (49699333) and melodic-release[bot] (337859524) user IDs (https://github.com/melodic-software/standards/blob/main/components/no-magic-ids/check-no-magic-ids.mjs)
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && needs.verify-trigger.outputs.proceed == 'true' && needs.resolve-dispatch.result == 'success') || (github.event_name != 'workflow_dispatch' && needs.verify-trigger.result == 'skipped' && needs.resolve-dispatch.result == 'skipped')) && vars.AUTOMATION_LANES_ENABLED == 'true' && vars.AUTOMATION_LANES_REPO_ENABLED == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.id == github.repository_id && !github.event.pull_request.draft && (github.event.action != 'unlabeled' || github.event.label.name == 'do-not-merge') && !contains(github.event.pull_request.labels.*.name, 'do-not-merge') && !(github.event.sender.id == 337859524 && github.event.pull_request.user.login == 'melodic-release[bot]' && github.event.pull_request.user.id == 337859524 && startsWith(github.event.pull_request.head.ref, 'release/')) && github.event.sender.id != 49699333)) }}
+    if: ${{ !cancelled() && needs.resolve-dispatch.outputs.proceed == 'true' }}
     cache-mode: none
     permissions:
       contents: read
@@ -114,11 +100,9 @@ jobs:
     with:
       agent-runner: ubuntu-24.04
       control-runner: ubuntu-slim
-      pr-number: ${{ inputs['pr-number'] || format('{0}', github.event.pull_request.number) }}
-      head-sha: ${{ github.event_name == 'workflow_dispatch' && needs.resolve-dispatch.outputs['head-sha'] || github.event.pull_request.head.sha }}
-      stage: ${{ inputs.stage || 'all' }}
-      role: reviews
-      config-path: automation.json
+      pr-number: ${{ needs.resolve-dispatch.outputs['pr-number'] }}
+      head-sha: ${{ needs.resolve-dispatch.outputs['head-sha'] }}
+      options-json: ${{ needs.resolve-dispatch.outputs['options-json'] }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}
       FALLBACK_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.FALLBACK_CLAUDE_CODE_OAUTH_TOKEN }}

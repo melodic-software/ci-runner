@@ -38,13 +38,24 @@ function nestedMapping(lines, name) {
 }
 
 test("release workflow uses a single non-cancelling maximal concurrency queue and read-only top-level permissions", () => {
-  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
+  const source = readRepoFile(
+    ".github",
+    "workflows",
+    "release-publish-image.yml",
+  );
   assert.match(source, /^permissions:\r?\n  contents: read$/mu);
-  assert.match(source, /^concurrency:\r?\n(?:  #.*\r?\n)*  group: release\r?\n  cancel-in-progress: false\r?\n  queue: max$/mu);
+  assert.match(
+    source,
+    /^concurrency:\r?\n(?:  #.*\r?\n)*  group: release\r?\n  cancel-in-progress: false\r?\n  queue: max$/mu,
+  );
 });
 
 test("release workflow enforces least-privilege per-job permissions and stage ordering", () => {
-  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
+  const source = readRepoFile(
+    ".github",
+    "workflows",
+    "release-publish-image.yml",
+  );
 
   const verify = jobBlock(source, "verify");
   assert.deepEqual(nestedMapping(verify, "permissions"), { contents: "read" });
@@ -55,11 +66,34 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     "go test -race ./...",
     "verify-worker-image.sh",
     "GOOS: windows",
-    "skip-checks:",
-    "for candidate in .github/zizmor.yaml .github/zizmor.yml; do",
+    "bash .github/scripts/release-verify-ancestry.sh",
+    "bash .github/scripts/release-resolve-zizmor-config.sh",
   ]) {
-    assert.ok(verifyText.includes(required), `verify job missing required check: ${required}`);
+    assert.ok(
+      verifyText.includes(required),
+      `verify job missing required check: ${required}`,
+    );
   }
+  const verifyAncestryScript = readRepoFile(
+    ".github",
+    "scripts",
+    "release-verify-ancestry.sh",
+  );
+  assert.ok(
+    verifyAncestryScript.includes("skip-checks:"),
+    "verify ancestry script missing skip-checks guard",
+  );
+  const resolveZizmorScript = readRepoFile(
+    ".github",
+    "scripts",
+    "release-resolve-zizmor-config.sh",
+  );
+  assert.ok(
+    resolveZizmorScript.includes(
+      "for candidate in .github/zizmor.yaml .github/zizmor.yml; do",
+    ),
+    "resolve zizmor script missing standards zizmor config lookup",
+  );
 
   const publish = jobBlock(source, "publish-evidence");
   assert.ok(
@@ -90,27 +124,57 @@ test("release workflow enforces least-privilege per-job permissions and stage or
 });
 
 test("release workflow publishes untagged digest first, requires storage record, and sandboxes Syft", () => {
-  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
+  const source = readRepoFile(
+    ".github",
+    "workflows",
+    "release-publish-image.yml",
+  );
   const publishText = jobBlock(source, "publish-evidence").join("\n");
 
   assert.match(publishText, /push-by-digest=true/u);
   assert.match(publishText, /create-storage-record:\s*true/u);
-  assert.match(publishText, /STORAGE_RECORD_IDS:\s*\$\{\{\s*steps\.worker-attestation\.outputs\.storage-record-ids\s*\}\}/u);
-  assert.match(publishText, /\[\[\s*"\$STORAGE_RECORD_IDS"\s*=~\s*\^\[0-9\]\+\(,\[0-9\]\+\)\*\$\s*\]\]/u);
+  assert.match(
+    publishText,
+    /STORAGE_RECORD_IDS:\s*\$\{\{\s*steps\.worker-attestation\.outputs\.storage-record-ids\s*\}\}/u,
+  );
+  assert.match(
+    publishText,
+    /\[\[\s*"\$STORAGE_RECORD_IDS"\s*=~\s*\^\[0-9\]\+\(,\[0-9\]\+\)\*\$\s*\]\]/u,
+  );
 
+  assert.ok(
+    publishText.includes(
+      "bash .github/scripts/release-generate-controller-sbom.sh",
+    ),
+    "publish-evidence must invoke release-generate-controller-sbom.sh",
+  );
+  const syftScript = readRepoFile(
+    ".github",
+    "scripts",
+    "release-generate-controller-sbom.sh",
+  );
   for (const flag of [
     "--network none",
     "--read-only",
     "--cap-drop ALL",
     "--security-opt no-new-privileges",
-    "--volume \"$PWD/dist/stage:/scan:ro\"",
+    '--volume "$PWD/dist/stage:/scan:ro"',
   ]) {
-    assert.ok(publishText.includes(flag), `Syft container invocation missing sandbox flag: ${flag}`);
+    assert.ok(
+      syftScript.includes(flag),
+      `Syft container invocation missing sandbox flag: ${flag}`,
+    );
   }
 
   const promoteText = jobBlock(source, "promote-image").join("\n");
-  assert.match(promoteText, /VERSION_REFERENCE:\s*ghcr\.io\/\$\{\{\s*github\.repository\s*\}\}:\$\{\{\s*github\.ref_name\s*\}\}/u);
-  assert.match(promoteText, /SOURCE_REFERENCE:\s*ghcr\.io\/\$\{\{\s*github\.repository\s*\}\}:sha-\$\{\{\s*github\.sha\s*\}\}/u);
+  assert.match(
+    promoteText,
+    /VERSION_REFERENCE:\s*ghcr\.io\/\$\{\{\s*github\.repository\s*\}\}:\$\{\{\s*github\.ref_name\s*\}\}/u,
+  );
+  assert.match(
+    promoteText,
+    /SOURCE_REFERENCE:\s*ghcr\.io\/\$\{\{\s*github\.repository\s*\}\}:sha-\$\{\{\s*github\.sha\s*\}\}/u,
+  );
 });
 
 test("release workflow, PR workflow, and Dockerfile never deploy or promote a mutable latest tag", () => {
@@ -120,26 +184,52 @@ test("release workflow, PR workflow, and Dockerfile never deploy or promote a mu
     [".github", "workflows", "pr-require-checks.yml"],
   ]) {
     const content = readRepoFile(...segments);
-    assert.doesNotMatch(content, /:latest\b/u, `${segments.join("/")} must not reference a mutable :latest tag`);
+    assert.doesNotMatch(
+      content,
+      /:latest\b/u,
+      `${segments.join("/")} must not reference a mutable :latest tag`,
+    );
   }
 });
 
 test("freshness policy defaults and scheduled drift workflow permissions match contract", () => {
-  const freshnessScript = readRepoFile("scripts", "Test-DependencyFreshness.ps1");
+  const freshnessScript = readRepoFile(
+    "scripts",
+    "Test-DependencyFreshness.ps1",
+  );
   assert.match(freshnessScript, /\$HardFailAfterDays\s*=\s*14\b/u);
   assert.match(freshnessScript, /\$RunnerCooldownDays\s*=\s*3\b/u);
   assert.match(freshnessScript, /\$RunnerMajorCooldownDays\s*=\s*7\b/u);
 
-  const issueScript = readRepoFile("scripts", "Update-DependencyDriftIssue.ps1");
+  const issueScript = readRepoFile(
+    "scripts",
+    "Update-DependencyDriftIssue.ps1",
+  );
   assert.match(issueScript, /\$PromotionTargetDays\s*=\s*7\b/u);
 
-  const maintenanceWorkflow = readRepoFile(".github", "workflows", "maintenance-check-dependency-freshness.yml");
+  const maintenanceWorkflow = readRepoFile(
+    ".github",
+    "workflows",
+    "maintenance-check-dependency-freshness.yml",
+  );
   assert.match(maintenanceWorkflow, /^permissions:\s*\{\}$/mu);
-  assert.deepEqual(nestedMapping(jobBlock(maintenanceWorkflow, "check-dependency-freshness"), "permissions"), {
-    contents: "read",
-  });
-  assert.deepEqual(nestedMapping(jobBlock(maintenanceWorkflow, "file-dependency-drift-issue"), "permissions"), {
-    contents: "read",
-    issues: "write",
-  });
+  assert.deepEqual(
+    nestedMapping(
+      jobBlock(maintenanceWorkflow, "check-dependency-freshness"),
+      "permissions",
+    ),
+    {
+      contents: "read",
+    },
+  );
+  assert.deepEqual(
+    nestedMapping(
+      jobBlock(maintenanceWorkflow, "file-dependency-drift-issue"),
+      "permissions",
+    ),
+    {
+      contents: "read",
+      issues: "write",
+    },
+  );
 });

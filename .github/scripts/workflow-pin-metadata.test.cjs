@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -20,7 +22,10 @@ const expectedCiWorkflowsCallers = [
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
   ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
-  ["pr-require-checks.yml", ".github/actions/pr-require-checks/report-ci-status"],
+  [
+    "pr-require-checks.yml",
+    ".github/actions/pr-require-checks/report-ci-status",
+  ],
   ["pr-require-checks.yml", ".github/actions/shfmt"],
   ["pr-require-checks.yml", ".github/workflows/pr-audit-workflows.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-run-checks-go.yml"],
@@ -143,7 +148,10 @@ test("ci-workflows references run at main and every expected caller is present",
 });
 
 test("pr-run-checks-go uses the exact reusable caller contract", () => {
-  const block = jobBlock(workflowSource("pr-require-checks.yml"), "pr-run-checks-go");
+  const block = jobBlock(
+    workflowSource("pr-require-checks.yml"),
+    "pr-run-checks-go",
+  );
 
   assert.deepEqual(
     directMappingKeys(block),
@@ -152,7 +160,7 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
   );
   assert.ok(
     block.includes(
-      "    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('[\"labeled\",\"unlabeled\"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}",
+      "    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}",
     ),
     "pr-run-checks-go's only condition is the contract-only gate",
   );
@@ -175,8 +183,17 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
   assert.match(crossBuild, /^ {4}runs-on: ubuntu-24\.04$/mu);
   assert.match(crossBuild, /^ {10}GOOS: windows$/mu);
   assert.equal((crossBuild.match(/^ {10}go build /gmu) ?? []).length, 2);
-  for (const duplicate of ["go test", "go vet", "go mod", "govulncheck", "golangci-lint"]) {
-    assert.ok(!crossBuild.includes(duplicate), `cross-build must not duplicate ${duplicate}`);
+  for (const duplicate of [
+    "go test",
+    "go vet",
+    "go mod",
+    "govulncheck",
+    "golangci-lint",
+  ]) {
+    assert.ok(
+      !crossBuild.includes(duplicate),
+      `cross-build must not duplicate ${duplicate}`,
+    );
   }
 
   const fuzz = jobBlock(source, "fuzz-go").join("\n");
@@ -204,14 +221,32 @@ test("ci-status is the stable gateway for every Go lane", () => {
   assert.deepEqual(directList(block, "needs"), expectedNeeds);
 
   const results = block
-    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1])
+    .map(
+      (line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1],
+    )
     .filter((name) => name !== undefined);
-  assert.deepEqual(results, expectedNeeds, "ci-status must aggregate every declared dependency once");
+  assert.deepEqual(
+    results,
+    expectedNeeds,
+    "ci-status must aggregate every declared dependency once",
+  );
   const skipPasses = block
-    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result == 'skipped' && 'success' \|\| needs\.\1\.result \}\}/u.exec(line)?.[1])
+    .map(
+      (line) =>
+        /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result == 'skipped' && 'success' \|\| needs\.\1\.result \}\}/u.exec(
+          line,
+        )?.[1],
+    )
     .filter((name) => name !== undefined);
-  assert.deepEqual(skipPasses, ["fuzz-go", "review-dependencies"], "only lanes that skip by event may pass a skip");
-  assert.ok(!block.some((line) => line.includes("treat-skipped-as")), "every other skipped lane must fail");
+  assert.deepEqual(
+    skipPasses,
+    ["fuzz-go", "review-dependencies"],
+    "only lanes that skip by event may pass a skip",
+  );
+  assert.ok(
+    !block.some((line) => line.includes("treat-skipped-as")),
+    "every other skipped lane must fail",
+  );
   assert.ok(block.includes("    name: CI Status"));
   assert.ok(block.includes("    if: always()"));
 });
@@ -219,16 +254,30 @@ test("ci-status is the stable gateway for every Go lane", () => {
 test("ci-status fails closed on the report-ci-status contract and draft outputs", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const report = block.findIndex((line) => line === "        id: report");
-  assert.notEqual(report, -1, "the report-ci-status step must carry id: report");
-  assert.equal(block[report - 1], "      - name: Aggregate lane results", "the writer step keeps its name");
+  assert.notEqual(
+    report,
+    -1,
+    "the report-ci-status step must carry id: report",
+  );
+  assert.equal(
+    block[report - 1],
+    "      - name: Aggregate lane results",
+    "the writer step keeps its name",
+  );
 
   const gate = block.findIndex(
     (line) =>
       line ===
       "        if: ${{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}",
   );
-  assert.ok(gate > report, "a later step must fail the job on any contract or draft outcome but success");
-  assert.ok(block.slice(gate).some((line) => line.trim() === "exit 1"), "the gate step must exit 1");
+  assert.ok(
+    gate > report,
+    "a later step must fail the job on any contract or draft outcome but success",
+  );
+  assert.ok(
+    block.slice(gate).some((line) => line.trim() === "exit 1"),
+    "the gate step must exit 1",
+  );
 });
 
 test("on-pull-request-review resolves and verifies same-repo head-sha for workflow_dispatch triggers", () => {
@@ -242,9 +291,22 @@ test("on-pull-request-review resolves and verifies same-repo head-sha for workfl
     "resolve-dispatch must depend on verify-trigger",
   );
   const resolveText = resolveBlock.join("\n");
-  assert.match(resolveText, /head_repo.*!=.*"\$REPO"/u);
-  assert.match(resolveText, /head_repo_id.*!=.*"\$REPO_ID"/u);
-  assert.match(resolveText, /INPUT_HEAD_SHA.*!=.*"\$resolved_sha"/u);
+  assert.match(
+    resolveText,
+    /bash \.github\/scripts\/resolve-review-dispatch\.sh/u,
+  );
+  const resolveScript = fs.readFileSync(
+    path.join(
+      repositoryRoot,
+      ".github",
+      "scripts",
+      "resolve-review-dispatch.sh",
+    ),
+    "utf8",
+  );
+  assert.match(resolveScript, /head_repo.*!=.*"\$REPO"/u);
+  assert.match(resolveScript, /head_repo_id.*!=.*"\$REPO_ID"/u);
+  assert.match(resolveScript, /INPUT_HEAD_SHA.*!=.*"\$resolved_sha"/u);
 
   const reviewBlock = jobBlock(source, "review-pull-request");
   assert.ok(
@@ -252,12 +314,18 @@ test("on-pull-request-review resolves and verifies same-repo head-sha for workfl
     "review-pull-request must depend on verify-trigger and resolve-dispatch",
   );
   const inputs = nestedMapping(reviewBlock, "with");
-  assert.match(inputs["head-sha"], /needs\.resolve-dispatch\.outputs\['head-sha'\]/u);
+  assert.match(
+    inputs["head-sha"],
+    /needs\.resolve-dispatch\.outputs\['head-sha'\]/u,
+  );
 });
 
 test("run-checks explicitly enables repo hygiene checks and uploads bound retention-days", () => {
-  const prChecks = workflowSource("pr-require-checks.yml");
-  const runChecksInputs = nestedMapping(jobBlock(prChecks, "run-checks"), "with");
+  const automation = JSON.parse(
+    fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
+  );
+  assert.equal(automation.checks?.ratchets?.mode, "auto");
+  const runChecks = automation.checks?.runChecks ?? {};
   for (const key of [
     "typos",
     "gitleaks",
@@ -265,16 +333,20 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
     "markdown",
     "shellcheck",
     "actionlint",
-    "exec-bit",
-    "machine-specific-paths",
-    "eol-renormalize",
-    "comment-hygiene",
-    "comment-lint",
-    "lychee-offline",
-    "policy-ratchets",
-    "check-jsonschema",
+    "execBit",
+    "machineSpecificPaths",
+    "eolRenormalize",
+    "commentHygiene",
+    "commentLint",
+    "lycheeOffline",
+    "policyRatchets",
+    "checkJsonschema",
   ]) {
-    assert.equal(runChecksInputs[key], "true", `run-checks must explicitly enable ${key}`);
+    assert.equal(
+      runChecks[key],
+      true,
+      `automation.json checks.runChecks must explicitly enable ${key}`,
+    );
   }
 
   for (const [workflow, expectedDays] of [
@@ -284,8 +356,155 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
     const content = workflowSource(workflow);
     assert.match(
       content,
-      new RegExp(`actions/upload-artifact@v7[\\s\\S]*?retention-days:\\s*${expectedDays}\\b`, "u"),
+      new RegExp(
+        `actions/upload-artifact@[0-9a-f]{40}[\\s\\S]*?retention-days:\\s*${expectedDays}\\b`,
+        "u",
+      ),
       `${workflow} must declare retention-days: ${expectedDays} on upload-artifact`,
     );
   }
+});
+
+test("resolve-review-dispatch.sh gates pull_request events and validates workflow_dispatch", () => {
+  const scriptPath = path.join(
+    repositoryRoot,
+    ".github",
+    "scripts",
+    "resolve-review-dispatch.sh",
+  );
+  const headSha = "a".repeat(40);
+  const runScript = (env, payload) => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "resolve-review-dispatch-"),
+    );
+    try {
+      const outputFile = path.join(dir, "github-output.txt");
+      fs.writeFileSync(outputFile, "");
+      const eventFile = path.join(dir, "event.json");
+      if (payload !== undefined) {
+        fs.writeFileSync(eventFile, JSON.stringify(payload));
+      }
+      const res = spawnSync("bash", [scriptPath], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outputFile,
+          GITHUB_EVENT_PATH: payload !== undefined ? eventFile : "",
+          REPO: "melodic-software/ci-runner",
+          REPO_ID: "12345",
+          ...env,
+        },
+      });
+      const outputs = Object.fromEntries(
+        fs
+          .readFileSync(outputFile, "utf8")
+          .split(/\r?\n/u)
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf("=");
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          }),
+      );
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        stdout: res.stdout,
+        outputs,
+      };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const basePr = {
+    action: "opened",
+    sender: { id: 999 },
+    pull_request: {
+      number: 42,
+      draft: false,
+      user: { login: "kyle-sexton", id: 999 },
+      labels: [],
+      head: {
+        sha: headSha,
+        ref: "feat/demo",
+        repo: { full_name: "melodic-software/ci-runner", id: 12345 },
+      },
+    },
+  };
+
+  const ok = runScript({ EVENT_NAME: "pull_request" }, basePr);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.outputs.proceed, "true");
+  assert.equal(ok.outputs["pr-number"], "42");
+  assert.equal(ok.outputs["head-sha"], headSha);
+  assert.deepEqual(JSON.parse(ok.outputs["options-json"]), {
+    stage: "all",
+    role: "reviews",
+    "config-path": "automation.json",
+  });
+
+  for (const [label, mutate] of [
+    [
+      "draft PR",
+      (p) => {
+        p.pull_request.draft = true;
+      },
+    ],
+    [
+      "fork PR",
+      (p) => {
+        p.pull_request.head.repo.full_name = "other/ci-runner";
+      },
+    ],
+    [
+      "hold label",
+      (p) => {
+        p.pull_request.labels = [{ name: "do-not-merge" }];
+      },
+    ],
+    [
+      "unrelated unlabel",
+      (p) => {
+        p.action = "unlabeled";
+        p.label = { name: "docs" };
+      },
+    ],
+    [
+      "dependabot sender",
+      (p) => {
+        p.sender.id = 49699333;
+      },
+    ],
+    [
+      "release bot PR",
+      (p) => {
+        p.sender.id = 337859524;
+        p.pull_request.user = { login: "melodic-release[bot]", id: 337859524 };
+        p.pull_request.head.ref = "release/v1.0.0";
+      },
+    ],
+  ]) {
+    const mutated = structuredClone(basePr);
+    mutate(mutated);
+    const res = runScript({ EVENT_NAME: "pull_request" }, mutated);
+    assert.equal(res.status, 0, `${label}: ${res.stderr}`);
+    assert.equal(res.outputs.proceed, "false", `${label} must not proceed`);
+  }
+
+  const unlabelHold = structuredClone(basePr);
+  unlabelHold.action = "unlabeled";
+  unlabelHold.label = { name: "do-not-merge" };
+  assert.equal(
+    runScript({ EVENT_NAME: "pull_request" }, unlabelHold).outputs.proceed,
+    "true",
+  );
+
+  const unverifiedDispatch = runScript({
+    EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main",
+    VERIFY_PROCEED: "false",
+    PR_NUMBER: "42",
+  });
+  assert.equal(unverifiedDispatch.status, 0);
+  assert.equal(unverifiedDispatch.outputs.proceed, "false");
 });
