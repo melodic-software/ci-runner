@@ -7,19 +7,33 @@
     "tokenBrokerRunner": "ubuntu-slim"
   },
   "checks": {
-    "languages": [
-      "go",
-      "shell",
-      "markdown",
-      "yaml",
-      "javascript"
-    ]
+    "languages": ["go", "shell", "markdown", "yaml", "javascript"],
+    "ratchets": {
+      "mode": "auto"
+    },
+    "runChecks": {
+      "typos": true,
+      "gitleaks": true,
+      "editorconfig": true,
+      "markdown": true,
+      "shellcheck": true,
+      "actionlint": true,
+      "execBit": true,
+      "machineSpecificPaths": true,
+      "machineSpecificPathsExclude": ":(exclude)scripts/Test-ReleasePins.ps1 :(exclude)scripts/verify-worker-image.sh :(exclude)worker/capture-cgroup.sh :(exclude)worker/entrypoint.sh :(exclude)worker/set-state.sh",
+      "eolRenormalize": true,
+      "commentHygiene": true,
+      "commentLint": true,
+      "lycheeOffline": true,
+      "policyRatchets": true,
+      "checkJsonschema": true,
+      "checkJsonschemaFiles": ".github/dependabot.yml",
+      "checkJsonschemaBuiltinSchema": "vendor.dependabot"
+    }
   },
   "execution": {
     "policy": {
-      "blockedCapabilityTiers": [
-        "fast"
-      ]
+      "blockedCapabilityTiers": ["fast"]
     }
   },
   "stages": {

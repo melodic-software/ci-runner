@@ -111,6 +111,21 @@ $workflowFiles = Get-ChildItem -LiteralPath (Join-Path $RepositoryRoot '.github\
 $workflowText = ($workflowFiles | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
 $existingReleaseVerifier = Get-Content -Raw -LiteralPath (
     Join-Path $RepositoryRoot '.github\scripts\verify-existing-release.sh')
+$workerCandidateVerifier = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\scripts\release-verify-worker-candidate.sh')
+$windowsArchiveBuilder = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\scripts\release-build-windows-archive.sh')
+$publishedReleaseProver = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\scripts\release-prove-published.sh')
+$imagePromoter = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\scripts\release-promote-image.sh')
+$releaseScriptsText = @(
+    $existingReleaseVerifier,
+    $workerCandidateVerifier,
+    $windowsArchiveBuilder,
+    $publishedReleaseProver,
+    $imagePromoter
+) -join "`n"
 $buildxInstaller = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\install-verified-buildx.sh')
 $requiredInstallerFragments = @(
     '.buildx.version',
@@ -147,23 +162,39 @@ foreach ($required in @(
         "image=$buildKitReference",
         "sbom: generator=$scannerReference",
         "SCANNER_MANIFEST_DIGEST: $($dependencies.buildKitSbomScanner.digest)",
-        '.buildDefinition.resolvedDependencies | type == "array"',
-        '.buildDefinition.resolvedDependencies[]?',
-        'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
         'cache-binary: false',
         'buildkitd-flags: --debug=false',
         'queue: max',
-        'CONTENTS.sha256',
-        'gh release verify ',
-        'gh release verify-asset ',
         'release validate --manifest',
         'run: bash .github/scripts/verify-existing-release.sh',
+        'run: bash .github/scripts/release-verify-worker-candidate.sh',
+        'run: bash .github/scripts/release-build-windows-archive.sh',
+        'run: bash .github/scripts/release-prove-published.sh',
+        'run: bash .github/scripts/release-promote-image.sh',
         'release-transaction.cjs reconcile',
         'uses: melodic-software/ci-workflows/.github/actions/actionlint@main',
         'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
         'persona: pedantic')) {
     if (-not $workflowText.Contains($required)) {
         throw "Workflow release contract is missing: $required"
+    }
+}
+foreach ($required in @(
+        '.buildDefinition.resolvedDependencies | type == "array"',
+        '.buildDefinition.resolvedDependencies[]?',
+        'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md')) {
+    if (-not $workerCandidateVerifier.Contains($required)) {
+        throw "Worker candidate verifier is missing: $required"
+    }
+}
+if (-not $windowsArchiveBuilder.Contains('CONTENTS.sha256')) {
+    throw 'Windows archive builder is missing: CONTENTS.sha256'
+}
+foreach ($required in @(
+        'gh release verify ',
+        'gh release verify-asset ')) {
+    if (-not $publishedReleaseProver.Contains($required)) {
+        throw "Published release prover is missing: $required"
     }
 }
 foreach ($required in @(
@@ -178,7 +209,9 @@ if ($workflowText -match '(?m)^\s*sbom:\s*true\s*$' -or
     throw 'Workflow contains a mutable BuildKit or SBOM generator configuration'
 }
 if ($workflowText.Contains('SCANNER_AMD64_DIGEST') -or
-    $workflowText.Contains('.materials[]?')) {
+    $workflowText.Contains('.materials[]?') -or
+    $releaseScriptsText.Contains('SCANNER_AMD64_DIGEST') -or
+    $releaseScriptsText.Contains('.materials[]?')) {
     throw 'Workflow still validates obsolete pre-SLSA-v1 provenance fields'
 }
 $setupBuildxPattern = '(?ms)^\s{8}uses:\s*docker/setup-buildx-action@[0-9a-f]{40}[^\r\n]*\r?\n(?<block>.*?)(?=^\s{6}- name:|^\s{2}[A-Za-z0-9_-]+:|\z)'
@@ -276,7 +309,9 @@ if ($candidateIndex -lt 0 -or
     throw 'Untagged worker attestation and storage-record verification must precede release publication and OCI promotion'
 }
 if (-not $releaseWorkflow.Contains('push-by-digest=true') -or
-    $releaseWorkflow.IndexOf('docker buildx imagetools create', [StringComparison]::Ordinal) -le $promoteIndex) {
+    $releaseWorkflow.Contains('docker buildx imagetools create') -or
+    $releaseWorkflow.IndexOf('run: bash .github/scripts/release-promote-image.sh', [StringComparison]::Ordinal) -le $promoteIndex -or
+    -not $imagePromoter.Contains('docker buildx imagetools create')) {
     throw 'Worker publication must build by digest and promote tags only in the final promotion job'
 }
 $reusablePins = @{}

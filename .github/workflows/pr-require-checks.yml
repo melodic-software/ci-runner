@@ -12,13 +12,10 @@ on:
 permissions:
   contents: read
 
-# GitHub cancels a pending run in the same group whatever cancel-in-progress says, so contract-only
-# groups are unique per run: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
 concurrency:
   group: >-
     ${{ (github.event.pull_request.head.repo.full_name == github.repository &&
-    (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) ||
-    (github.event.action == 'edited' && !github.event.changes.base)))
+    contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null)))
     && format('ci-contract-{0}-{1}', github.event.pull_request.number, github.run_id)
     || format('{0}-{1}', github.workflow, github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: true
@@ -26,38 +23,13 @@ concurrency:
 jobs:
   run-checks:
     name: Run Checks
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     permissions:
       contents: read
       pull-requests: read # Detect changed files via the pull requests API.
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
       runner: ubuntu-24.04
-      config-path: automation.json
-      typos: true
-      gitleaks: true
-      editorconfig: true
-      markdown: true
-      shellcheck: true
-      actionlint: true
-      exec-bit: true
-      machine-specific-paths: true
-      eol-renormalize: true
-      comment-hygiene: true
-      comment-lint: true
-      lychee-offline: true
-      policy-ratchets: true
-      check-jsonschema: true
-      check-jsonschema-files: .github/dependabot.yml
-      check-jsonschema-builtin-schema: vendor.dependabot
-      # These files assert the official image's fixed runner home, not a host path:
-      # https://github.com/melodic-software/ci-runner/blob/main/scripts/verify-worker-image.sh
-      machine-specific-paths-exclude: >-
-        :(exclude)scripts/Test-ReleasePins.ps1
-        :(exclude)scripts/verify-worker-image.sh
-        :(exclude)worker/capture-cgroup.sh
-        :(exclude)worker/entrypoint.sh
-        :(exclude)worker/set-state.sh
       filters: |
         comment-lint:
           .github/**
@@ -153,12 +125,12 @@ jobs:
 
   shfmt:
     name: Shfmt
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check shell formatting
@@ -166,12 +138,12 @@ jobs:
 
   jsonschema:
     name: Jsonschema
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Validate workflows
@@ -187,7 +159,7 @@ jobs:
 
   pr-audit-workflows:
     name: Zizmor
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     permissions:
       contents: read
     uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
@@ -198,21 +170,21 @@ jobs:
 
   test-policy-contracts:
     name: Test Policy Contracts
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26.15.0
           package-manager-cache: false
@@ -226,7 +198,7 @@ jobs:
 
   pr-run-checks-go:
     name: PR Run Checks Go
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     permissions:
       contents: read
     uses: melodic-software/ci-workflows/.github/workflows/pr-run-checks-go.yml@main
@@ -235,16 +207,16 @@ jobs:
 
   build-go-windows:
     name: Build Go Windows
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -264,11 +236,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -290,19 +262,12 @@ jobs:
           steps.fuzz_docker_archive.outcome == 'failure'
         env:
           FUZZ_FAILURES: ${{ runner.temp }}/go-fuzz-failures
-        run: |
-          mkdir -p "$FUZZ_FAILURES"
-          git ls-files --others --exclude-standard -- \
-            internal/control/testdata/fuzz/FuzzReadRequest \
-            internal/runtime/docker/testdata/fuzz/FuzzReadSingleRegularArchive \
-            | while IFS= read -r file; do
-              cp --parents "$file" "$FUZZ_FAILURES"
-            done
+        run: bash .github/scripts/collect-fuzz-failures.sh
       - name: Upload minimized failing inputs
         if: >-
           steps.fuzz_control.outcome == 'failure' ||
           steps.fuzz_docker_archive.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-fuzz-failures-${{ github.run_id }}
           path: ${{ runner.temp }}/go-fuzz-failures
@@ -323,12 +288,12 @@ jobs:
 
   build-worker-image:
     name: Build Worker Image
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install checksum-verified Buildx
@@ -356,14 +321,14 @@ jobs:
 
   review-dependencies:
     name: Review Dependencies
-    if: ${{ github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.full_name == github.repository && (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) || (github.event.action == 'edited' && !github.event.changes.base))) }}
+    if: ${{ github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Review dependency changes
-        uses: actions/dependency-review-action@v5.0.1
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
 
   ci-status:
     name: CI Status
@@ -393,9 +358,6 @@ jobs:
         with:
           step-name: Aggregate lane results
           draft: allow
-          # These bots open pull requests that close no issue; exact logins exempt only linkage:
-          # https://github.com/melodic-software/ci-workflows/blob/main/.github/actions/pr-require-checks/check-contract/README.md
-          exempt-authors: 'dependabot[bot],melodic-standards-sync[bot]'
           results: >-
             ${{ needs.run-checks.result }}
             ${{ needs.shfmt.result }}
@@ -407,7 +369,7 @@ jobs:
             ${{ needs.fuzz-go.result == 'skipped' && 'success' || needs.fuzz-go.result }}
             ${{ needs.build-worker-image.result }}
             ${{ needs.review-dependencies.result == 'skipped' && 'success' || needs.review-dependencies.result }}
-          rerun-contract-only-siblings: 'true'
+          options-json: '{"exempt-authors":"dependabot[bot],melodic-standards-sync[bot]","rerun-contract-only-siblings":"true"}'
       - name: Fail on the contract or draft policy
         if: ${{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}
         run: |

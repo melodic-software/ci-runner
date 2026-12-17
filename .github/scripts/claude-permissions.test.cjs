@@ -32,7 +32,10 @@ function assertClaudePermissionsContract(settings) {
     ".claude/settings.json must declare a permissions block",
   );
   const deny = settings.permissions.deny;
-  assert.ok(Array.isArray(deny), ".claude/settings.json permissions.deny must be an array");
+  assert.ok(
+    Array.isArray(deny),
+    ".claude/settings.json permissions.deny must be an array",
+  );
   const missing = REQUIRED_DENY_RULES.filter((rule) => !deny.includes(rule));
   assert.deepEqual(
     missing,
@@ -40,7 +43,9 @@ function assertClaudePermissionsContract(settings) {
     `.claude/settings.json permissions.deny is missing required baseline rules: ${missing.join(", ")}`,
   );
 
-  const ask = Array.isArray(settings.permissions.ask) ? settings.permissions.ask : [];
+  const ask = Array.isArray(settings.permissions.ask)
+    ? settings.permissions.ask
+    : [];
   const forbidden = FORBIDDEN_ASK_RULES.filter((rule) => ask.includes(rule));
   assert.deepEqual(
     forbidden,
@@ -61,14 +66,22 @@ test("permissions drift contract fails when a deny rule is dropped or git push a
   assert.doesNotThrow(() => assertClaudePermissionsContract(baseline));
 
   const missingPem = {
-    permissions: { deny: REQUIRED_DENY_RULES.filter((rule) => rule !== "Read(**/*.pem)") },
+    permissions: {
+      deny: REQUIRED_DENY_RULES.filter((rule) => rule !== "Read(**/*.pem)"),
+    },
   };
-  assert.throws(() => assertClaudePermissionsContract(missingPem), /Read\(\*\*\/\*\.pem\)/u);
+  assert.throws(
+    () => assertClaudePermissionsContract(missingPem),
+    /Read\(\*\*\/\*\.pem\)/u,
+  );
 
   const withPushAsk = {
     permissions: { deny: [...REQUIRED_DENY_RULES], ask: ["Bash(git push *)"] },
   };
-  assert.throws(() => assertClaudePermissionsContract(withPushAsk), /Bash\(git push \*\)/u);
+  assert.throws(
+    () => assertClaudePermissionsContract(withPushAsk),
+    /Bash\(git push \*\)/u,
+  );
 });
 
 test("docs/conventions/harness-config.yaml keeps the allow-completeness and baseline-ask-rules suppressions", () => {
