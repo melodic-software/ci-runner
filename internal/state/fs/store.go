@@ -4,6 +4,7 @@ package statefs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +27,10 @@ const (
 	observedFilename = "observed.json"
 	restartFilename  = "restart-completed.json"
 	maximumStateSize = 8 << 20
+
+	corruptObservedPrefix = "observed.corrupt-"
+	corruptObservedSuffix = ".json"
+	corruptObservedKept   = 5
 )
 
 var restartRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -158,7 +165,7 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	var evidence string
 	for attempt := range 100 {
-		evidence = filepath.Join(s.directory, fmt.Sprintf("observed.corrupt-%s-%d.json", stamp, attempt))
+		evidence = filepath.Join(s.directory, fmt.Sprintf("%s%s-%d%s", corruptObservedPrefix, stamp, attempt, corruptObservedSuffix))
 		err = os.Link(source, evidence)
 		if err == nil {
 			break
@@ -176,7 +183,65 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 	if err := syncDirectory(s.directory); err != nil {
 		return fmt.Errorf("flush corrupt observed evidence: %w", err)
 	}
-	return nil
+	return s.pruneCorruptObservedEvidence()
+}
+
+type corruptObservedEvidence struct {
+	name    string
+	stamp   string
+	attempt int
+}
+
+func (s *Store) pruneCorruptObservedEvidence() error {
+	entries, err := os.ReadDir(s.directory)
+	if err != nil {
+		return fmt.Errorf("scan corrupt observed evidence: %w", err)
+	}
+	var evidence []corruptObservedEvidence
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if parsed, ok := parseCorruptObservedEvidence(entry.Name()); ok {
+			evidence = append(evidence, parsed)
+		}
+	}
+	if len(evidence) <= corruptObservedKept {
+		return nil
+	}
+	slices.SortFunc(evidence, func(a, b corruptObservedEvidence) int {
+		if order := strings.Compare(b.stamp, a.stamp); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.attempt, a.attempt)
+	})
+	var pruneErrors []error
+	for _, stale := range evidence[corruptObservedKept:] {
+		if err := os.Remove(filepath.Join(s.directory, stale.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			pruneErrors = append(pruneErrors, fmt.Errorf("prune corrupt observed evidence %s: %w", stale.name, err))
+		}
+	}
+	return errors.Join(pruneErrors...)
+}
+
+func parseCorruptObservedEvidence(name string) (corruptObservedEvidence, bool) {
+	core, ok := strings.CutPrefix(name, corruptObservedPrefix)
+	if !ok {
+		return corruptObservedEvidence{}, false
+	}
+	core, ok = strings.CutSuffix(core, corruptObservedSuffix)
+	if !ok {
+		return corruptObservedEvidence{}, false
+	}
+	separator := strings.LastIndexByte(core, '-')
+	if separator <= 0 {
+		return corruptObservedEvidence{}, false
+	}
+	attempt, err := strconv.Atoi(core[separator+1:])
+	if err != nil || attempt < 0 {
+		return corruptObservedEvidence{}, false
+	}
+	return corruptObservedEvidence{name: name, stamp: core[:separator], attempt: attempt}, true
 }
 
 func (s *Store) load(ctx context.Context, name string, destination any, unknown unknownFieldPolicy) (resultErr error) {
@@ -255,10 +320,10 @@ func (s *Store) save(ctx context.Context, name string, value any) (resultErr err
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
 	encoded = append(encoded, '\n')
-	return DurableWrite{
+	writeErr := DurableWrite{
 		Directory:        s.directory,
 		Target:           filepath.Join(s.directory, name),
-		TemporaryPattern: "." + name + "-*",
+		TemporaryPattern: temporaryPrefix(name) + "*",
 		Mode:             0o600,
 		HardenBeforeReplace: func(path string) error {
 			if err := s.acl.Harden(path); err != nil {
@@ -282,6 +347,27 @@ func (s *Store) save(ctx context.Context, name string, value any) (resultErr err
 			FlushDirectory:  "flush state directory",
 		},
 	}.WriteBytes(encoded)
+	return errors.Join(writeErr, s.removeStaleTemporariesUnderStateLock(name))
+}
+
+func temporaryPrefix(name string) string { return "." + name + "-" }
+
+func (s *Store) removeStaleTemporariesUnderStateLock(name string) error {
+	entries, err := os.ReadDir(s.directory)
+	if err != nil {
+		return fmt.Errorf("scan stale temporary %s: %w", name, err)
+	}
+	prefix := temporaryPrefix(name)
+	var removeErrors []error
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.directory, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removeErrors = append(removeErrors, fmt.Errorf("remove stale temporary %s: %w", entry.Name(), err))
+		}
+	}
+	return errors.Join(removeErrors...)
 }
 
 func validateDesired(value model.DesiredState) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -468,5 +469,81 @@ func TestQuarantineObservedPreservesExactEvidenceUntilAtomicRecovery(t *testing.
 	evidence, err = os.ReadFile(matches[0])
 	if err != nil || string(evidence) != string(corrupt) {
 		t.Fatalf("recovery lost quarantined evidence: %q err=%v", evidence, err)
+	}
+}
+
+func TestQuarantineObservedKeepsOnlyTheFiveNewestEvidenceFiles(t *testing.T) {
+	store, directory := newTestStore(t)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(`{"phase":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	older := []string{
+		"observed.corrupt-20200101T000000.000000000Z-0.json",
+		"observed.corrupt-20200102T000000.000000000Z-2.json",
+		"observed.corrupt-20200102T000000.000000000Z-10.json",
+		"observed.corrupt-20200103T000000.000000000Z-0.json",
+		"observed.corrupt-20200104T000000.000000000Z-0.json",
+		"observed.corrupt-20200105T000000.000000000Z-0.json",
+	}
+	unrelated := "observed.corrupt-notes.txt"
+	for _, name := range append(slices.Clone(older), unrelated) {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.QuarantineObserved(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 5 {
+		t.Fatalf("7 evidence files after quarantine must prune to the 5 newest, got %d: %v", len(matches), matches)
+	}
+	for _, pruned := range older[:2] {
+		if _, err := os.Stat(filepath.Join(directory, pruned)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the two oldest evidence files must be pruned, %s stat error = %v", pruned, err)
+		}
+	}
+	for _, kept := range append(slices.Clone(older[2:]), unrelated) {
+		if _, err := os.Stat(filepath.Join(directory, kept)); err != nil {
+			t.Fatalf("%s must survive pruning: %v", kept, err)
+		}
+	}
+}
+
+func TestSaveRemovesStaleTemporariesOfTheSavedFileOnly(t *testing.T) {
+	store, directory := newTestStore(t)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleDesired := filepath.Join(directory, ".desired.json-1234567890")
+	otherTemporary := filepath.Join(directory, ".observed.json-1234567890")
+	for _, path := range []string{staleDesired, otherTemporary} {
+		if err := os.WriteFile(path, []byte("crashed save"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.SaveDesired(context.Background(), model.DesiredState{
+		SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(staleDesired); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a crashed desired.json temporary must be removed by the next save, stat error = %v", err)
+	}
+	if _, err := os.Stat(otherTemporary); err != nil {
+		t.Fatalf("saving desired.json must not touch observed.json temporaries: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, desiredFilename)); err != nil {
+		t.Fatalf("desired.json was not committed: %v", err)
 	}
 }
