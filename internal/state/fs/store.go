@@ -4,6 +4,7 @@ package statefs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +27,12 @@ const (
 	observedFilename = "observed.json"
 	restartFilename  = "restart-completed.json"
 	maximumStateSize = 8 << 20
+
+	corruptObservedPrefix = "observed.corrupt-"
+	corruptObservedSuffix = ".json"
+	corruptObservedKept   = 5
+	corruptObservedLayout = "20060102T150405.000000000Z"
+	staleTemporaryAge     = time.Hour
 )
 
 var restartRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
@@ -152,13 +161,21 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 		}
 	}()
 	source := filepath.Join(s.directory, observedFilename)
-	if _, err := os.Stat(source); err != nil {
+	sourceInfo, err := os.Stat(source)
+	if err != nil {
 		return fmt.Errorf("inspect corrupt observed state: %w", err)
 	}
-	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	existing, _ := s.listCorruptObservedEvidence()
+	for _, preserved := range existing {
+		info, statErr := os.Stat(filepath.Join(s.directory, preserved.name))
+		if statErr == nil && os.SameFile(sourceInfo, info) {
+			return s.secureCorruptObservedEvidence(filepath.Join(s.directory, preserved.name))
+		}
+	}
+	stamp := time.Now().UTC().Format(corruptObservedLayout)
 	var evidence string
 	for attempt := range 100 {
-		evidence = filepath.Join(s.directory, fmt.Sprintf("observed.corrupt-%s-%d.json", stamp, attempt))
+		evidence = filepath.Join(s.directory, fmt.Sprintf("%s%s-%d%s", corruptObservedPrefix, stamp, attempt, corruptObservedSuffix))
 		err = os.Link(source, evidence)
 		if err == nil {
 			break
@@ -170,6 +187,14 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return errors.New("preserve corrupt observed state: unique evidence name exhausted")
 	}
+	if err := s.secureCorruptObservedEvidence(evidence); err != nil {
+		return err
+	}
+	s.pruneCorruptObservedEvidenceBestEffort(filepath.Base(evidence))
+	return nil
+}
+
+func (s *Store) secureCorruptObservedEvidence(evidence string) error {
 	if err := s.acl.Harden(evidence); err != nil {
 		return fmt.Errorf("secure corrupt observed evidence: %w", err)
 	}
@@ -177,6 +202,77 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 		return fmt.Errorf("flush corrupt observed evidence: %w", err)
 	}
 	return nil
+}
+
+type corruptObservedEvidence struct {
+	name    string
+	stamp   string
+	attempt int
+}
+
+func (s *Store) listCorruptObservedEvidence() ([]corruptObservedEvidence, error) {
+	entries, err := os.ReadDir(s.directory)
+	if err != nil {
+		return nil, fmt.Errorf("scan corrupt observed evidence: %w", err)
+	}
+	var evidence []corruptObservedEvidence
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if parsed, ok := parseCorruptObservedEvidence(entry.Name()); ok {
+			evidence = append(evidence, parsed)
+		}
+	}
+	return evidence, nil
+}
+
+func (s *Store) pruneCorruptObservedEvidenceBestEffort(created string) {
+	evidence, err := s.listCorruptObservedEvidence()
+	if err != nil {
+		return
+	}
+	slices.SortFunc(evidence, func(a, b corruptObservedEvidence) int {
+		if (a.name == created) != (b.name == created) {
+			if a.name == created {
+				return -1
+			}
+			return 1
+		}
+		if order := strings.Compare(b.stamp, a.stamp); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.attempt, a.attempt)
+	})
+	if len(evidence) <= corruptObservedKept {
+		return
+	}
+	for _, stale := range evidence[corruptObservedKept:] {
+		_ = os.Remove(filepath.Join(s.directory, stale.name))
+	}
+}
+
+func parseCorruptObservedEvidence(name string) (corruptObservedEvidence, bool) {
+	core, ok := strings.CutPrefix(name, corruptObservedPrefix)
+	if !ok {
+		return corruptObservedEvidence{}, false
+	}
+	core, ok = strings.CutSuffix(core, corruptObservedSuffix)
+	if !ok {
+		return corruptObservedEvidence{}, false
+	}
+	separator := strings.LastIndexByte(core, '-')
+	if separator <= 0 {
+		return corruptObservedEvidence{}, false
+	}
+	attempt, err := strconv.Atoi(core[separator+1:])
+	if err != nil || attempt < 0 {
+		return corruptObservedEvidence{}, false
+	}
+	if _, err := time.Parse(corruptObservedLayout, core[:separator]); err != nil {
+		return corruptObservedEvidence{}, false
+	}
+	return corruptObservedEvidence{name: name, stamp: core[:separator], attempt: attempt}, true
 }
 
 func (s *Store) load(ctx context.Context, name string, destination any, unknown unknownFieldPolicy) (resultErr error) {
@@ -255,10 +351,10 @@ func (s *Store) save(ctx context.Context, name string, value any) (resultErr err
 		return fmt.Errorf("encode %s: %w", name, err)
 	}
 	encoded = append(encoded, '\n')
-	return DurableWrite{
+	writeErr := DurableWrite{
 		Directory:        s.directory,
 		Target:           filepath.Join(s.directory, name),
-		TemporaryPattern: "." + name + "-*",
+		TemporaryPattern: temporaryPrefix(name) + "*",
 		Mode:             0o600,
 		HardenBeforeReplace: func(path string) error {
 			if err := s.acl.Harden(path); err != nil {
@@ -282,6 +378,31 @@ func (s *Store) save(ctx context.Context, name string, value any) (resultErr err
 			FlushDirectory:  "flush state directory",
 		},
 	}.WriteBytes(encoded)
+	if writeErr == nil {
+		s.removeStaleTemporariesBestEffort(name, time.Now())
+	}
+	return writeErr
+}
+
+func temporaryPrefix(name string) string { return "." + name + "-" }
+
+func (s *Store) removeStaleTemporariesBestEffort(name string, now time.Time) {
+	entries, err := os.ReadDir(s.directory)
+	if err != nil {
+		return
+	}
+	prefix := temporaryPrefix(name)
+	cutoff := now.Add(-staleTemporaryAge)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.directory, entry.Name()))
+	}
 }
 
 func validateDesired(value model.DesiredState) error {
