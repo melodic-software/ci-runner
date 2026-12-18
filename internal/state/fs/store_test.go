@@ -552,6 +552,52 @@ func TestQuarantineObservedLinksUnchangedCorruptionOnce(t *testing.T) {
 	}
 }
 
+type failFirstHardenACL struct {
+	calls []string
+}
+
+func (a *failFirstHardenACL) Harden(path string) error {
+	a.calls = append(a.calls, path)
+	if len(a.calls) == 1 {
+		return errors.New("acl unavailable")
+	}
+	return nil
+}
+
+func TestQuarantineObservedHardensAReusedLinkAfterAFailedAttempt(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "state")
+	locker, err := NewPlatformLocker(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl := &failFirstHardenACL{}
+	store, err := New(directory, locker, acl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(`{"phase":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.QuarantineObserved(context.Background()); err == nil {
+		t.Fatal("a quarantine whose evidence could not be secured must fail")
+	}
+	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("the failed attempt should leave its evidence link behind, matches=%v err=%v", matches, err)
+	}
+
+	if err := store.QuarantineObserved(context.Background()); err != nil {
+		t.Fatalf("a retry should secure the existing link and succeed: %v", err)
+	}
+	if len(acl.calls) != 2 || acl.calls[1] != matches[0] {
+		t.Fatalf("the retry must harden the reused evidence link %s before reporting success, hardened=%v", matches[0], acl.calls)
+	}
+}
+
 func TestQuarantineObservedNeverPrunesTheEvidenceItJustCreated(t *testing.T) {
 	store, directory := newTestStore(t)
 	if err := os.MkdirAll(directory, 0o700); err != nil {

@@ -169,7 +169,7 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 	for _, preserved := range existing {
 		info, statErr := os.Stat(filepath.Join(s.directory, preserved.name))
 		if statErr == nil && os.SameFile(sourceInfo, info) {
-			return nil
+			return s.secureCorruptObservedEvidence(filepath.Join(s.directory, preserved.name))
 		}
 	}
 	stamp := time.Now().UTC().Format(corruptObservedLayout)
@@ -187,13 +187,20 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return errors.New("preserve corrupt observed state: unique evidence name exhausted")
 	}
+	if err := s.secureCorruptObservedEvidence(evidence); err != nil {
+		return err
+	}
+	s.pruneCorruptObservedEvidenceBestEffort(filepath.Base(evidence))
+	return nil
+}
+
+func (s *Store) secureCorruptObservedEvidence(evidence string) error {
 	if err := s.acl.Harden(evidence); err != nil {
 		return fmt.Errorf("secure corrupt observed evidence: %w", err)
 	}
 	if err := syncDirectory(s.directory); err != nil {
 		return fmt.Errorf("flush corrupt observed evidence: %w", err)
 	}
-	s.pruneCorruptObservedEvidenceBestEffort(filepath.Base(evidence))
 	return nil
 }
 
