@@ -324,7 +324,7 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
   const automation = JSON.parse(
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
   );
-  assert.equal(automation.checks?.ratchets?.mode, "auto");
+  assert.equal(automation.checks?.ratchets?.mode, "enforcing");
   const runChecks = automation.checks?.runChecks ?? {};
   for (const key of [
     "typos",

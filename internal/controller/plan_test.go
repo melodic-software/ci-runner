@@ -639,7 +639,8 @@ func TestLowMemoryWithNoPendingWorkDoesNotBlockGate(t *testing.T) {
 	input.Resources.AvailableMemoryBytes = 20 << 30
 
 	plan := BuildPlan(input)
-	if plan.Phase != model.PhaseReady || plan.ResourceGate != (model.ResourceGateState{}) || len(plan.Start) != 0 {
+	wantGate := model.ResourceGateState{}
+	if plan.Phase != model.PhaseReady || plan.ResourceGate != wantGate || len(plan.Start) != 0 {
 		t.Fatalf("no-pending low-memory plan = %#v", plan)
 	}
 }
@@ -739,7 +740,9 @@ func TestMixedProfilesChargeExactMemory(t *testing.T) {
 	input.Resources.AvailableMemoryBytes = 48 << 30
 
 	plan := BuildPlan(input)
-	if len(plan.Start) != 2 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) || plan.Start[1] != (StartDecision{PoolID: "codeql", Count: 1}) {
+	wantOrg := StartDecision{PoolID: "org", Count: 1}
+	wantCodeQL := StartDecision{PoolID: "codeql", Count: 1}
+	if len(plan.Start) != 2 || plan.Start[0] != wantOrg || plan.Start[1] != wantCodeQL {
 		t.Fatalf("starts = %#v, want exact 8+24-GiB allocation", plan.Start)
 	}
 }
@@ -758,7 +761,8 @@ func TestOversizedHighPriorityTargetDoesNotStarveSmallerTarget(t *testing.T) {
 	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
-	if len(plan.Start) != 1 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) {
+	wantStart := StartDecision{PoolID: "org", Count: 1}
+	if len(plan.Start) != 1 || plan.Start[0] != wantStart {
 		t.Fatalf("starts = %#v, want smaller lower-priority target", plan.Start)
 	}
 }
@@ -779,7 +783,8 @@ func TestOutstandingAssignmentsUseWeightedMemoryAdmission(t *testing.T) {
 	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
-	if len(plan.Start) != 1 || plan.Start[0] != (StartDecision{PoolID: "org", Count: 1}) {
+	wantStart := StartDecision{PoolID: "org", Count: 1}
+	if len(plan.Start) != 1 || plan.Start[0] != wantStart {
 		t.Fatalf("outstanding starts = %#v, want the smaller service obligation", plan.Start)
 	}
 }

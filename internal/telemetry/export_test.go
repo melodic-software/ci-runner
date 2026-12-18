@@ -154,7 +154,7 @@ func TestInvalidSDKDisabledFailsSafelyWithoutExporter(t *testing.T) {
 	t.Setenv("OTEL_SDK_DISABLED", "sometimes")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
 	provider, problems := NewFromEnv(context.Background(), Options{HostID: "melo-desk-001", Version: "1.2.3"})
-	if provider.enabled || len(problems) != 1 || !strings.Contains(problems[0].Error(), "OTEL_SDK_DISABLED") {
+	if len(problems) != 1 || provider.enabled || !strings.Contains(problems[0].Error(), "OTEL_SDK_DISABLED") {
 		t.Fatalf("provider = %#v, problems = %v", provider, problems)
 	}
 }

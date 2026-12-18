@@ -12,22 +12,30 @@ import (
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 )
 
-func seedArtifactSweep(tb testing.TB, root string, records, expired, padding int, retention time.Duration) {
+type artifactSweepSeed struct {
+	root      string
+	records   int
+	expired   int
+	padding   int
+	retention time.Duration
+}
+
+func seedArtifactSweep(tb testing.TB, seed artifactSweepSeed) {
 	tb.Helper()
 	now := time.Now().UTC()
 	catalog := jobindex.Catalog{SchemaVersion: jobindex.SchemaVersion}
-	for index := range records {
+	for index := range seed.records {
 		name := fmt.Sprintf("runner-%05d", index)
-		logPath := filepath.Join(root, "logs", name+".log")
-		diagnosticPath := filepath.Join(root, "diag", name+"-diag.tar.gz")
-		for _, path := range []string{logPath, diagnosticPath, filepath.Join(root, "diag", name+"-resources.json")} {
+		logPath := filepath.Join(seed.root, "logs", name+".log")
+		diagnosticPath := filepath.Join(seed.root, "diag", name+"-diag.tar.gz")
+		for _, path := range []string{logPath, diagnosticPath, filepath.Join(seed.root, "diag", name+"-resources.json")} {
 			if err := os.WriteFile(path, []byte("evidence"), 0o600); err != nil {
 				tb.Fatal(err)
 			}
 		}
-		finalizedAt := now.Add(-time.Minute - time.Duration(records-index)*time.Second)
-		if index < expired {
-			finalizedAt = finalizedAt.Add(-2 * retention)
+		finalizedAt := now.Add(-time.Minute - time.Duration(seed.records-index)*time.Second)
+		if index < seed.expired {
+			finalizedAt = finalizedAt.Add(-2 * seed.retention)
 		}
 		catalog.Records = append(catalog.Records, jobindex.Record{
 			PoolID: "org", RunnerName: name, ContainerID: "container-" + name, JobID: "job-" + name,
@@ -36,13 +44,13 @@ func seedArtifactSweep(tb testing.TB, root string, records, expired, padding int
 			CompletedAt: finalizedAt, FinalizedAt: finalizedAt, UpdatedAt: finalizedAt,
 		})
 	}
-	for index := range padding {
+	for index := range seed.padding {
 		name := fmt.Sprintf("tombstone-%06d", index)
 		tombstonedAt := now.Add(-time.Minute)
 		catalog.Records = append(catalog.Records, jobindex.Record{
 			PoolID: "org", RunnerName: name, ContainerID: "container-" + name, JobID: "job-" + name,
-			Result: "success", LogPath: filepath.Join(root, "logs", name+".log"),
-			DiagnosticPath: filepath.Join(root, "diag", name+"-diag.tar.gz"),
+			Result: "success", LogPath: filepath.Join(seed.root, "logs", name+".log"),
+			DiagnosticPath: filepath.Join(seed.root, "diag", name+"-diag.tar.gz"),
 			FinalizedAt:    tombstonedAt, UpdatedAt: tombstonedAt, TombstonedAt: &tombstonedAt,
 		})
 	}
@@ -51,10 +59,10 @@ func seedArtifactSweep(tb testing.TB, root string, records, expired, padding int
 	if err != nil {
 		tb.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "state"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(seed.root, "state"), 0o700); err != nil {
 		tb.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "state", "jobs.json"), encoded, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(seed.root, "state", "jobs.json"), encoded, 0o600); err != nil {
 		tb.Fatal(err)
 	}
 }
@@ -83,7 +91,9 @@ func BenchmarkArtifactRetentionSweep(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				seedArtifactSweep(b, root, 3200, scenario.expired, 12000, policy.Retention)
+				seedArtifactSweep(b, artifactSweepSeed{
+					root: root, records: 3200, expired: scenario.expired, padding: 12000, retention: policy.Retention,
+				})
 				b.StartTimer()
 				if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
 					b.Fatal(err)

@@ -555,7 +555,8 @@ func TestDoctorAllowsStartingPhaseWithinStartupGrace(t *testing.T) {
 	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
 	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
-	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitOK {
+	code := application.Run(context.Background(), []string{"host", "doctor"})
+	if code != ExitOK {
 		t.Fatalf("doctor exit code = %d, want %d during startup grace\n%s", code, ExitOK, out.String())
 	}
 	if strings.Contains(out.String(), "[FAIL] controller-reconcile-progress") {
@@ -629,7 +630,8 @@ func TestDoctorAllowsAcknowledgedZeroDuringPlannedDrain(t *testing.T) {
 	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
 	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
-	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitOK {
+	code := application.Run(context.Background(), []string{"host", "doctor"})
+	if code != ExitOK {
 		t.Fatalf("doctor exit code = %d, want %d during planned drain\n%s", code, ExitOK, out.String())
 	}
 	if strings.Contains(out.String(), "[FAIL] github-listener/organization") {
@@ -673,7 +675,8 @@ func TestDoctorDoesNotReportCapacityStarvedWhileWorkIsActive(t *testing.T) {
 	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
 	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
-	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitOK {
+	code := application.Run(context.Background(), []string{"host", "doctor"})
+	if code != ExitOK {
 		t.Fatalf("doctor exit code = %d, want %d while busy work is preserved\n%s", code, ExitOK, out.String())
 	}
 	if strings.Contains(out.String(), "[FAIL] capacity-starved") {

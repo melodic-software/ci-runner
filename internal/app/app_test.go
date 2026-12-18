@@ -322,7 +322,8 @@ func TestForceStopRejectsStalePreview(t *testing.T) {
 		err:     controller.ErrForceStopStateChanged,
 	}
 	application, _, _ := newTestApplication(t, "FORCE STOP\n", store, force)
-	if code := application.Run(context.Background(), []string{"host", "force-stop"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "force-stop"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want %d", code, ExitStateChanged)
 	}
 }
@@ -336,7 +337,8 @@ func TestDegradedTimeoutHasDistinctExitCode(t *testing.T) {
 		Problems:      []model.Problem{{Code: "docker-start-timeout", Message: "timed out"}},
 	})
 	application, _, _ := newTestApplication(t, "", store, nil)
-	if code := application.Run(context.Background(), []string{"host", "status"}); code != ExitOperationTimedOut {
+	code := application.Run(context.Background(), []string{"host", "status"})
+	if code != ExitOperationTimedOut {
 		t.Fatalf("exit code %d, want %d", code, ExitOperationTimedOut)
 	}
 }
@@ -592,7 +594,8 @@ func TestControllerRestartRejectsReplacementAtWrongVersion(t *testing.T) {
 	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
 	application.dependencies.Tasks = tasks
 	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
-	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
 	}
 	if len(tasks.names) != 1 || !strings.Contains(errOut.String(), "does not match expected version") {
@@ -624,7 +627,8 @@ func TestControllerRestartRequiresDurableReceiptInsteadOfExitCode(t *testing.T) 
 	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
 	application.dependencies.Tasks = tasks
 	application.dependencies.RestartReceipts = &fakeRestartReceiptReader{err: state.ErrNotFound}
-	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
 	}
 	if len(tasks.names) != 0 || !strings.Contains(errOut.String(), "without a durable restart completion receipt") {
@@ -663,7 +667,8 @@ func TestControllerRestartRejectsWrongExitCodeWithoutReceipt(t *testing.T) {
 	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 1}}
 	application.dependencies.Tasks = tasks
 	application.dependencies.RestartReceipts = &fakeRestartReceiptReader{err: state.ErrNotFound}
-	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
 	}
 	if len(tasks.names) != 0 || !strings.Contains(errOut.String(), "no matching completion receipt") {
@@ -696,7 +701,8 @@ func TestControllerRestartRejectsWrongExitCodeWithMismatchedReceipt(t *testing.T
 	application.dependencies.Control = &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
 	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 1}}
 	application.dependencies.Tasks = tasks
-	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
 	}
 	if len(tasks.names) != 0 || !strings.Contains(errOut.String(), "no matching completion receipt") {
@@ -766,7 +772,8 @@ func TestControllerRestartRejectsAcknowledgementWithoutRequestID(t *testing.T) {
 	}
 	application.dependencies.Processes = fakeProcessObserver{handle: handle}
 	application.dependencies.Tasks = tasks
-	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
+	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
+	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
 	}
 	if handle.waited || len(tasks.names) != 0 || !strings.Contains(errOut.String(), "omitted its authenticated request ID") {

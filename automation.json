@@ -9,7 +9,21 @@
   "checks": {
     "languages": ["go", "shell", "markdown", "yaml", "javascript"],
     "ratchets": {
-      "mode": "auto"
+      "mode": "enforcing",
+      "maxInlineRunLines": 3,
+      "maxInlineScriptLines": 3,
+      "maxParams": 5,
+      "bidiUnicode": "error",
+      "noDeepParentTraversal": "error",
+      "cantFailTests": "error",
+      "banEnvScripts": "error",
+      "maxIfOperators": 4,
+      "maxWorkflowInputs": 7,
+      "maxActionInputs": 7,
+      "zeroWorkflowComments": "error",
+      "maxWorkflowLines": 500,
+      "requireJobTimeout": "error",
+      "requireShaPins": "error"
     },
     "runChecks": {
       "typos": true,

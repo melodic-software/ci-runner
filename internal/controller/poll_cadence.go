@@ -47,61 +47,69 @@ func boundPendingDrain(checkpoint *model.ObservedState, offered map[string]int) 
 	}
 }
 
-func (r *Reconciler) pollCheckpoint(
-	previous model.ObservedState,
-	pools []PoolSnapshot,
-	workers []model.Worker,
-	resources model.ResourceSnapshot,
-	power model.PowerSnapshot,
-	desktop model.DesktopStatus,
-	plan Plan,
-	now time.Time,
-	operationProblems []model.Problem,
-) model.ObservedState {
-	previousPools := make(map[string]model.PoolObservation, len(previous.Pools))
-	for _, pool := range previous.Pools {
+type pollCheckpointInput struct {
+	previous          model.ObservedState
+	pools             []PoolSnapshot
+	workers           []model.Worker
+	resources         model.ResourceSnapshot
+	power             model.PowerSnapshot
+	desktop           model.DesktopStatus
+	plan              Plan
+	now               time.Time
+	operationProblems []model.Problem
+}
+
+func (r *Reconciler) pollCheckpoint(input pollCheckpointInput) model.ObservedState {
+	previousPools := make(map[string]model.PoolObservation, len(input.previous.Pools))
+	for _, pool := range input.previous.Pools {
 		previousPools[pool.ID] = pool
 	}
 	observedPools := make([]model.PoolObservation, 0, len(r.config.GitHub.Targets))
 	for _, target := range r.config.GitHub.Targets {
-		pool := findPool(pools, target.ID)
+		pool := findPool(input.pools, target.ID)
 		prior := previousPools[target.ID]
 		acknowledged := prior.CapacityAcknowledged && !pool.AssignmentsUnconfirmed &&
-			prior.MaxCapacity == plan.AdvertisedCapacity[target.ID] &&
+			prior.MaxCapacity == input.plan.AdvertisedCapacity[target.ID] &&
 			prior.ScaleSetID == pool.Identity.ScaleSetID &&
 			prior.ListenerID == pool.Identity.ListenerID
-		updatedAt := r.poolAcknowledgementTransitionAt(
-			target.ID, prior, pool.Identity.ScaleSetID, pool.Identity.ListenerID,
-			prior.MaxCapacity, plan.AdvertisedCapacity[target.ID], acknowledged, now,
-		)
+		updatedAt := r.poolAcknowledgementTransitionAt(poolAcknowledgementState{
+			targetID:        target.ID,
+			prior:           prior,
+			scaleSetID:      pool.Identity.ScaleSetID,
+			listenerID:      pool.Identity.ListenerID,
+			capacity:        prior.MaxCapacity,
+			pendingCapacity: input.plan.AdvertisedCapacity[target.ID],
+			acknowledged:    acknowledged,
+			now:             input.now,
+		})
 		observedPools = append(observedPools, model.PoolObservation{
 			ID: target.ID, ScaleSetID: pool.Identity.ScaleSetID, ListenerID: pool.Identity.ListenerID,
 			TotalAssignedJobs: pool.TotalAssignedJobs, MaxCapacity: prior.MaxCapacity, CapacityAcknowledged: acknowledged,
 			DrainServiceCapacity: pool.DrainServiceCapacity,
-			DesiredWorkers:       plan.DesiredWorkers[target.ID], UpdatedAt: updatedAt,
+			DesiredWorkers:       input.plan.DesiredWorkers[target.ID], UpdatedAt: updatedAt,
 		})
 	}
 
-	phase := plan.Phase
-	if len(operationProblems) > 0 {
+	phase := input.plan.Phase
+	if len(input.operationProblems) > 0 {
 		phase = model.PhaseDegraded
 	}
 	var drainStartedAt *time.Time
-	if plan.Phase == model.PhaseDraining {
-		drainStartedAt = previous.DrainStartedAt
-		if drainStartedAt == nil || now.Before(*drainStartedAt) {
-			value := now
+	if input.plan.Phase == model.PhaseDraining {
+		drainStartedAt = input.previous.DrainStartedAt
+		if drainStartedAt == nil || input.now.Before(*drainStartedAt) {
+			value := input.now
 			drainStartedAt = &value
 		}
 	}
-	problems := append([]model.Problem(nil), plan.Problems...)
-	problems = append(problems, operationProblems...)
+	problems := append([]model.Problem(nil), input.plan.Problems...)
+	problems = append(problems, input.operationProblems...)
 	return model.ObservedState{
-		SchemaVersion: 1, Phase: phase, HeartbeatAt: now, DrainStartedAt: drainStartedAt,
-		QuiesceReason: plan.QuiesceReason, Version: r.version,
-		Pools: observedPools, Workers: append([]model.Worker(nil), workers...), Resources: resources,
-		Power: power, Desktop: desktop, ResourceGate: plan.ResourceGate, PowerGate: plan.PowerGate,
-		Problems: problems, Controller: r.controllerCost(), Presence: plan.Presence,
+		SchemaVersion: 1, Phase: phase, HeartbeatAt: input.now, DrainStartedAt: drainStartedAt,
+		QuiesceReason: input.plan.QuiesceReason, Version: r.version,
+		Pools: observedPools, Workers: append([]model.Worker(nil), input.workers...), Resources: input.resources,
+		Power: input.power, Desktop: input.desktop, ResourceGate: input.plan.ResourceGate, PowerGate: input.plan.PowerGate,
+		Problems: problems, Controller: r.controllerCost(), Presence: input.plan.Presence,
 	}
 }
 
@@ -121,29 +129,40 @@ func (r *Reconciler) pendingCapacitySnapshot() map[string]int {
 	return maps.Clone(r.pendingCapacity)
 }
 
-func poolAcknowledgementTransitionAt(prior model.PoolObservation, scaleSetID int64, listenerID string, capacity int, acknowledged bool, now time.Time) time.Time {
-	if prior.UpdatedAt.IsZero() || prior.ScaleSetID != scaleSetID || prior.ListenerID != listenerID ||
-		prior.MaxCapacity != capacity || prior.CapacityAcknowledged != acknowledged {
-		return now
-	}
-	return prior.UpdatedAt
+type poolAcknowledgementState struct {
+	targetID        string
+	prior           model.PoolObservation
+	scaleSetID      int64
+	listenerID      string
+	capacity        int
+	pendingCapacity int
+	acknowledged    bool
+	now             time.Time
 }
 
-func (r *Reconciler) poolAcknowledgementTransitionAt(targetID string, prior model.PoolObservation, scaleSetID int64, listenerID string, capacity, pendingCapacity int, acknowledged bool, now time.Time) time.Time {
-	transitionAt := poolAcknowledgementTransitionAt(prior, scaleSetID, listenerID, capacity, acknowledged, now)
+func poolAcknowledgementTransitionAt(state poolAcknowledgementState) time.Time {
+	if state.prior.UpdatedAt.IsZero() || state.prior.ScaleSetID != state.scaleSetID || state.prior.ListenerID != state.listenerID ||
+		state.prior.MaxCapacity != state.capacity || state.prior.CapacityAcknowledged != state.acknowledged {
+		return state.now
+	}
+	return state.prior.UpdatedAt
+}
+
+func (r *Reconciler) poolAcknowledgementTransitionAt(state poolAcknowledgementState) time.Time {
+	transitionAt := poolAcknowledgementTransitionAt(state)
 	r.capacityMu.Lock()
 	defer r.capacityMu.Unlock()
 	if r.pendingCapacity == nil {
 		r.pendingCapacity = make(map[string]int)
 	}
-	if acknowledged {
-		delete(r.pendingCapacity, targetID)
+	if state.acknowledged {
+		delete(r.pendingCapacity, state.targetID)
 		return transitionAt
 	}
-	if previous, found := r.pendingCapacity[targetID]; found && previous != pendingCapacity {
-		transitionAt = now
+	if previous, found := r.pendingCapacity[state.targetID]; found && previous != state.pendingCapacity {
+		transitionAt = state.now
 	}
-	r.pendingCapacity[targetID] = pendingCapacity
+	r.pendingCapacity[state.targetID] = state.pendingCapacity
 	return transitionAt
 }
 
@@ -198,7 +217,17 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 				plan := BuildPlan(input)
 				r.noteResourceGate(ctx, plan.ResourceGate, resources, now)
 				plan.AdvertisedCapacity = sequenceCapacityTransfer(state.beforePoll, plan.AdvertisedCapacity)
-				checkpoint = r.pollCheckpoint(checkpoint, state.pools, state.workers, resources, power, state.desktop, plan, now, state.operationProblems)
+				checkpoint = r.pollCheckpoint(pollCheckpointInput{
+					previous:          checkpoint,
+					pools:             state.pools,
+					workers:           state.workers,
+					resources:         resources,
+					power:             power,
+					desktop:           state.desktop,
+					plan:              plan,
+					now:               now,
+					operationProblems: state.operationProblems,
+				})
 				boundPendingDrain(&checkpoint, state.advertised)
 				state.observed = checkpoint
 				result.observed = checkpoint

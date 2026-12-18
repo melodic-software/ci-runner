@@ -17,25 +17,27 @@ type runtimeAccessController interface {
 	Verify(string) error
 }
 
-func newWorkerRuntime(
-	cfg config.Config,
-	manifest CompatibilityManifest,
-	acl runtimeAccessController,
-	jobs jobindex.Store,
-	telemetryRecorder telemetry.Recorder,
-	onError func(error),
-) (*dockerruntime.Runtime, error) {
-	artifacts, err := newWorkerArtifactSink(cfg, acl, jobs)
+type workerRuntimeOptions struct {
+	cfg               config.Config
+	manifest          CompatibilityManifest
+	acl               runtimeAccessController
+	jobs              jobindex.Store
+	telemetryRecorder telemetry.Recorder
+	onError           func(error)
+}
+
+func newWorkerRuntime(opts workerRuntimeOptions) (*dockerruntime.Runtime, error) {
+	artifacts, err := newWorkerArtifactSink(opts.cfg, opts.acl, opts.jobs)
 	if err != nil {
 		return nil, err
 	}
 	return dockerruntime.NewLocal(dockerruntime.Options{
-		HostID: cfg.Host.ID, ControllerVersion: buildinfo.Version, Image: manifest.WorkerReference(),
-		DockerLogMaxSizeBytes: uint64(cfg.Logs.Docker.MaxSize), DockerLogMaxFiles: cfg.Logs.Docker.MaxFiles,
-		IdleConfirmationWindow: cfg.Drain.IdleConfirmationWindow.Duration,
-		FinalizationTimeout:    cfg.Logs.WorkerFinalizationTimeout.Duration,
-		ImagePullTimeout:       cfg.WorkerImage.PullTimeout.Duration,
-		Artifacts:              artifacts, OnError: onError, Telemetry: telemetryRecorder,
+		HostID: opts.cfg.Host.ID, ControllerVersion: buildinfo.Version, Image: opts.manifest.WorkerReference(),
+		DockerLogMaxSizeBytes: uint64(opts.cfg.Logs.Docker.MaxSize), DockerLogMaxFiles: opts.cfg.Logs.Docker.MaxFiles,
+		IdleConfirmationWindow: opts.cfg.Drain.IdleConfirmationWindow.Duration,
+		FinalizationTimeout:    opts.cfg.Logs.WorkerFinalizationTimeout.Duration,
+		ImagePullTimeout:       opts.cfg.WorkerImage.PullTimeout.Duration,
+		Artifacts:              artifacts, OnError: opts.onError, Telemetry: opts.telemetryRecorder,
 	})
 }
 

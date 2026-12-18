@@ -22,7 +22,8 @@ func TestRebootArgsIncludesPlannedReasonBeforeComment(t *testing.T) {
 func TestRebootArgsOmitsCommentAndReasonWhenEmpty(t *testing.T) {
 	t.Parallel()
 	args := rebootArgs(5*time.Second, "")
-	if !slices.Equal(args, []string{"/r", "/t", "5"}) {
+	want := []string{"/r", "/t", "5"}
+	if !slices.Equal(args, want) {
 		t.Fatalf("reboot args = %#v", args)
 	}
 }

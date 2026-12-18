@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/scaleset"
 	statefs "github.com/melodic-software/ci-runner/internal/state/fs"
 )
 
@@ -175,7 +176,8 @@ func TestImmutableIdentityConflictsAndIdempotentRedelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := events.JobStarted(context.Background(), "org", "runner", "different-job", time.Time{}); !errors.Is(err, ErrConflict) {
+	err := events.JobStarted(context.Background(), "org", "runner", "different-job", time.Time{})
+	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting redelivery error = %v", err)
 	}
 }
@@ -288,7 +290,9 @@ func TestActiveJobSurvivesRestartAndCompletionClearsIt(t *testing.T) {
 	if jobID, active, err := reopened.ActiveJob(context.Background(), "org", "runner"); err != nil || !active || jobID != "job-1" {
 		t.Fatalf("reopened active job = %q %t, err=%v", jobID, active, err)
 	}
-	if err := events.JobCompleted(context.Background(), "org", "runner", "job-1", "Succeeded", time.Time{}); err != nil {
+	if err := events.JobCompleted(context.Background(), scaleset.JobCompletion{
+		PoolID: "org", RunnerName: "runner", JobID: "job-1", Result: "Succeeded",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, active, err := reopened.ActiveJob(context.Background(), "org", "runner"); err != nil || active {

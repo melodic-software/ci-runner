@@ -191,7 +191,12 @@ func TestRecorderExportsAggregateFleetStateWithoutHighCardinalityIdentity(t *tes
 	if got := intGaugeValue(t, metrics["ci_runner.accounting.transient_lag"], "ci_runner.pool.id", "org"); got != 1 {
 		t.Errorf("transient accounting lag = %d, want 1", got)
 	}
-	if got := intGaugeValueWithTwoAttributes(t, metrics["ci_runner.workers"], "ci_runner.pool.id", "org", "ci_runner.worker.state", "exited"); got != 0 {
+	if got := intGaugeValueWithTwoAttributes(
+		t,
+		metrics["ci_runner.workers"],
+		metricAttribute{key: "ci_runner.pool.id", value: "org"},
+		metricAttribute{key: "ci_runner.worker.state", value: "exited"},
+	); got != 0 {
 		t.Errorf("exited workers = %d, want explicit zero", got)
 	}
 	if got := intHistogramSum(t, metrics["ci_runner.worker.memory.peak"]); got != 1986422374 {
@@ -309,17 +314,21 @@ func TestRecorderOmitsUnavailableCheckpointAge(t *testing.T) {
 
 func TestOneShotBrokerTaskCanceledLogDoesNotOverrideSuccessfulContainerExit(t *testing.T) {
 	t.Parallel()
-	if got := ClassifyWorkerFinalization(WorkerFinalization{ExitObserved: true, ExitCode: 0}); got != WorkerFinalizationCompleted {
-		t.Fatalf("zero-exit finalization = %q, want completed", got)
+	completed := ClassifyWorkerFinalization(WorkerFinalization{ExitObserved: true, ExitCode: 0})
+	if completed != WorkerFinalizationCompleted {
+		t.Fatalf("zero-exit finalization = %q, want completed", completed)
 	}
-	if got := ClassifyWorkerFinalization(WorkerFinalization{ExitObserved: true, ExitCode: 1}); got != WorkerFinalizationWorkerError {
-		t.Fatalf("nonzero-exit finalization = %q, want worker error", got)
+	workerErr := ClassifyWorkerFinalization(WorkerFinalization{ExitObserved: true, ExitCode: 1})
+	if workerErr != WorkerFinalizationWorkerError {
+		t.Fatalf("nonzero-exit finalization = %q, want worker error", workerErr)
 	}
-	if got := ClassifyWorkerFinalization(WorkerFinalization{Err: context.DeadlineExceeded}); got != WorkerFinalizationRuntimeError {
-		t.Fatalf("artifact deadline finalization = %q, want runtime error", got)
+	runtimeErr := ClassifyWorkerFinalization(WorkerFinalization{Err: context.DeadlineExceeded})
+	if runtimeErr != WorkerFinalizationRuntimeError {
+		t.Fatalf("artifact deadline finalization = %q, want runtime error", runtimeErr)
 	}
-	if got := ClassifyWorkerFinalization(WorkerFinalization{Err: context.Canceled, ControllerShutdown: true}); got != WorkerFinalizationCanceled {
-		t.Fatalf("controller-shutdown finalization = %q, want canceled", got)
+	canceled := ClassifyWorkerFinalization(WorkerFinalization{Err: context.Canceled, ControllerShutdown: true})
+	if canceled != WorkerFinalizationCanceled {
+		t.Fatalf("controller-shutdown finalization = %q, want canceled", canceled)
 	}
 }
 
@@ -348,18 +357,23 @@ func intGaugeValue(t *testing.T, current metricdata.Metrics, key, value string) 
 	return 0
 }
 
-func intGaugeValueWithTwoAttributes(t *testing.T, current metricdata.Metrics, key1, value1, key2, value2 string) int64 {
+type metricAttribute struct {
+	key   string
+	value string
+}
+
+func intGaugeValueWithTwoAttributes(t *testing.T, current metricdata.Metrics, first, second metricAttribute) int64 {
 	t.Helper()
 	gauge, ok := current.Data.(metricdata.Gauge[int64])
 	if !ok {
 		t.Fatalf("metric %q data = %T, want int64 gauge", current.Name, current.Data)
 	}
 	for _, point := range gauge.DataPoints {
-		if setValue(point.Attributes, key1) == value1 && setValue(point.Attributes, key2) == value2 {
+		if setValue(point.Attributes, first.key) == first.value && setValue(point.Attributes, second.key) == second.value {
 			return point.Value
 		}
 	}
-	t.Fatalf("metric %q has no point %s=%s,%s=%s", current.Name, key1, value1, key2, value2)
+	t.Fatalf("metric %q has no point %s=%s,%s=%s", current.Name, first.key, first.value, second.key, second.value)
 	return 0
 }
 

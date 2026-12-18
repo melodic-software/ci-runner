@@ -27,9 +27,12 @@ func TestCompleteControllerShutdownDoesNotAuthorizeVisiblePartialReceipt(t *test
 	t.Parallel()
 	writeFailure := errors.New("directory flush failed after atomic replace")
 	writer := &recordingRestartReceiptWriter{err: writeFailure, appendBeforeError: true}
-	err := completeControllerShutdown(context.Background(), nil, controller.ShutdownSignal{
-		RequestID: "restart-request-1", Restart: true,
-	}, writer, 4242, "1.2.3")
+	err := completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+		signal:          controller.ShutdownSignal{RequestID: "restart-request-1", Restart: true},
+		restartReceipts: writer,
+		processID:       4242,
+		version:         "1.2.3",
+	})
 	if !errors.Is(err, writeFailure) || errors.Is(err, ErrControllerRestartRequested) {
 		t.Fatalf("error = %v, want ordinary receipt failure without restart sentinel", err)
 	}
@@ -41,9 +44,12 @@ func TestCompleteControllerShutdownDoesNotAuthorizeVisiblePartialReceipt(t *test
 func TestCompleteControllerShutdownPersistsExactRestartReceipt(t *testing.T) {
 	t.Parallel()
 	writer := &recordingRestartReceiptWriter{}
-	err := completeControllerShutdown(context.Background(), nil, controller.ShutdownSignal{
-		RequestID: "restart-request-1", Reason: "test restart", Restart: true,
-	}, writer, 4242, "1.2.3")
+	err := completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+		signal:          controller.ShutdownSignal{RequestID: "restart-request-1", Reason: "test restart", Restart: true},
+		restartReceipts: writer,
+		processID:       4242,
+		version:         "1.2.3",
+	})
 	if !errors.Is(err, ErrControllerRestartRequested) {
 		t.Fatalf("error = %v, want restart sentinel", err)
 	}
@@ -60,9 +66,13 @@ func TestCompleteControllerShutdownPersistsExactRestartReceipt(t *testing.T) {
 func TestCompleteControllerShutdownDegradedDrainCompletesRestartOnly(t *testing.T) {
 	t.Parallel()
 	writer := &recordingRestartReceiptWriter{}
-	err := completeControllerShutdown(context.Background(), controller.ErrShutdownDegraded, controller.ShutdownSignal{
-		RequestID: "restart-request-1", Reason: "degraded restart", Restart: true,
-	}, writer, 4242, "1.2.3")
+	err := completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+		shutdownErr:     controller.ErrShutdownDegraded,
+		signal:          controller.ShutdownSignal{RequestID: "restart-request-1", Reason: "degraded restart", Restart: true},
+		restartReceipts: writer,
+		processID:       4242,
+		version:         "1.2.3",
+	})
 	if !errors.Is(err, ErrControllerRestartRequested) {
 		t.Fatalf("error = %v, want restart sentinel for a degraded drain under restart", err)
 	}
@@ -74,9 +84,13 @@ func TestCompleteControllerShutdownDegradedDrainCompletesRestartOnly(t *testing.
 func TestCompleteControllerShutdownDegradedDrainFailsClosedWithoutRestart(t *testing.T) {
 	t.Parallel()
 	writer := &recordingRestartReceiptWriter{}
-	err := completeControllerShutdown(context.Background(), controller.ErrShutdownDegraded, controller.ShutdownSignal{
-		Reason: "stop for update", Restart: false,
-	}, writer, 4242, "1.2.3")
+	err := completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+		shutdownErr:     controller.ErrShutdownDegraded,
+		signal:          controller.ShutdownSignal{Reason: "stop for update", Restart: false},
+		restartReceipts: writer,
+		processID:       4242,
+		version:         "1.2.3",
+	})
 	if !errors.Is(err, controller.ErrShutdownDegraded) || errors.Is(err, ErrControllerRestartRequested) {
 		t.Fatalf("error = %v, want the degraded drain surfaced, not a safe-stop result", err)
 	}
@@ -115,7 +129,13 @@ func TestCompleteControllerShutdownFailsClosedWithoutReceipt(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := completeControllerShutdown(context.Background(), test.shutdownErr, test.signal, test.writer, 4242, "1.2.3")
+			err := completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+				shutdownErr:     test.shutdownErr,
+				signal:          test.signal,
+				restartReceipts: test.writer,
+				processID:       4242,
+				version:         "1.2.3",
+			})
 			if errors.Is(err, ErrControllerRestartRequested) {
 				t.Fatalf("ordinary failure produced restart sentinel: %v", err)
 			}

@@ -70,14 +70,17 @@ func TestLogsCleanupIsExplicitAndMutuallyExclusive(t *testing.T) {
 		cleaned = true
 		return nil
 	})}
-	if code := application.Run(context.Background(), []string{"host", "logs", "--cleanup"}); code != ExitOK || !cleaned {
-		t.Fatalf("cleanup exit=%d cleaned=%t output=%q", code, cleaned, output.String())
+	cleanupCode := application.Run(context.Background(), []string{"host", "logs", "--cleanup"})
+	if cleanupCode != ExitOK || !cleaned {
+		t.Fatalf("cleanup exit=%d cleaned=%t output=%q", cleanupCode, cleaned, output.String())
 	}
-	if code := application.Run(context.Background(), []string{"host", "logs", "--cleanup", "--follow"}); code != ExitUsage {
-		t.Fatalf("mutually exclusive cleanup exit=%d", code)
+	followCode := application.Run(context.Background(), []string{"host", "logs", "--cleanup", "--follow"})
+	if followCode != ExitUsage {
+		t.Fatalf("mutually exclusive cleanup exit=%d", followCode)
 	}
-	if code := application.Run(context.Background(), []string{"host", "logs", "--audit", "--purge"}); code != ExitUsage {
-		t.Fatalf("mutually exclusive audit/purge exit=%d", code)
+	purgeCode := application.Run(context.Background(), []string{"host", "logs", "--audit", "--purge"})
+	if purgeCode != ExitUsage {
+		t.Fatalf("mutually exclusive audit/purge exit=%d", purgeCode)
 	}
 }
 

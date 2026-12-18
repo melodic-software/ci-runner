@@ -27,7 +27,9 @@ func TestRetryableClassification(t *testing.T) {
 			t.Errorf("%s should be retryable", kind)
 		}
 	}
-	if Retryable(&Error{Kind: ErrorUnauthorized}) || Retryable(errors.New("plain")) {
+	unauthorized := &Error{Kind: ErrorUnauthorized}
+	plain := errors.New("plain")
+	if got, want := Retryable(unauthorized) || Retryable(plain), false; got != want {
 		t.Fatal("non-retryable error classified as retryable")
 	}
 }

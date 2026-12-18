@@ -820,7 +820,7 @@ type failingJobEventSink struct{ err error }
 func (s failingJobEventSink) JobStarted(context.Context, string, string, string, time.Time) error {
 	return s.err
 }
-func (s failingJobEventSink) JobCompleted(context.Context, string, string, string, string, time.Time) error {
+func (s failingJobEventSink) JobCompleted(context.Context, JobCompletion) error {
 	return s.err
 }
 
@@ -858,9 +858,14 @@ func (s *recordingJobEventSink) JobStarted(_ context.Context, _, _, _ string, ru
 	s.startedAssignAt = append(s.startedAssignAt, runnerAssignedAt)
 	return nil
 }
-func (s *recordingJobEventSink) JobCompleted(_ context.Context, poolID, runnerName, jobID, result string, runnerAssignedAt time.Time) error {
-	s.completions = append(s.completions, recordedCompletion{poolID: poolID, runnerName: runnerName, jobID: jobID, result: result})
-	s.completionAssign = append(s.completionAssign, runnerAssignedAt)
+func (s *recordingJobEventSink) JobCompleted(_ context.Context, completion JobCompletion) error {
+	s.completions = append(s.completions, recordedCompletion{
+		poolID:     completion.PoolID,
+		runnerName: completion.RunnerName,
+		jobID:      completion.JobID,
+		result:     completion.Result,
+	})
+	s.completionAssign = append(s.completionAssign, completion.RunnerAssignedAt)
 	return nil
 }
 

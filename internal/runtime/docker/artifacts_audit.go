@@ -80,7 +80,14 @@ func isInFlightTemporary(name string) bool {
 
 func (s *FileArtifactSink) Audit(ctx context.Context, adopted []ArtifactMetadata, inventoryAvailable bool, inventoryError string) (ArtifactAuditReport, error) {
 	catalog, catalogAvailable, catalogError := s.loadCatalogSoft(ctx)
-	return s.buildAuditReport(catalog, adopted, inventoryAvailable, inventoryError, catalogAvailable, catalogError)
+	return s.buildAuditReport(auditReportInput{
+		catalog:            catalog,
+		adopted:            adopted,
+		inventoryAvailable: inventoryAvailable,
+		inventoryError:     inventoryError,
+		catalogAvailable:   catalogAvailable,
+		catalogError:       catalogError,
+	})
 }
 
 func (s *FileArtifactSink) PurgeUnreferencedNow(ctx context.Context, adopted []ArtifactMetadata, dryRun bool) (ArtifactPurgeResult, error) {
@@ -108,7 +115,12 @@ func (s *FileArtifactSink) PurgeUnreferenced(ctx context.Context, dryRun bool) (
 }
 
 func (s *FileArtifactSink) purgeUnreferenced(ctx context.Context, catalog jobindex.Catalog, adopted []ArtifactMetadata, dryRun bool) (ArtifactPurgeResult, error) {
-	report, err := s.buildAuditReport(catalog, adopted, true, "", true, "")
+	report, err := s.buildAuditReport(auditReportInput{
+		catalog:            catalog,
+		adopted:            adopted,
+		inventoryAvailable: true,
+		catalogAvailable:   true,
+	})
 	if err != nil {
 		return ArtifactPurgeResult{DryRun: dryRun}, err
 	}
@@ -137,25 +149,27 @@ func (s *FileArtifactSink) purgeUnreferenced(ctx context.Context, catalog jobind
 	return result, nil
 }
 
-func (s *FileArtifactSink) buildAuditReport(
-	catalog jobindex.Catalog,
-	adopted []ArtifactMetadata,
-	inventoryAvailable bool,
-	inventoryError string,
-	catalogAvailable bool,
-	catalogError string,
-) (ArtifactAuditReport, error) {
+type auditReportInput struct {
+	catalog            jobindex.Catalog
+	adopted            []ArtifactMetadata
+	inventoryAvailable bool
+	inventoryError     string
+	catalogAvailable   bool
+	catalogError       string
+}
+
+func (s *FileArtifactSink) buildAuditReport(input auditReportInput) (ArtifactAuditReport, error) {
 	cutoff := time.Now().UTC().Add(-s.policy.Retention)
 	report := ArtifactAuditReport{
 		RetentionCutoff:    cutoff,
-		CatalogAvailable:   catalogAvailable,
-		CatalogError:       catalogError,
-		InventoryAvailable: inventoryAvailable,
-		InventoryError:     inventoryError,
+		CatalogAvailable:   input.catalogAvailable,
+		CatalogError:       input.catalogError,
+		InventoryAvailable: input.inventoryAvailable,
+		InventoryError:     input.inventoryError,
 	}
 
-	referenced, catalogPaths := buildReferencedFromCatalog(s.logDirectory, s.diagnosticDirectory, catalog)
-	mergeReferenced(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, adopted))
+	referenced, catalogPaths := buildReferencedFromCatalog(s.logDirectory, s.diagnosticDirectory, input.catalog)
+	mergeReferenced(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, input.adopted))
 	if journal, available, journalError := s.loadDropJournal(); available {
 		report.DropJournalAvailable = true
 		report.CompactionsDropped = journal.Entries
@@ -166,8 +180,8 @@ func (s *FileArtifactSink) buildAuditReport(
 	} else {
 		report.DropJournalAvailable = true
 	}
-	if inventoryAvailable {
-		report.TombstonedAdopted = findTombstonedAdopted(catalog, adopted)
+	if input.inventoryAvailable {
+		report.TombstonedAdopted = findTombstonedAdopted(input.catalog, input.adopted)
 	}
 
 	for _, root := range []string{s.logDirectory, s.diagnosticDirectory} {
