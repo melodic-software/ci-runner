@@ -138,11 +138,11 @@ jobs:
     outputs:
       worker-digest: ${{ steps.result.outputs.worker_digest }}
     permissions:
-      contents: write # Create the immutable GitHub release and upload assets.
-      packages: write # Push the untagged worker candidate by digest.
-      attestations: write # Store exact artifact and image provenance.
-      artifact-metadata: write # Link the attested OCI digest to organization artifact metadata.
-      id-token: write # Sign GitHub attestations through OIDC.
+      contents: write
+      packages: write
+      attestations: write
+      artifact-metadata: write
+      id-token: write
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -340,7 +340,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write # Create or verify only the two version/source tags for the proven digest.
+      packages: write
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

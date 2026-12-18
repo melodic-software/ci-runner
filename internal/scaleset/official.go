@@ -22,12 +22,20 @@ const (
 	OfficialClientCommit  = "af394d86c0d5024225238b0209043c70193bcfe6"
 )
 
+type JobCompletion struct {
+	PoolID           string
+	RunnerName       string
+	JobID            string
+	Result           string
+	RunnerAssignedAt time.Time
+}
+
 type JobEventSink interface {
 	JobStarted(context.Context, string, string, string, time.Time) error
 	// JobCompleted receives only completions with an exact runner identity.
 	// Valid canceled-before-assignment events are not runner-indexable and are
 	// acknowledged without calling this method.
-	JobCompleted(context.Context, string, string, string, string, time.Time) error
+	JobCompleted(context.Context, JobCompletion) error
 }
 
 type DiscardJobEventSink struct{}
@@ -35,7 +43,7 @@ type DiscardJobEventSink struct{}
 func (DiscardJobEventSink) JobStarted(context.Context, string, string, string, time.Time) error {
 	return nil
 }
-func (DiscardJobEventSink) JobCompleted(context.Context, string, string, string, string, time.Time) error {
+func (DiscardJobEventSink) JobCompleted(context.Context, JobCompletion) error {
 	return nil
 }
 
@@ -267,7 +275,13 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 		}
 	}
 	for _, completed := range identifiedCompletions {
-		if err := c.opts.Events.JobCompleted(ctx, target.definition.TargetID, completed.RunnerName, completed.JobID, completed.Result, completed.RunnerAssignTime); err != nil {
+		if err := c.opts.Events.JobCompleted(ctx, JobCompletion{
+			PoolID:           target.definition.TargetID,
+			RunnerName:       completed.RunnerName,
+			JobID:            completed.JobID,
+			Result:           completed.Result,
+			RunnerAssignedAt: completed.RunnerAssignTime,
+		}); err != nil {
 			return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job-completed event", Err: err}
 		}
 	}

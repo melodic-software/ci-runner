@@ -34,12 +34,26 @@ func RunMain(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 	}
 	file, err := os.Open(configPath)
 	if err != nil {
-		return reportConfigLoadFailure(out, errOut, requestsJSONConfigValidation(commandArgs), "open", configPath, err)
+		return reportConfigLoadFailure(configLoadFailure{
+			out:           out,
+			errOut:        errOut,
+			jsonRequested: requestsJSONConfigValidation(commandArgs),
+			action:        "open",
+			configPath:    configPath,
+			err:           err,
+		})
 	}
 	cfg, loadErr := config.Load(file)
 	closeErr := file.Close()
 	if err := errors.Join(loadErr, closeErr); err != nil {
-		return reportConfigLoadFailure(out, errOut, requestsJSONConfigValidation(commandArgs), "load", configPath, err)
+		return reportConfigLoadFailure(configLoadFailure{
+			out:           out,
+			errOut:        errOut,
+			jsonRequested: requestsJSONConfigValidation(commandArgs),
+			action:        "load",
+			configPath:    configPath,
+			err:           err,
+		})
 	}
 	for _, warning := range cfg.Warnings {
 		writef(errOut, "warning: %s\n", warning)
@@ -203,15 +217,24 @@ func newConfigValidationResult(cfg config.Config) (configValidationResult, error
 	}, nil
 }
 
-func reportConfigLoadFailure(out, errOut io.Writer, jsonRequested bool, action, configPath string, err error) int {
-	if jsonRequested {
-		_ = json.NewEncoder(out).Encode(struct {
+type configLoadFailure struct {
+	out           io.Writer
+	errOut        io.Writer
+	jsonRequested bool
+	action        string
+	configPath    string
+	err           error
+}
+
+func reportConfigLoadFailure(failure configLoadFailure) int {
+	if failure.jsonRequested {
+		_ = json.NewEncoder(failure.out).Encode(struct {
 			SchemaVersion int    `json:"schemaVersion"`
 			Valid         bool   `json:"valid"`
 			Error         string `json:"error"`
-		}{SchemaVersion: 1, Valid: false, Error: err.Error()})
+		}{SchemaVersion: 1, Valid: false, Error: failure.err.Error()})
 	} else {
-		writef(errOut, "%s configuration %q: %v\n", action, configPath, err)
+		writef(failure.errOut, "%s configuration %q: %v\n", failure.action, failure.configPath, failure.err)
 	}
 	return ExitInvalidConfig
 }

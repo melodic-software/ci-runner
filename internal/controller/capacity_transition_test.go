@@ -69,14 +69,16 @@ func TestCapacityTransferDecreasesBeforeCrossPoolIncrease(t *testing.T) {
 	}}
 
 	first := sequenceCapacityTransfer(previous, map[string]int{"light": 10, "build": 2})
-	if want := map[string]int{"light": 10, "build": 0}; !reflect.DeepEqual(first, want) {
-		t.Fatalf("first transfer phase = %#v, want %#v", first, want)
+	wantFirst := map[string]int{"light": 10, "build": 0}
+	if !reflect.DeepEqual(first, wantFirst) {
+		t.Fatalf("first transfer phase = %#v, want %#v", first, wantFirst)
 	}
 
 	previous.Pools[0].MaxCapacity = 10
 	second := sequenceCapacityTransfer(previous, map[string]int{"light": 10, "build": 2})
-	if want := map[string]int{"light": 10, "build": 2}; !reflect.DeepEqual(second, want) {
-		t.Fatalf("second transfer phase = %#v, want %#v", second, want)
+	wantSecond := map[string]int{"light": 10, "build": 2}
+	if !reflect.DeepEqual(second, wantSecond) {
+		t.Fatalf("second transfer phase = %#v, want %#v", second, wantSecond)
 	}
 }
 
@@ -88,7 +90,8 @@ func TestCapacityTransferHoldsIncreaseUntilUnacknowledgedDecreaseCompletes(t *te
 	}}
 
 	got := sequenceCapacityTransfer(previous, map[string]int{"light": 10, "build": 2})
-	if want := map[string]int{"light": 10, "build": 0}; !reflect.DeepEqual(got, want) {
+	want := map[string]int{"light": 10, "build": 0}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unacknowledged transfer phase = %#v, want %#v", got, want)
 	}
 }
@@ -101,7 +104,8 @@ func TestCapacityTransferAllowsIndependentIncreasesWithoutDecrease(t *testing.T)
 	}}
 
 	got := sequenceCapacityTransfer(previous, map[string]int{"light": 8, "build": 2})
-	if want := map[string]int{"light": 8, "build": 2}; !reflect.DeepEqual(got, want) {
+	want := map[string]int{"light": 8, "build": 2}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("independent increase = %#v, want %#v", got, want)
 	}
 }
@@ -114,7 +118,8 @@ func TestCapacityTransferSendsAllConcurrentDecreases(t *testing.T) {
 	}}
 
 	got := sequenceCapacityTransfer(previous, map[string]int{"light": 0, "build": 0})
-	if want := map[string]int{"light": 0, "build": 0}; !reflect.DeepEqual(got, want) {
+	want := map[string]int{"light": 0, "build": 0}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("concurrent decreases = %#v, want %#v", got, want)
 	}
 }

@@ -39,12 +39,11 @@ read_map() {
   local read_map_path="$1"
   local -n read_map_dest="$2"
   local read_map_key read_map_value
-  # nameref: these writes update the caller associative array, not a local copy.
-  # shellcheck disable=SC2034
   read_map_dest=()
   [[ -r "$read_map_path" ]] || return 0
   while read -r read_map_key read_map_value || [[ -n ${read_map_key:-} ]]; do
     [[ -n "$read_map_key" ]] || continue
+    # nameref: these writes update the caller associative array, not a local copy.
     # shellcheck disable=SC2034
     read_map_dest["$read_map_key"]="$read_map_value"
   done <"$read_map_path"

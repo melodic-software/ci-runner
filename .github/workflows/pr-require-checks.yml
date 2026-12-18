@@ -26,7 +26,7 @@ jobs:
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
     permissions:
       contents: read
-      pull-requests: read # Detect changed files via the pull requests API.
+      pull-requests: read
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
       runner: ubuntu-24.04
@@ -348,9 +348,9 @@ jobs:
     timeout-minutes: 3
     permissions:
       contents: read
-      actions: write # Lists this workflow's runs and re-runs contract-only siblings.
-      pull-requests: write # Advisory linkage comment and label writes.
-      statuses: write # Records and reads back the `ci-lanes` commit status.
+      actions: write
+      pull-requests: write
+      statuses: write
     steps:
       - name: Aggregate lane results
         id: report

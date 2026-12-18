@@ -14,7 +14,8 @@ func TestCopyAndFreeReleasesZeroLengthAllocation(t *testing.T) {
 	allocation := byte(0)
 	pointer := uintptr(unsafe.Pointer(&allocation))
 	freed := uintptr(0)
-	result, err := copyAndFreeWith(windows.DataBlob{Data: &allocation}, true, func(value uintptr) error {
+	blob := windows.DataBlob{Data: &allocation}
+	result, err := copyAndFreeWith(blob, true, func(value uintptr) error {
 		freed = value
 		return nil
 	})

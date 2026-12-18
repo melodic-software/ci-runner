@@ -747,7 +747,9 @@ func TestRetentionSweepDirectoryScansDoNotScaleWithRecordCount(t *testing.T) {
 		store := &countingJobStore{Store: newTestJobStore(t, filepath.Join(root, "state"))}
 		policy := defaultArtifactPolicy()
 		sink := newArtifactSinkForTest(t, root, store, policy)
-		seedArtifactSweep(t, root, records, records/2, 0, policy.Retention)
+		seedArtifactSweep(t, artifactSweepSeed{
+			root: root, records: records, expired: records / 2, retention: policy.Retention,
+		})
 		scans = 0
 		if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
 			t.Fatal(err)
@@ -772,7 +774,9 @@ func TestRetentionSweepStopsWhenTheContextIsCancelled(t *testing.T) {
 	store := newTestJobStore(t, filepath.Join(root, "state"))
 	policy := defaultArtifactPolicy()
 	sink := newArtifactSinkForTest(t, root, store, policy)
-	seedArtifactSweep(t, root, 3, 3, 0, policy.Retention)
+	seedArtifactSweep(t, artifactSweepSeed{
+		root: root, records: 3, expired: 3, retention: policy.Retention,
+	})
 	catalog, err := store.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)

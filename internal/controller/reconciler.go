@@ -533,7 +533,23 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			}
 		}
 		if len(starts) > 0 {
-			if err := r.executePlannedStarts(ctx, cancel, starts, identities, pools, previous, desired, power, resources, desktop, now, record, &reservedMemory, &operationErrors); err != nil {
+			if err := r.executePlannedStarts(ctx, plannedStartsExecution{
+				cancel:     cancel,
+				starts:     starts,
+				identities: identities,
+				baseline: startAdmissionBaseline{
+					pools:     pools,
+					previous:  previous,
+					desired:   desired,
+					power:     power,
+					resources: resources,
+					desktop:   desktop,
+				},
+				now:             now,
+				record:          record,
+				reservedMemory:  &reservedMemory,
+				operationErrors: &operationErrors,
+			}); err != nil {
 				return ReconcileResult{}, err
 			}
 			if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
@@ -563,7 +579,17 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	if superseded(ctx) {
 		return ReconcileResult{}, context.Cause(ctx)
 	}
-	checkpoint := r.pollCheckpoint(beforePoll, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
+	checkpoint := r.pollCheckpoint(pollCheckpointInput{
+		previous:          beforePoll,
+		pools:             pools,
+		workers:           workers,
+		resources:         resources,
+		power:             power,
+		desktop:           desktop,
+		plan:              pollPlan,
+		now:               time.Now().UTC(),
+		operationProblems: operationProblems,
+	})
 	boundPendingDrain(&checkpoint, pollPlan.AdvertisedCapacity)
 	var (
 		stopPollWatch context.CancelFunc
@@ -696,7 +722,17 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		if len(operationProblems) == 0 {
 			operationProblems = append(operationProblems, problem(time.Now().UTC(), "reconcile-canceled", "reconciliation was canceled before a serving checkpoint; new work is blocked", "", true))
 		}
-		canceledObserved := r.pollCheckpoint(beforePoll, pools, workers, resources, power, desktop, pollPlan, time.Now().UTC(), operationProblems)
+		canceledObserved := r.pollCheckpoint(pollCheckpointInput{
+			previous:          beforePoll,
+			pools:             pools,
+			workers:           workers,
+			resources:         resources,
+			power:             power,
+			desktop:           desktop,
+			plan:              pollPlan,
+			now:               time.Now().UTC(),
+			operationProblems: operationProblems,
+		})
 		if saveErr := r.persistObserved(ctx, canceledObserved); saveErr != nil {
 			operationErrors = append(operationErrors, fmt.Errorf("save observed state: %w", saveErr))
 		}
@@ -880,7 +916,23 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 	r.retirementCursor += uint64(retirementDeregistrations)
 
-	if err := r.executePlannedStarts(ctx, cancel, plan.Start, identities, pools, previous, desired, power, resources, desktop, now, record, &reservedMemory, &operationErrors); err != nil {
+	if err := r.executePlannedStarts(ctx, plannedStartsExecution{
+		cancel:     cancel,
+		starts:     plan.Start,
+		identities: identities,
+		baseline: startAdmissionBaseline{
+			pools:     pools,
+			previous:  previous,
+			desired:   desired,
+			power:     power,
+			resources: resources,
+			desktop:   desktop,
+		},
+		now:             now,
+		record:          record,
+		reservedMemory:  &reservedMemory,
+		operationErrors: &operationErrors,
+	}); err != nil {
 		return ReconcileResult{}, err
 	}
 
@@ -962,10 +1014,16 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		if capacityAcknowledged[target.ID] {
 			actualCapacity = acknowledgedCapacity[target.ID]
 		}
-		updatedAt := r.poolAcknowledgementTransitionAt(
-			target.ID, priorPool, pool.Identity.ScaleSetID, pool.Identity.ListenerID,
-			actualCapacity, pollPlan.AdvertisedCapacity[target.ID], capacityAcknowledged[target.ID], now,
-		)
+		updatedAt := r.poolAcknowledgementTransitionAt(poolAcknowledgementState{
+			targetID:        target.ID,
+			prior:           priorPool,
+			scaleSetID:      pool.Identity.ScaleSetID,
+			listenerID:      pool.Identity.ListenerID,
+			capacity:        actualCapacity,
+			pendingCapacity: pollPlan.AdvertisedCapacity[target.ID],
+			acknowledged:    capacityAcknowledged[target.ID],
+			now:             now,
+		})
 		observedPools = append(observedPools, model.PoolObservation{
 			ID: target.ID, ScaleSetID: pool.Identity.ScaleSetID, ListenerID: pool.Identity.ListenerID,
 			TotalAssignedJobs: pool.TotalAssignedJobs, MaxCapacity: actualCapacity, CapacityAcknowledged: capacityAcknowledged[target.ID],
@@ -1304,46 +1362,51 @@ func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObse
 	return starts
 }
 
-func (r *Reconciler) executePlannedStarts(
-	ctx context.Context,
-	cancel context.CancelCauseFunc,
-	starts []StartDecision,
-	identities map[string]scaleset.Identity,
-	pools []PoolSnapshot,
-	previous model.ObservedState,
-	desired model.DesiredState,
-	power model.PowerSnapshot,
-	resources model.ResourceSnapshot,
-	desktop model.DesktopStatus,
-	now time.Time,
-	record func(code, message, poolID string, retryable bool, err error),
-	reservedMemory *uint64,
-	operationErrors *[]error,
-) error {
-	for _, decision := range starts {
-		identity, ok := identities[decision.PoolID]
+type startAdmissionBaseline struct {
+	pools     []PoolSnapshot
+	previous  model.ObservedState
+	desired   model.DesiredState
+	power     model.PowerSnapshot
+	resources model.ResourceSnapshot
+	desktop   model.DesktopStatus
+}
+
+type plannedStartsExecution struct {
+	cancel          context.CancelCauseFunc
+	starts          []StartDecision
+	identities      map[string]scaleset.Identity
+	baseline        startAdmissionBaseline
+	now             time.Time
+	record          func(code, message, poolID string, retryable bool, err error)
+	reservedMemory  *uint64
+	operationErrors *[]error
+}
+
+func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStartsExecution) error {
+	for _, decision := range exec.starts {
+		identity, ok := exec.identities[decision.PoolID]
 		if !ok {
 			continue
 		}
 		limits, configured := r.config.WorkerForTarget(decision.PoolID)
 		if !configured {
-			record("worker-profile-missing", "planned worker target has no configured resource profile", decision.PoolID, false, nil)
+			exec.record("worker-profile-missing", "planned worker target has no configured resource profile", decision.PoolID, false, nil)
 			continue
 		}
 		for range decision.Count {
 			if err := ctx.Err(); err != nil {
-				*operationErrors = append(*operationErrors, err)
+				*exec.operationErrors = append(*exec.operationErrors, err)
 				break
 			}
-			allowed, safetyChanged, admissionErr := r.freshStartAllowed(ctx, decision.PoolID, pools, previous, desired, power, resources, desktop, *reservedMemory)
+			allowed, safetyChanged, admissionErr := r.freshStartAllowed(ctx, decision.PoolID, exec.baseline, *exec.reservedMemory)
 			if admissionErr != nil || safetyChanged {
-				cancel(errReconcileInputsChanged)
+				exec.cancel(errReconcileInputsChanged)
 				return errReconcileInputsChanged
 			}
 			if !allowed {
 				break
 			}
-			name := r.nextRunnerName(decision.PoolID, now)
+			name := r.nextRunnerName(decision.PoolID, exec.now)
 			resourceTier := r.resourceTier(decision.PoolID)
 			registrationStartedAt := time.Now()
 			jit, jitErr := RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, func(callCtx context.Context) (scaleset.JITConfig, error) {
@@ -1351,10 +1414,10 @@ func (r *Reconciler) executePlannedStarts(
 			})
 			r.deps.Telemetry.WorkerRegistered(ctx, decision.PoolID, resourceTier, time.Since(registrationStartedAt), telemetry.ClassifyWorkerStart(jitErr, false))
 			if jitErr != nil {
-				record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
+				exec.record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
 				break
 			}
-			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, decision.PoolID, pools, previous, desired, power, resources, desktop, *reservedMemory)
+			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, decision.PoolID, exec.baseline, *exec.reservedMemory)
 			if admissionErr != nil || safetyChanged {
 				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
 				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
@@ -1362,7 +1425,7 @@ func (r *Reconciler) executePlannedStarts(
 				if cleanupErr != nil {
 					r.writeLog(ctx, LogEvent{At: time.Now().UTC(), Code: "unused-jit-runner-cleanup-error", Message: safeScaleSetMessage("deregister unused JIT runner", cleanupErr), PoolID: decision.PoolID})
 				}
-				cancel(errReconcileInputsChanged)
+				exec.cancel(errReconcileInputsChanged)
 				return errReconcileInputsChanged
 			}
 			if !allowed {
@@ -1370,7 +1433,7 @@ func (r *Reconciler) executePlannedStarts(
 				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
 				cleanupCancel()
 				if cleanupErr != nil {
-					record("unused-jit-runner-cleanup-error", safeScaleSetMessage("deregister unused JIT runner", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
+					exec.record("unused-jit-runner-cleanup-error", safeScaleSetMessage("deregister unused JIT runner", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
 				}
 				break
 			}
@@ -1379,18 +1442,18 @@ func (r *Reconciler) executePlannedStarts(
 				SeccompProfile: r.config.SeccompProfileForTarget(decision.PoolID),
 			})
 			if startErr != nil {
-				record("worker-start-error", "one-job worker start failed; inventory will reconcile before retry", decision.PoolID, true, startErr)
+				exec.record("worker-start-error", "one-job worker start failed; inventory will reconcile before retry", decision.PoolID, true, startErr)
 				if !RunnerStartMayBeActive(startErr) {
 					cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
 					cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
 					cleanupCancel()
 					if cleanupErr != nil {
-						record("failed-start-runner-cleanup-error", safeScaleSetMessage("deregister runner after pre-start failure", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
+						exec.record("failed-start-runner-cleanup-error", safeScaleSetMessage("deregister runner after pre-start failure", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
 					}
 				}
 				break
 			}
-			*reservedMemory = saturatingAddUint64(*reservedMemory, uint64(limits.Memory))
+			*exec.reservedMemory = saturatingAddUint64(*exec.reservedMemory, uint64(limits.Memory))
 		}
 	}
 	return nil
@@ -1399,12 +1462,7 @@ func (r *Reconciler) executePlannedStarts(
 func (r *Reconciler) freshStartAllowed(
 	ctx context.Context,
 	poolID string,
-	pools []PoolSnapshot,
-	previous model.ObservedState,
-	baselineDesired model.DesiredState,
-	baselinePower model.PowerSnapshot,
-	baselineResources model.ResourceSnapshot,
-	baselineDesktop model.DesktopStatus,
+	baseline startAdmissionBaseline,
 	reservedMemory uint64,
 ) (allowed bool, safetyChanged bool, err error) {
 	desired, err := r.deps.State.LoadDesired(ctx)
@@ -1419,7 +1477,7 @@ func (r *Reconciler) freshStartAllowed(
 		desired.Mode = model.ModeDisabled
 		desired.TemporaryCapacityOverride = nil
 	}
-	if !sameAdmissionIntent(baselineDesired, desired) {
+	if !sameAdmissionIntent(baseline.desired, desired) {
 		return false, true, nil
 	}
 
@@ -1427,7 +1485,7 @@ func (r *Reconciler) freshStartAllowed(
 	if err != nil {
 		return false, true, err
 	}
-	if r.config.Power.Policy == config.PowerACOnly && power.ACConnected != baselinePower.ACConnected {
+	if r.config.Power.Policy == config.PowerACOnly && power.ACConnected != baseline.power.ACConnected {
 		return false, true, nil
 	}
 	resources, err := r.deps.Resources.Snapshot(ctx)
@@ -1454,17 +1512,17 @@ func (r *Reconciler) freshStartAllowed(
 
 	now := time.Now().UTC()
 	input := PlanInput{
-		Config: r.config, Desired: desired, Previous: previous, Pools: pools,
+		Config: r.config, Desired: desired, Previous: baseline.previous, Pools: baseline.pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
 		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
 	}
 	if plansStart(BuildPlan(input), poolID) {
 		return true, false, nil
 	}
-	if reservedMemory > 0 || r.finalAdmissionAttempt || (resources == baselineResources && desktop == baselineDesktop) {
+	if reservedMemory > 0 || r.finalAdmissionAttempt || (resources == baseline.resources && desktop == baseline.desktop) {
 		return false, false, nil
 	}
-	input.Resources, input.Desktop = baselineResources, baselineDesktop
+	input.Resources, input.Desktop = baseline.resources, baseline.desktop
 	return false, plansStart(BuildPlan(input), poolID), nil
 }
 

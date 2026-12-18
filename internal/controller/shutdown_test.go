@@ -78,7 +78,8 @@ func TestShutdownDrainedRequiresZeroCapacityAndNoActiveWorker(t *testing.T) {
 	if shutdownDrained(model.ObservedState{}, targets) {
 		t.Fatal("missing pool observation considered drained")
 	}
-	if !shutdownDrained(model.ObservedState{Pools: []model.PoolObservation{{ID: "org", CapacityAcknowledged: true, ZeroCapacityConfirmations: 2}}}, targets) {
+	drained := model.ObservedState{Pools: []model.PoolObservation{{ID: "org", CapacityAcknowledged: true, ZeroCapacityConfirmations: 2}}}
+	if !shutdownDrained(drained, targets) {
 		t.Fatal("zero-capacity empty fleet was not drained")
 	}
 }

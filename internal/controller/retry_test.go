@@ -68,9 +68,10 @@ func TestRetryStopsOnCancellation(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	policy := BackoffPolicy{Initial: time.Second, Maximum: time.Second, Multiplier: 1, MaxAttempts: 4}
-	_, err := RetryValue(ctx, policy, func(error) bool { return true }, func(context.Context) (struct{}, error) {
+	isRetryable := func(error) bool { return true }
+	_, err := RetryValue(ctx, policy, isRetryable, func(context.Context) (int, error) {
 		cancel()
-		return struct{}{}, errors.New("retry")
+		return 0, errors.New("retry")
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)

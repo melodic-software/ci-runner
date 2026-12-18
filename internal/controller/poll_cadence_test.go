@@ -717,10 +717,14 @@ func TestCapacityRestoredFromZeroDetectsOnlyZeroToPositiveTransitions(t *testing
 	if capacityRestoredFromZero(map[string]int{"org": 2}, map[string]int{"org": 3}) {
 		t.Fatal("nonzero growth was classified as a zero-capacity restoration")
 	}
-	if !capacityRestoredFromZero(map[string]int{"org": 0}, map[string]int{"org": 2}) {
+	zeroPrior := map[string]int{"org": 0}
+	restoredTwo := map[string]int{"org": 2}
+	if !capacityRestoredFromZero(zeroPrior, restoredTwo) {
 		t.Fatal("zero-to-positive transition was not detected")
 	}
-	if !capacityRestoredFromZero(map[string]int{}, map[string]int{"org": 1}) {
+	emptyPrior := map[string]int{}
+	restoredOne := map[string]int{"org": 1}
+	if !capacityRestoredFromZero(emptyPrior, restoredOne) {
 		t.Fatal("missing prior pool capacity was not treated as zero")
 	}
 	if capacityRestoredFromZero(map[string]int{"org": 2}, map[string]int{"org": 0}) {
@@ -752,21 +756,36 @@ func TestPoolAcknowledgementTransitionTimestampDoesNotResetWhilePending(t *testi
 		ScaleSetID: 1, ListenerID: "listener", MaxCapacity: 8,
 		CapacityAcknowledged: false, UpdatedAt: started,
 	}
-	if got := poolAcknowledgementTransitionAt(prior, 1, "listener", 8, false, now); !got.Equal(started) {
-		t.Fatalf("pending transition timestamp reset to %s", got)
+	gotPending := poolAcknowledgementTransitionAt(poolAcknowledgementState{
+		prior: prior, scaleSetID: 1, listenerID: "listener", capacity: 8, acknowledged: false, now: now,
+	})
+	if !gotPending.Equal(started) {
+		t.Fatalf("pending transition timestamp reset to %s", gotPending)
 	}
 	reconciler := &Reconciler{pendingCapacity: map[string]int{"org": 8}}
-	if got := reconciler.poolAcknowledgementTransitionAt("org", prior, 1, "listener", 8, 8, false, now); !got.Equal(started) {
-		t.Fatalf("same pending capacity reset transition timestamp to %s", got)
+	gotSamePending := reconciler.poolAcknowledgementTransitionAt(poolAcknowledgementState{
+		targetID: "org", prior: prior, scaleSetID: 1, listenerID: "listener", capacity: 8, pendingCapacity: 8, acknowledged: false, now: now,
+	})
+	if !gotSamePending.Equal(started) {
+		t.Fatalf("same pending capacity reset transition timestamp to %s", gotSamePending)
 	}
-	if got := reconciler.poolAcknowledgementTransitionAt("org", prior, 1, "listener", 8, 6, false, now); !got.Equal(now) {
-		t.Fatalf("changed pending capacity retained stale transition timestamp %s", got)
+	gotChangedPending := reconciler.poolAcknowledgementTransitionAt(poolAcknowledgementState{
+		targetID: "org", prior: prior, scaleSetID: 1, listenerID: "listener", capacity: 8, pendingCapacity: 6, acknowledged: false, now: now,
+	})
+	if !gotChangedPending.Equal(now) {
+		t.Fatalf("changed pending capacity retained stale transition timestamp %s", gotChangedPending)
 	}
-	if got := poolAcknowledgementTransitionAt(prior, 1, "listener", 6, false, now); !got.Equal(now) {
-		t.Fatalf("capacity transition timestamp = %s, want %s", got, now)
+	gotCapacityChange := poolAcknowledgementTransitionAt(poolAcknowledgementState{
+		prior: prior, scaleSetID: 1, listenerID: "listener", capacity: 6, acknowledged: false, now: now,
+	})
+	if !gotCapacityChange.Equal(now) {
+		t.Fatalf("capacity transition timestamp = %s, want %s", gotCapacityChange, now)
 	}
-	if got := poolAcknowledgementTransitionAt(prior, 1, "listener", 8, true, now); !got.Equal(now) {
-		t.Fatalf("acknowledgement transition timestamp = %s, want %s", got, now)
+	gotAckChange := poolAcknowledgementTransitionAt(poolAcknowledgementState{
+		prior: prior, scaleSetID: 1, listenerID: "listener", capacity: 8, acknowledged: true, now: now,
+	})
+	if !gotAckChange.Equal(now) {
+		t.Fatalf("acknowledgement transition timestamp = %s, want %s", gotAckChange, now)
 	}
 }
 
@@ -1016,10 +1035,10 @@ func TestPollCheckpointCarriesTheQuiesceReason(t *testing.T) {
 			plan.AdvertisedCapacity = map[string]int{}
 			plan.DesiredWorkers = map[string]int{}
 
-			checkpoint := harness.controller.pollCheckpoint(
-				model.ObservedState{}, nil, nil, model.ResourceSnapshot{}, model.PowerSnapshot{},
-				model.DesktopStatus{}, plan, now, nil,
-			)
+			checkpoint := harness.controller.pollCheckpoint(pollCheckpointInput{
+				plan: plan,
+				now:  now,
+			})
 
 			if checkpoint.QuiesceReason != test.wantReason {
 				t.Fatalf("quiesce reason = %q, want %q", checkpoint.QuiesceReason, test.wantReason)
@@ -1036,10 +1055,10 @@ func TestPollCheckpointPersistsControllerCost(t *testing.T) {
 		if _, err := harness.controller.Step(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		checkpoint := harness.controller.pollCheckpoint(
-			model.ObservedState{}, nil, nil, model.ResourceSnapshot{}, model.PowerSnapshot{},
-			model.DesktopStatus{}, Plan{Phase: model.PhaseReady}, time.Now().UTC(), nil,
-		)
+		checkpoint := harness.controller.pollCheckpoint(pollCheckpointInput{
+			plan: Plan{Phase: model.PhaseReady},
+			now:  time.Now().UTC(),
+		})
 		if err := harness.controller.persistPollCheckpoint(context.Background(), checkpoint); err != nil {
 			t.Fatal(err)
 		}

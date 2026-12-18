@@ -10,19 +10,35 @@ import (
 	"github.com/melodic-software/ci-runner/internal/controller"
 )
 
-func githubRetryConfig(requestTimeout, backoffMax time.Duration, maxAttempts, targets, maxConcurrentWorkers int) config.Config {
-	return desktopLifecycleConfig(requestTimeout, backoffMax, maxAttempts, targets, maxConcurrentWorkers, 0, 0)
+type desktopLifecycleSpec struct {
+	requestTimeout       time.Duration
+	backoffMax           time.Duration
+	maxAttempts          int
+	targets              int
+	maxConcurrentWorkers int
+	desktopStart         time.Duration
+	desktopStop          time.Duration
 }
 
-func desktopLifecycleConfig(requestTimeout, backoffMax time.Duration, maxAttempts, targets, maxConcurrentWorkers int, desktopStart, desktopStop time.Duration) config.Config {
+func githubRetryConfig(requestTimeout, backoffMax time.Duration, maxAttempts, targets, maxConcurrentWorkers int) config.Config {
+	return desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout:       requestTimeout,
+		backoffMax:           backoffMax,
+		maxAttempts:          maxAttempts,
+		targets:              targets,
+		maxConcurrentWorkers: maxConcurrentWorkers,
+	})
+}
+
+func desktopLifecycleConfig(spec desktopLifecycleSpec) config.Config {
 	return config.Config{
 		GitHub: config.GitHub{
-			RequestTimeout: config.Duration{Duration: requestTimeout},
-			Retry:          config.Retry{Maximum: config.Duration{Duration: backoffMax}, MaxAttempts: maxAttempts},
-			Targets:        make([]config.Target, targets),
+			RequestTimeout: config.Duration{Duration: spec.requestTimeout},
+			Retry:          config.Retry{Maximum: config.Duration{Duration: spec.backoffMax}, MaxAttempts: spec.maxAttempts},
+			Targets:        make([]config.Target, spec.targets),
 		},
-		Resources:     config.Resources{MaximumConcurrentWorkers: maxConcurrentWorkers},
-		DockerDesktop: config.DockerDesktop{StartTimeout: config.Duration{Duration: desktopStart}, StopTimeout: config.Duration{Duration: desktopStop}},
+		Resources:     config.Resources{MaximumConcurrentWorkers: spec.maxConcurrentWorkers},
+		DockerDesktop: config.DockerDesktop{StartTimeout: config.Duration{Duration: spec.desktopStart}, StopTimeout: config.Duration{Duration: spec.desktopStop}},
 		WorkerImage:   config.WorkerImage{PullTimeout: config.Duration{Duration: 20 * time.Minute}},
 	}
 }
@@ -159,8 +175,14 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 	const startTimeout = 2 * time.Minute
 	const stopTimeout = 90 * time.Second
 
-	smallGitHubRetryCfg := desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, startTimeout, stopTimeout)
-	githubOnlyBudget := reconcileStepTimeout(desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, 0, 0), 1)
+	smallGitHubRetryCfg := desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1, desktopStart: startTimeout, desktopStop: stopTimeout,
+	})
+	githubOnlyBudget := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1,
+	}), 1)
 
 	got := reconcileStepTimeout(smallGitHubRetryCfg, 1)
 
@@ -179,8 +201,14 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 // DockerDesktop.StartTimeout.
 func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 	t.Parallel()
-	shorter := reconcileStepTimeout(desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, time.Minute, 0), 1)
-	longer := reconcileStepTimeout(desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, 10*time.Minute, 0), 1)
+	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1, desktopStart: time.Minute,
+	}), 1)
+	longer := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1, desktopStart: 10 * time.Minute,
+	}), 1)
 	if longer <= shorter {
 		t.Fatalf("reconcileStepTimeout with 10m StartTimeout = %s, want > with 1m StartTimeout = %s", longer, shorter)
 	}
@@ -193,8 +221,14 @@ func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 // DockerDesktop.StopTimeout.
 func TestReconcileStepTimeoutScalesWithDesktopStopTimeout(t *testing.T) {
 	t.Parallel()
-	shorter := reconcileStepTimeout(desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, 0, time.Minute), 1)
-	longer := reconcileStepTimeout(desktopLifecycleConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1, 0, 10*time.Minute), 1)
+	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1, desktopStop: time.Minute,
+	}), 1)
+	longer := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
+		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
+		targets: 1, maxConcurrentWorkers: 1, desktopStop: 10 * time.Minute,
+	}), 1)
 	if longer <= shorter {
 		t.Fatalf("reconcileStepTimeout with 10m StopTimeout = %s, want > with 1m StopTimeout = %s", longer, shorter)
 	}
@@ -582,7 +616,7 @@ func TestReconcileFailureStreakIgnoresPartialPerTargetFailures(t *testing.T) {
 
 func TestErrReconcilePersistentlyFailingDoesNotClaimRestartExitCode(t *testing.T) {
 	t.Parallel()
-	if errors.Is(errReconcilePersistentlyFailing, ErrControllerRestartRequested) {
+	if got, want := errors.Is(errReconcilePersistentlyFailing, ErrControllerRestartRequested), false; got != want {
 		t.Fatal("errReconcilePersistentlyFailing must not match ErrControllerRestartRequested: a persistent-failure exit has not completed an authenticated drain and must not claim the dedicated restart exit code")
 	}
 }

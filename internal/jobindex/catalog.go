@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
 var (
@@ -243,12 +245,14 @@ func (s EventSink) JobStarted(ctx context.Context, poolID, runnerName, jobID str
 	})
 }
 
-func (s EventSink) JobCompleted(ctx context.Context, poolID, runnerName, jobID, result string, runnerAssignedAt time.Time) error {
+func (s EventSink) JobCompleted(ctx context.Context, completion scaleset.JobCompletion) error {
 	return s.upsert(ctx, Patch{
-		PoolID: poolID, RunnerName: runnerName, JobID: jobID, Result: result,
-		RunnerAssignedAt: runnerAssignedAt, CompletedAt: s.now(),
+		PoolID: completion.PoolID, RunnerName: completion.RunnerName, JobID: completion.JobID, Result: completion.Result,
+		RunnerAssignedAt: completion.RunnerAssignedAt, CompletedAt: s.now(),
 	})
 }
+
+var _ scaleset.JobEventSink = EventSink{}
 
 func (s EventSink) upsert(ctx context.Context, patch Patch) error {
 	if s.Store == nil {

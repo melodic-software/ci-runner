@@ -198,7 +198,7 @@ func TestLocalDoctorInspectorReportsAnExpiredElevatedProbeAsItsOwnDeadline(t *te
 
 	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{IncludeElevated: true}), "bitlocker")
 
-	if check.Healthy || !strings.Contains(check.Detail, "did not complete within its deadline") {
+	if !strings.Contains(check.Detail, "did not complete within its deadline") || check.Healthy {
 		t.Fatalf("expired elevated probe = %#v, want the expired deadline named", check)
 	}
 	if strings.Contains(check.Detail, "declined") {
@@ -352,7 +352,7 @@ func TestLocalDoctorInspectorACLStateCheckFailsWhenRootVanishesDuringProbe(t *te
 	}
 
 	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "acl/state")
-	if check.Healthy {
+	if got, want := check.Healthy, false; got != want {
 		t.Fatalf("acl/state check = %#v, want unhealthy when root vanishes before ACL probe", check)
 	}
 }

@@ -157,10 +157,17 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 	if err != nil {
 		return fail("scale-set-client-error", err)
 	}
-	workers, err := newWorkerRuntime(cfg, manifest, acl, jobs, telemetryProvider, func(runtimeErr error) {
-		if runtimeErr != nil {
-			logEvent("worker-runtime-error", runtimeErr.Error())
-		}
+	workers, err := newWorkerRuntime(workerRuntimeOptions{
+		cfg:               cfg,
+		manifest:          manifest,
+		acl:               acl,
+		jobs:              jobs,
+		telemetryRecorder: telemetryProvider,
+		onError: func(runtimeErr error) {
+			if runtimeErr != nil {
+				logEvent("worker-runtime-error", runtimeErr.Error())
+			}
+		},
 	})
 	if err != nil {
 		_ = scaleSets.Close(context.Background())
@@ -199,7 +206,16 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		return fail("control-server-error", err)
 	}
 	logEvent("controller-started", fmt.Sprintf("version=%s host=%s worker=%s", buildinfo.Version, cfg.Host.ID, manifest.WorkerReference()))
-	err = runControllerLoop(ctx, cfg, reconciler, handler, server, logs, store, processID, buildinfo.Version)
+	err = runControllerLoop(ctx, controllerLoopDeps{
+		cfg:             cfg,
+		reconciler:      reconciler,
+		handler:         handler,
+		server:          server,
+		logs:            logs,
+		restartReceipts: store,
+		processID:       processID,
+		version:         buildinfo.Version,
+	})
 	if err != nil {
 		return fail("controller-stopped-with-error", err)
 	}
@@ -343,17 +359,26 @@ func (s *reconcileFailureStreak) observe(outcome stepOutcome) bool {
 	return s.count >= maxConsecutiveReconcileStepErrors
 }
 
-func runControllerLoop(
-	ctx context.Context,
-	cfg config.Config,
-	reconciler *controller.Reconciler,
-	handler *controller.ControlHandler,
-	server *control.Server,
-	logs controller.LogSink,
-	restartReceipts restartReceiptWriter,
-	processID uint32,
-	version string,
-) error {
+type controllerLoopDeps struct {
+	cfg             config.Config
+	reconciler      *controller.Reconciler
+	handler         *controller.ControlHandler
+	server          *control.Server
+	logs            controller.LogSink
+	restartReceipts restartReceiptWriter
+	processID       uint32
+	version         string
+}
+
+func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
+	cfg := deps.cfg
+	reconciler := deps.reconciler
+	handler := deps.handler
+	server := deps.server
+	logs := deps.logs
+	restartReceipts := deps.restartReceipts
+	processID := deps.processID
+	version := deps.version
 	serverContext, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	serverErrors := make(chan error, 1)
@@ -366,7 +391,13 @@ func runControllerLoop(
 		closeErr := server.Close()
 		stopServer()
 		if !awaitServer {
-			return completeControllerShutdown(context.Background(), errors.Join(shutdownErr, closeErr), signal, restartReceipts, processID, version)
+			return completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+				shutdownErr:     errors.Join(shutdownErr, closeErr),
+				signal:          signal,
+				restartReceipts: restartReceipts,
+				processID:       processID,
+				version:         version,
+			})
 		}
 		var result error
 		select {
@@ -375,7 +406,13 @@ func runControllerLoop(
 		case <-time.After(cfg.Controller.ShutdownPollInterval.Duration):
 			result = errors.Join(shutdownErr, closeErr, errors.New("control server did not stop after listener close"))
 		}
-		return completeControllerShutdown(context.Background(), result, signal, restartReceipts, processID, version)
+		return completeControllerShutdown(context.Background(), controllerShutdownCompletion{
+			shutdownErr:     result,
+			signal:          signal,
+			restartReceipts: restartReceipts,
+			processID:       processID,
+			version:         version,
+		})
 	}
 
 	stepDrainGrace := reconcileStepDrainGrace(cfg)
@@ -496,31 +533,32 @@ func runControllerLoop(
 	}
 }
 
-func completeControllerShutdown(
-	ctx context.Context,
-	shutdownErr error,
-	signal controller.ShutdownSignal,
-	restartReceipts restartReceiptWriter,
-	processID uint32,
-	version string,
-) error {
-	if shutdownErr != nil && (!signal.Restart || !errors.Is(shutdownErr, controller.ErrShutdownDegraded)) {
-		return shutdownErr
+type controllerShutdownCompletion struct {
+	shutdownErr     error
+	signal          controller.ShutdownSignal
+	restartReceipts restartReceiptWriter
+	processID       uint32
+	version         string
+}
+
+func completeControllerShutdown(ctx context.Context, completion controllerShutdownCompletion) error {
+	if completion.shutdownErr != nil && (!completion.signal.Restart || !errors.Is(completion.shutdownErr, controller.ErrShutdownDegraded)) {
+		return completion.shutdownErr
 	}
-	if !signal.Restart {
-		return shutdownErr
+	if !completion.signal.Restart {
+		return completion.shutdownErr
 	}
-	if restartReceipts == nil || signal.RequestID == "" || processID == 0 || version == "" {
+	if completion.restartReceipts == nil || completion.signal.RequestID == "" || completion.processID == 0 || completion.version == "" {
 		return errors.New("restart completion receipt dependencies are invalid")
 	}
 	receipt := model.RestartReceipt{
 		SchemaVersion: 1,
-		RequestID:     signal.RequestID,
-		ProcessID:     processID,
-		Version:       version,
+		RequestID:     completion.signal.RequestID,
+		ProcessID:     completion.processID,
+		Version:       completion.version,
 		CompletedAt:   time.Now().UTC(),
 	}
-	if err := restartReceipts.SaveRestartReceipt(ctx, receipt); err != nil {
+	if err := completion.restartReceipts.SaveRestartReceipt(ctx, receipt); err != nil {
 		return fmt.Errorf("persist restart completion receipt: %w", err)
 	}
 	return ErrControllerRestartRequested

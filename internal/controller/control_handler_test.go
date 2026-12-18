@@ -217,7 +217,7 @@ func TestControlHandlerForceStopRejectsStalePreviewWithoutStopping(t *testing.T)
 		SchemaVersion: control.SchemaVersion, RequestID: "force-execute", Operation: control.OperationForceStopExecute,
 		ForceStop: &control.ForceStopRequest{Expected: preview.ForceStopTargets},
 	})
-	if response.OK || response.ErrorCode != "force-stop-state-changed" || len(harness.runtime.forceStops()) != 0 {
+	if response.ErrorCode != "force-stop-state-changed" || response.OK || len(harness.runtime.forceStops()) != 0 {
 		t.Fatalf("response = %#v forced=%#v", response, harness.runtime.forceStops())
 	}
 }
@@ -235,7 +235,7 @@ func TestControlHandlerForceStopRequiresObservedZeroCapacity(t *testing.T) {
 	response := handler.Handle(context.Background(), control.Request{
 		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
 	})
-	if response.OK || response.ErrorCode != "force-stop-not-drained" {
+	if response.ErrorCode != "force-stop-not-drained" || response.OK {
 		t.Fatalf("response = %#v", response)
 	}
 }
@@ -253,7 +253,7 @@ func TestControlHandlerForceStopRejectsUnacknowledgedNumericZero(t *testing.T) {
 	response := handler.Handle(context.Background(), control.Request{
 		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
 	})
-	if response.OK || response.ErrorCode != "force-stop-not-drained" {
+	if response.ErrorCode != "force-stop-not-drained" || response.OK {
 		t.Fatalf("response = %#v", response)
 	}
 }
