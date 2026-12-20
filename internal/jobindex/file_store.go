@@ -462,7 +462,7 @@ func compactOldestFirst(catalog *Catalog, oldestFirst []int, overshootBytes, enc
 	} else {
 		dropCount = quotient + 1
 	}
-	drop := make(map[int]struct{}, dropCount)
+	drop := make(map[int]struct{})
 	for _, index := range oldestFirst[:dropCount] {
 		drop[index] = struct{}{}
 	}
