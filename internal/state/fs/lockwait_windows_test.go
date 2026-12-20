@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// TestWindowsMutexAttributesWin32MutexWait gives the contender its own free token
-// so it reaches the kernel-mutex stage that normally only a second process can.
 func TestWindowsMutexAttributesWin32MutexWait(t *testing.T) {
 	locker, err := NewPlatformLocker("lock-wait-attribution-win32-test")
 	if err != nil {

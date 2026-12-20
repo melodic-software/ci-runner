@@ -108,8 +108,6 @@ func TestDoctorJSONDefaultsToNonElevatedInspectionWithoutWarning(t *testing.T) {
 	}
 }
 
-// TestDoctorLeavesTheInspectionRoomForTheElevatedProbeBudget pins the criterion, not the mechanism:
-// a derived context expires no later than its parent, so an aggregate budget caps the elevated probe.
 func TestDoctorLeavesTheInspectionRoomForTheElevatedProbeBudget(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
@@ -452,8 +450,6 @@ func TestListenerAcknowledgementGraceBudgetsAFullRetryEnvelopePerConvergenceLeg(
 	}
 }
 
-// A wedged listener never acknowledges, so its lag grows without bound. Widening
-// the window delays that verdict; it must not remove it.
 func TestListenerAcknowledgementStaysAHardFaultForAWedgedListener(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)

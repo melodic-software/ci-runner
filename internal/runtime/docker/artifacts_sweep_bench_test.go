@@ -67,9 +67,6 @@ func seedArtifactSweep(tb testing.TB, seed artifactSweepSeed) {
 	}
 }
 
-// BenchmarkArtifactRetentionSweep runs one first-tick retention sweep at the
-// scale of the 2026-09-04 host (about 3.2k logs, 6.4k diagnostics, 8 MB
-// jobs.json). Run with -benchtime 1x.
 func BenchmarkArtifactRetentionSweep(b *testing.B) {
 	for _, scenario := range []struct {
 		name    string

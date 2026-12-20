@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// TestPlatformLockerAttributesInProcessTokenWait pins the in-process token stage:
-// lockers on one scope share a token, so a second acquisition blocks there.
 func TestPlatformLockerAttributesInProcessTokenWait(t *testing.T) {
 	holder, err := NewPlatformLocker("lock-wait-attribution-token-test")
 	if err != nil {

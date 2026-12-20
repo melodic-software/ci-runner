@@ -1,12 +1,13 @@
 "use strict";
 
-const {createHash} = require("node:crypto");
-const {lstat, readFile, realpath} = require("node:fs/promises");
+const { createHash } = require("node:crypto");
+const { lstat, readFile, realpath } = require("node:fs/promises");
 const path = require("node:path");
 
 const API_VERSION = "2026-03-10";
 const MAX_TAG_DEPTH = 10;
-const RELEASE_PATTERN = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+const RELEASE_PATTERN =
+  /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -30,32 +31,81 @@ function transactionMarker(sourceSHA) {
 }
 
 function validateInput(input) {
-  invariant(REPOSITORY_PATTERN.test(input.repository), "release repository is invalid");
-  invariant(RELEASE_PATTERN.test(input.tag), "release tag is not strict supported SemVer");
+  invariant(
+    REPOSITORY_PATTERN.test(input.repository),
+    "release repository is invalid",
+  );
+  invariant(
+    RELEASE_PATTERN.test(input.tag),
+    "release tag is not strict supported SemVer",
+  );
   invariant(SHA_PATTERN.test(input.sourceSHA), "release source SHA is invalid");
-  invariant(input.ref === `refs/tags/${input.tag}`, "release ref does not match the requested tag");
+  invariant(
+    input.ref === `refs/tags/${input.tag}`,
+    "release ref does not match the requested tag",
+  );
   invariant(input.name === input.tag, "release name must equal its tag");
-  invariant(input.marker === transactionMarker(input.sourceSHA), "release transaction marker is invalid");
-  invariant(Array.isArray(input.assets) && input.assets.length === 4, "release requires exactly four assets");
+  invariant(
+    input.marker === transactionMarker(input.sourceSHA),
+    "release transaction marker is invalid",
+  );
+  invariant(
+    Array.isArray(input.assets) && input.assets.length === 4,
+    "release requires exactly four assets",
+  );
 
   const names = new Set();
   for (const asset of input.assets) {
-    invariant(typeof asset.name === "string" && path.basename(asset.name) === asset.name, "release asset name is unsafe");
-    invariant(!names.has(asset.name), `duplicate release asset name: ${asset.name}`);
-    invariant(DIGEST_PATTERN.test(asset.digest), `release asset digest is invalid: ${asset.name}`);
-    invariant(Number.isSafeInteger(asset.size) && asset.size >= 0, `release asset size is invalid: ${asset.name}`);
+    invariant(
+      typeof asset.name === "string" &&
+        path.basename(asset.name) === asset.name,
+      "release asset name is unsafe",
+    );
+    invariant(
+      !names.has(asset.name),
+      `duplicate release asset name: ${asset.name}`,
+    );
+    invariant(
+      DIGEST_PATTERN.test(asset.digest),
+      `release asset digest is invalid: ${asset.name}`,
+    );
+    invariant(
+      Number.isSafeInteger(asset.size) && asset.size >= 0,
+      `release asset size is invalid: ${asset.name}`,
+    );
     names.add(asset.name);
   }
 }
 
 function assertReleaseIdentity(release, input) {
-  invariant(release !== null && typeof release === "object", "release response is invalid");
-  invariant(Number.isSafeInteger(release.id) && release.id > 0, "release ID is invalid");
-  invariant(release.tag_name === input.tag, "same-tag release has an unexpected tag");
-  invariant(release.name === input.name, "same-tag release has an unexpected name");
-  invariant(release.prerelease === input.prerelease, "same-tag release has an unexpected prerelease state");
-  invariant(typeof release.body === "string" && release.body.startsWith(input.marker), "same-tag draft is not owned by this source transaction");
-  invariant(Array.isArray(release.assets), "same-tag release has an invalid asset collection");
+  invariant(
+    release !== null && typeof release === "object",
+    "release response is invalid",
+  );
+  invariant(
+    Number.isSafeInteger(release.id) && release.id > 0,
+    "release ID is invalid",
+  );
+  invariant(
+    release.tag_name === input.tag,
+    "same-tag release has an unexpected tag",
+  );
+  invariant(
+    release.name === input.name,
+    "same-tag release has an unexpected name",
+  );
+  invariant(
+    release.prerelease === input.prerelease,
+    "same-tag release has an unexpected prerelease state",
+  );
+  invariant(
+    typeof release.body === "string" && release.body.startsWith(input.marker),
+    "same-tag draft is not owned by this source transaction",
+  );
+  invariant(
+    Array.isArray(release.assets),
+    "same-tag release has an invalid asset collection",
+  );
 }
 
 function assetMatches(actual, expected) {
@@ -70,27 +120,57 @@ function assetMatches(actual, expected) {
 }
 
 function assertExactAssets(release, expectedAssets) {
-  invariant(release.assets.length === expectedAssets.length, "release asset set is not exact");
-  const expectedByName = new Map(expectedAssets.map((asset) => [asset.name, asset]));
+  invariant(
+    release.assets.length === expectedAssets.length,
+    "release asset set is not exact",
+  );
+  const expectedByName = new Map(
+    expectedAssets.map((asset) => [asset.name, asset]),
+  );
   const seen = new Set();
   for (const actual of release.assets) {
-    invariant(typeof actual.name === "string" && !seen.has(actual.name), "release asset names are invalid or duplicated");
+    invariant(
+      typeof actual.name === "string" && !seen.has(actual.name),
+      "release asset names are invalid or duplicated",
+    );
     const expected = expectedByName.get(actual.name);
-    invariant(expected !== undefined, `release contains an unexpected asset: ${actual.name}`);
-    invariant(assetMatches(actual, expected), `release asset does not match local evidence: ${actual.name}`);
+    invariant(
+      expected !== undefined,
+      `release contains an unexpected asset: ${actual.name}`,
+    );
+    invariant(
+      assetMatches(actual, expected),
+      `release asset does not match local evidence: ${actual.name}`,
+    );
     seen.add(actual.name);
   }
 }
 
+function isDraftRelease(release) {
+  return typeof release?.draft === "boolean" && release.draft;
+}
+
+function isPublishedRelease(release) {
+  return typeof release?.draft === "boolean" && !release.draft;
+}
+
 async function matchingRelease(api, input) {
-  const matches = (await api.listReleases()).filter((release) => release.tag_name === input.tag);
-  invariant(matches.length <= 1, "more than one release exists for the requested tag");
+  const matches = (await api.listReleases()).filter(
+    (release) => release.tag_name === input.tag,
+  );
+  invariant(
+    matches.length <= 1,
+    "more than one release exists for the requested tag",
+  );
   return matches[0];
 }
 
 async function assertRemoteTag(api, input) {
   const observed = await api.resolveTagCommit(input.tag);
-  invariant(observed === input.sourceSHA, `remote tag resolves to ${observed}, expected ${input.sourceSHA}`);
+  invariant(
+    observed === input.sourceSHA,
+    `remote tag resolves to ${observed}, expected ${input.sourceSHA}`,
+  );
 }
 
 async function recoverCreatedDraft(api, input, originalError) {
@@ -99,28 +179,41 @@ async function recoverCreatedDraft(api, input, originalError) {
     throw originalError;
   }
   assertReleaseIdentity(recovered, input);
-  invariant(recovered.draft === true, "release creation failed but the recovered same-tag release is not a draft");
+  invariant(
+    isDraftRelease(recovered),
+    "release creation failed but the recovered same-tag release is not a draft",
+  );
   return recovered;
 }
 
 async function reconcileDraftAssets(api, release, input) {
   let current = await api.getRelease(release.id);
   assertReleaseIdentity(current, input);
-  invariant(current.draft === true, "release became published before draft reconciliation completed");
+  invariant(
+    isDraftRelease(current),
+    "release became published before draft reconciliation completed",
+  );
 
-  const expectedByName = new Map(input.assets.map((asset) => [asset.name, asset]));
+  const expectedByName = new Map(
+    input.assets.map((asset) => [asset.name, asset]),
+  );
   for (const actual of current.assets) {
     const expected = expectedByName.get(actual.name);
     if (expected !== undefined && assetMatches(actual, expected)) {
       continue;
     }
-    invariant(Number.isSafeInteger(actual.id) && actual.id > 0, "replaceable draft asset has no valid ID");
+    invariant(
+      Number.isSafeInteger(actual.id) && actual.id > 0,
+      "replaceable draft asset has no valid ID",
+    );
     await api.deleteAsset(actual.id);
   }
 
   current = await api.getRelease(release.id);
   for (const expected of input.assets) {
-    const existing = current.assets.find((asset) => asset.name === expected.name);
+    const existing = current.assets.find(
+      (asset) => asset.name === expected.name,
+    );
     if (assetMatches(existing, expected)) {
       continue;
     }
@@ -129,7 +222,9 @@ async function reconcileDraftAssets(api, release, input) {
       await api.uploadAsset(release.id, expected);
     } catch (error) {
       current = await api.getRelease(release.id);
-      const recovered = current.assets.find((asset) => asset.name === expected.name);
+      const recovered = current.assets.find(
+        (asset) => asset.name === expected.name,
+      );
       if (!assetMatches(recovered, expected)) {
         throw error;
       }
@@ -138,7 +233,10 @@ async function reconcileDraftAssets(api, release, input) {
   }
 
   assertReleaseIdentity(current, input);
-  invariant(current.draft === true, "release became published while assets were uploading");
+  invariant(
+    isDraftRelease(current),
+    "release became published while assets were uploading",
+  );
   assertExactAssets(current, input.assets);
   return current;
 }
@@ -148,11 +246,11 @@ async function reconcileRelease(input, api) {
   await assertRemoteTag(api, input);
 
   let release = await matchingRelease(api, input);
-  if (release && release.draft === false) {
+  if (isPublishedRelease(release)) {
     assertReleaseIdentity(release, input);
     assertExactAssets(release, input.assets);
     await assertRemoteTag(api, input);
-    return {id: release.id, state: "published"};
+    return { id: release.id, state: "published" };
   }
 
   if (!release) {
@@ -164,7 +262,10 @@ async function reconcileRelease(input, api) {
   }
 
   assertReleaseIdentity(release, input);
-  invariant(release.draft === true, "same-tag release is neither an owned draft nor a verified published release");
+  invariant(
+    isDraftRelease(release),
+    "same-tag release is neither an owned draft nor a verified published release",
+  );
   release = await reconcileDraftAssets(api, release, input);
 
   // The tag locks only when the immutable release is published, so bind it again right before:
@@ -174,37 +275,48 @@ async function reconcileRelease(input, api) {
     release = await api.publishDraft(release.id, input);
   } catch (error) {
     const recovered = await matchingRelease(api, input);
-    if (!recovered || recovered.draft !== false) {
+    if (!isPublishedRelease(recovered)) {
       throw error;
     }
     release = recovered;
   }
 
   assertReleaseIdentity(release, input);
-  invariant(release.draft === false, "release publication did not leave draft state");
+  invariant(
+    isPublishedRelease(release),
+    "release publication did not leave draft state",
+  );
   assertExactAssets(release, input.assets);
   await assertRemoteTag(api, input);
-  return {id: release.id, state: "published"};
+  return { id: release.id, state: "published" };
 }
 
 function createGitHubAPI(options) {
   const [owner, repository] = options.repository.split("/");
-  const apiURL = (options.apiURL || "https://api.github.com").replace(/\/$/, "");
-  const uploadsURL = (options.uploadsURL || "https://uploads.github.com").replace(/\/$/, "");
+  const apiURL = (options.apiURL || "https://api.github.com").replace(
+    /\/$/,
+    "",
+  );
+  const uploadsURL = (
+    options.uploadsURL || "https://uploads.github.com"
+  ).replace(/\/$/, "");
   const fetchImpl = options.fetchImpl || globalThis.fetch;
 
   async function request(url, requestOptions = {}) {
-    const response = await fetchImpl(url.startsWith("https://") ? url : `${apiURL}${url}`, {
-      ...requestOptions,
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${options.token}`,
-        "User-Agent": "melodic-software-ci-runner-release",
-        "X-GitHub-Api-Version": API_VERSION,
-        ...requestOptions.headers,
+    const response = await fetchImpl(
+      url.startsWith("https://") ? url : `${apiURL}${url}`,
+      {
+        ...requestOptions,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${options.token}`,
+          "User-Agent": "melodic-software-ci-runner-release",
+          "X-GitHub-Api-Version": API_VERSION,
+          ...requestOptions.headers,
+        },
+        signal: AbortSignal.timeout(30_000),
       },
-      signal: AbortSignal.timeout(30_000),
-    });
+    );
     const text = await response.text();
     if (!response.ok) {
       let detail = text;
@@ -229,14 +341,19 @@ function createGitHubAPI(options) {
     try {
       return JSON.parse(text);
     } catch {
-      throw new GitHubAPIError("GitHub API returned malformed JSON", response.status);
+      throw new GitHubAPIError(
+        "GitHub API returned malformed JSON",
+        response.status,
+      );
     }
   }
 
   async function listReleases() {
     const releases = [];
     for (let page = 1; ; page += 1) {
-      const batch = await request(`/repos/${owner}/${repository}/releases?per_page=100&page=${page}`);
+      const batch = await request(
+        `/repos/${owner}/${repository}/releases?per_page=100&page=${page}`,
+      );
       invariant(Array.isArray(batch), "GitHub release list is malformed");
       releases.push(...batch);
       if (batch.length < 100) {
@@ -247,15 +364,25 @@ function createGitHubAPI(options) {
 
   async function resolveTagCommit(tag) {
     const encodedTag = encodeURIComponent(tag);
-    const reference = await request(`/repos/${owner}/${repository}/git/ref/tags/${encodedTag}`);
+    const reference = await request(
+      `/repos/${owner}/${repository}/git/ref/tags/${encodedTag}`,
+    );
     let object = reference?.object;
     for (let depth = 0; depth < MAX_TAG_DEPTH; depth += 1) {
-      invariant(object && SHA_PATTERN.test(object.sha), "remote tag contains an invalid Git object");
+      invariant(
+        object && SHA_PATTERN.test(object.sha),
+        "remote tag contains an invalid Git object",
+      );
       if (object.type === "commit") {
         return object.sha;
       }
-      invariant(object.type === "tag", `remote tag has unsupported object type: ${object.type}`);
-      const tagObject = await request(`/repos/${owner}/${repository}/git/tags/${object.sha}`);
+      invariant(
+        object.type === "tag",
+        `remote tag has unsupported object type: ${object.type}`,
+      );
+      const tagObject = await request(
+        `/repos/${owner}/${repository}/git/tags/${object.sha}`,
+      );
       object = tagObject?.object;
     }
     throw new Error("remote tag nesting exceeds the supported depth");
@@ -268,7 +395,7 @@ function createGitHubAPI(options) {
     createDraft: (input) =>
       request(`/repos/${owner}/${repository}/releases`, {
         method: "POST",
-        headers: {"Content-Type": "application/json"},
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tag_name: input.tag,
           name: input.name,
@@ -278,7 +405,10 @@ function createGitHubAPI(options) {
           generate_release_notes: true,
         }),
       }),
-    deleteAsset: (id) => request(`/repos/${owner}/${repository}/releases/assets/${id}`, {method: "DELETE"}),
+    deleteAsset: (id) =>
+      request(`/repos/${owner}/${repository}/releases/assets/${id}`, {
+        method: "DELETE",
+      }),
     uploadAsset: async (releaseID, asset) => {
       const contents = await readFile(asset.path);
       return request(
@@ -296,7 +426,7 @@ function createGitHubAPI(options) {
     publishDraft: (id, input) =>
       request(`/repos/${owner}/${repository}/releases/${id}`, {
         method: "PATCH",
-        headers: {"Content-Type": "application/json"},
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tag_name: input.tag,
           name: input.name,
@@ -309,14 +439,23 @@ function createGitHubAPI(options) {
 }
 
 async function loadAssets(paths, expectedNames) {
-  invariant(paths.length === expectedNames.length, "release command received the wrong number of asset paths");
+  invariant(
+    paths.length === expectedNames.length,
+    "release command received the wrong number of asset paths",
+  );
   const assets = [];
   for (let index = 0; index < paths.length; index += 1) {
     const requestedPath = path.resolve(paths[index]);
     const metadata = await lstat(requestedPath);
-    invariant(metadata.isFile() && !metadata.isSymbolicLink(), `release asset is not a regular file: ${paths[index]}`);
+    invariant(
+      metadata.isFile() && !metadata.isSymbolicLink(),
+      `release asset is not a regular file: ${paths[index]}`,
+    );
     const absolutePath = await realpath(requestedPath);
-    invariant(path.basename(absolutePath) === expectedNames[index], `release asset has an unexpected name: ${paths[index]}`);
+    invariant(
+      path.basename(absolutePath) === expectedNames[index],
+      `release asset has an unexpected name: ${paths[index]}`,
+    );
     const contents = await readFile(absolutePath);
     assets.push({
       name: expectedNames[index],
@@ -354,16 +493,30 @@ async function main(argv) {
 
   if (command === "verify-tag") {
     const input = inputFromEnvironment();
-    invariant(REPOSITORY_PATTERN.test(input.repository), "release repository is invalid");
+    invariant(
+      REPOSITORY_PATTERN.test(input.repository),
+      "release repository is invalid",
+    );
     invariant(RELEASE_PATTERN.test(input.tag), "release tag is invalid");
-    invariant(SHA_PATTERN.test(input.sourceSHA), "release source SHA is invalid");
-    invariant(input.ref === `refs/tags/${input.tag}`, "release ref does not match the requested tag");
+    invariant(
+      SHA_PATTERN.test(input.sourceSHA),
+      "release source SHA is invalid",
+    );
+    invariant(
+      input.ref === `refs/tags/${input.tag}`,
+      "release ref does not match the requested tag",
+    );
     await assertRemoteTag(api, input);
-    process.stdout.write(`${JSON.stringify({tag: input.tag, sourceSHA: input.sourceSHA, valid: true})}\n`);
+    process.stdout.write(
+      `${JSON.stringify({ tag: input.tag, sourceSHA: input.sourceSHA, valid: true })}\n`,
+    );
     return;
   }
 
-  invariant(command === "reconcile", "usage: release-transaction.cjs verify-tag | reconcile ASSET... ");
+  invariant(
+    command === "reconcile",
+    "usage: release-transaction.cjs verify-tag | reconcile ASSET... ",
+  );
   const expectedNames = [
     `ci-runner-${process.env.RELEASE_VERSION}-windows-amd64.zip`,
     `ci-runner-${process.env.RELEASE_VERSION}-windows-amd64.spdx.json`,

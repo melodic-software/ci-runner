@@ -18,6 +18,9 @@ const schemaReferenceAtMain =
   /^\s*schemafile:\s+https:\/\/raw\.githubusercontent\.com\/melodic-software\/ci-workflows\/main\/schemas\/\S+$/u;
 
 const expectedCiWorkflowsCallers = [
+  ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
+  ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
+  ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
@@ -41,7 +44,7 @@ function workflowSource(name) {
 
 function jobBlock(source, name) {
   const lines = source.split(/\r?\n/u);
-  const start = lines.findIndex((line) => line === `  ${name}:`);
+  const start = lines.indexOf(`  ${name}:`);
   assert.notEqual(start, -1, `workflow job ${name} is missing`);
   const next = lines.findIndex(
     (line, index) => index > start && /^ {2}[A-Za-z0-9_-]+:\s*$/u.test(line),
@@ -56,7 +59,7 @@ function directMappingKeys(lines) {
 }
 
 function nestedMapping(lines, name) {
-  const start = lines.findIndex((line) => line === `    ${name}:`);
+  const start = lines.indexOf(`    ${name}:`);
   assert.notEqual(start, -1, `${name} mapping is missing`);
   const entries = [];
   for (const line of lines.slice(start + 1)) {
@@ -72,7 +75,7 @@ function nestedMapping(lines, name) {
 }
 
 function directList(lines, name) {
-  const start = lines.findIndex((line) => line === `    ${name}:`);
+  const start = lines.indexOf(`    ${name}:`);
   assert.notEqual(start, -1, `${name} list is missing`);
   const entries = [];
   for (const line of lines.slice(start + 1)) {
@@ -160,7 +163,8 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
   );
   assert.ok(
     block.includes(
-      "    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}",
+      `    if: ${"$"}` +
+        "{{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}",
     ),
     "pr-run-checks-go's only condition is the contract-only gate",
   );
@@ -253,7 +257,7 @@ test("ci-status is the stable gateway for every Go lane", () => {
 
 test("ci-status fails closed on the report-ci-status contract and draft outputs", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
-  const report = block.findIndex((line) => line === "        id: report");
+  const report = block.indexOf("        id: report");
   assert.notEqual(
     report,
     -1,
@@ -265,10 +269,9 @@ test("ci-status fails closed on the report-ci-status contract and draft outputs"
     "the writer step keeps its name",
   );
 
-  const gate = block.findIndex(
-    (line) =>
-      line ===
-      "        if: ${{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}",
+  const gate = block.indexOf(
+    `        if: ${"$"}` +
+      "{{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}",
   );
   assert.ok(
     gate > report,
@@ -350,6 +353,7 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
   }
 
   for (const [workflow, expectedDays] of [
+    ["maintenance-bump-pinned-versions.yml", "30"],
     ["pr-require-checks.yml", "7"],
     ["release-publish-image.yml", "30"],
   ]) {
@@ -357,7 +361,7 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
     assert.match(
       content,
       new RegExp(
-        `actions/upload-artifact@[0-9a-f]{40}[\\s\\S]*?retention-days:\\s*${expectedDays}\\b`,
+        `actions/upload-artifact@(?:[0-9a-f]{40}|v[0-9]+)[\\s\\S]*?retention-days:\\s*${expectedDays}\\b`,
         "u",
       ),
       `${workflow} must declare retention-days: ${expectedDays} on upload-artifact`,

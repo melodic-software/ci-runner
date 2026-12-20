@@ -13,7 +13,7 @@ function readRepoFile(...segments) {
 
 function jobBlock(source, name) {
   const lines = source.split(/\r?\n/u);
-  const start = lines.findIndex((line) => line === `  ${name}:`);
+  const start = lines.indexOf(`  ${name}:`);
   assert.notEqual(start, -1, `workflow job ${name} is missing`);
   const next = lines.findIndex(
     (line, index) => index > start && /^ {2}[A-Za-z0-9_-]+:\s*$/u.test(line),
@@ -22,7 +22,7 @@ function jobBlock(source, name) {
 }
 
 function nestedMapping(lines, name) {
-  const start = lines.findIndex((line) => line === `    ${name}:`);
+  const start = lines.indexOf(`    ${name}:`);
   assert.notEqual(start, -1, `${name} mapping is missing`);
   const entries = [];
   for (const line of lines.slice(start + 1)) {
@@ -43,10 +43,10 @@ test("release workflow uses a single non-cancelling maximal concurrency queue an
     "workflows",
     "release-publish-image.yml",
   );
-  assert.match(source, /^permissions:\r?\n  contents: read$/mu);
+  assert.match(source, /^permissions:\r?\n {2}contents: read$/mu);
   assert.match(
     source,
-    /^concurrency:\r?\n(?:  #.*\r?\n)*  group: release\r?\n  cancel-in-progress: false\r?\n  queue: max$/mu,
+    /^concurrency:\r?\n(?: {2}#.*\r?\n)* {2}group: release\r?\n {2}cancel-in-progress: false\r?\n {2}queue: max$/mu,
   );
 });
 

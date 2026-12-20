@@ -3,35 +3,40 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/maintenance-bump-pinned-versions.yml':
+        - 'actions/checkout@v7'
+        - 'actions/create-github-app-token@v3'
+        - 'actions/upload-artifact@v7'
+        - 'melodic-software/ci-workflows@main'
     '.github/workflows/maintenance-check-dependency-freshness.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/checkout@v7'
     '.github/workflows/on-pull-request-review.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+        - 'actions/checkout@v7'
     '.github/workflows/pr-automerge-dependabot-hosted.yml': []
     '.github/workflows/pr-check-managed-files-hosted.yml':
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/pr-require-checks.yml':
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec'
-        - 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
-        - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        - 'actions/checkout@v7'
+        - 'actions/dependency-review-action@v5'
+        - 'actions/setup-go@v7'
+        - 'actions/setup-node@v7'
+        - 'actions/upload-artifact@v7'
         - 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/release-publish-image.yml':
-        - 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8'
-        - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
-        - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
-        - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        - 'actions/attest-build-provenance@v4'
+        - 'actions/checkout@v7'
+        - 'actions/setup-go@v7'
+        - 'actions/setup-node@v7'
+        - 'actions/upload-artifact@v7'
         - 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         - 'docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
         - 'melodic-software/ci-workflows@main'
 dependencies:
-    'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8':
-        ref: 'v4.2.2'
+    'actions/attest-build-provenance@v4':
+        ref: 'v4'
         commit: 'sha1-4d101475d8b20a2381f78447822ac1eab6504dd8'
         owner_id: 44036562
         repo_id: 760702757
@@ -52,8 +57,18 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec':
-        ref: 'v5.0.1'
+    'actions/checkout@v7':
+        ref: 'v7'
+        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
+        owner_id: 44036562
+        repo_id: 197814629
+    'actions/create-github-app-token@v3':
+        ref: 'v3'
+        commit: 'sha1-f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
+        owner_id: 44036562
+        repo_id: 642580244
+    'actions/dependency-review-action@v5':
+        ref: 'v5'
         commit: 'sha1-bbc44d14a204704ccc493733616cd1e93a0321ec'
         owner_id: 44036562
         repo_id: 476372928
@@ -62,18 +77,18 @@ dependencies:
         commit: 'sha1-3a2844b7e9c422d3c10d287c895573f7108da1b3'
         owner_id: 44036562
         repo_id: 205262760
-    'actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5':
-        ref: 'v7.1.0'
+    'actions/setup-go@v7':
+        ref: 'v7'
         commit: 'sha1-d8cbb8045d7f43706b9177cceb36c1f91a6644d5'
         owner_id: 44036562
         repo_id: 192624594
-    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce':
-        ref: 'v7.2.0'
+    'actions/setup-node@v7':
+        ref: 'v7'
         commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
-    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
-        ref: 'v7.0.2'
+    'actions/upload-artifact@v7':
+        ref: 'v7'
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955

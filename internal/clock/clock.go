@@ -1,7 +1,3 @@
-// Package clock provides a context-cancellable sleep. Time observation and
-// deterministic retry/backoff timing in tests are now handled by the stdlib
-// testing/synctest bubble clock, so production reads time.Now directly and no
-// longer threads a Clock interface through its dependency graph.
 package clock
 
 import (

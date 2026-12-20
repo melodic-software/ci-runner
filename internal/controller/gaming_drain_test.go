@@ -68,8 +68,6 @@ func (i *desiredFlippingInventory) List(ctx context.Context) ([]model.Worker, er
 	return i.testRuntime.List(ctx)
 }
 
-// Regression for #491: a desired-mode change that cancels a pass must not persist the
-// cancellation's own probe failures as a degraded checkpoint, which `--wait` reads as terminal.
 func TestDesiredChangeMidPassNeverPersistsDegradedCheckpoint(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -103,8 +101,6 @@ func TestDesiredChangeMidPassNeverPersistsDegradedCheckpoint(t *testing.T) {
 	}
 }
 
-// Regression for #511: once gaming is requested, an assignment no worker holds never restarts
-// Docker Desktop or creates a worker, and the host still reaches gaming.
 func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeGaming)
@@ -137,8 +133,6 @@ func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	}
 }
 
-// The full #511 drain: the running job finishes, then the controller stops Docker Desktop and WSL,
-// with no checkpoint along the way that `--wait` would read as a failure.
 func TestGamingDrainWaitsForRunningJobThenTearsDownWithoutDegrading(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeGaming)

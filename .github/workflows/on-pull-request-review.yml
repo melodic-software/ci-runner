@@ -64,7 +64,7 @@ jobs:
       options-json: ${{ steps.head.outputs['options-json'] }}
     steps:
       - name: Check out trusted scripts
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha || github.ref }}
           sparse-checkout: .github/scripts
