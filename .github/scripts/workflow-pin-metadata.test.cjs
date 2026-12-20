@@ -21,6 +21,10 @@ const expectedCiWorkflowsCallers = [
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
+  [
+    "maintenance-scan-codeql.yml",
+    ".github/workflows/maintenance-scan-codeql.yml",
+  ],
   ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   ["pr-require-checks.yml", ".github/actions/detect-changes"],
