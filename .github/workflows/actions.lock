@@ -10,6 +10,7 @@ workflows:
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/maintenance-check-dependency-freshness.yml':
         - 'actions/checkout@v7'
+    '.github/workflows/maintenance-scan-codeql.yml': []
     '.github/workflows/on-pull-request-review.yml':
         - 'actions/checkout@v7'
     '.github/workflows/on-schedule-fuzz-go.yml':

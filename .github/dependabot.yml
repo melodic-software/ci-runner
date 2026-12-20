@@ -76,7 +76,6 @@ updates:
       timezone: America/New_York
     cooldown:
       default-days: 3
-      semver-major-days: 7
       exclude:
         - actions/*
         - github/*
