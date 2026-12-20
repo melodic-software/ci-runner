@@ -2267,7 +2267,7 @@ func TestFreshAdmissionSkipsNewlyOversizedStartAndContinuesSmallerPool(t *testin
 	contracted := initial
 	contracted.AvailableMemoryBytes = 72 << 30
 	harness.controller.deps.Resources = &sequenceResources{snapshots: []model.ResourceSnapshot{
-		initial, initial, initial, contracted,
+		initial, initial, contracted,
 	}}
 
 	if _, err := harness.controller.Step(context.Background()); err != nil {

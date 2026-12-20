@@ -142,7 +142,7 @@ func TestPrePollRefreshFailureAdvertisesZeroCapacity(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	refreshErr := errors.New("pre-poll Docker inventory failed")
 	harness.runtime.listErr = refreshErr
-	harness.runtime.listErrAt = 4
+	harness.runtime.listErrAt = 3
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())

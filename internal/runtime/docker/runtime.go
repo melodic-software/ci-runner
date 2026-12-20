@@ -139,9 +139,11 @@ type Runtime struct {
 	cancel context.CancelFunc
 	close  func() error
 
-	mu      sync.Mutex
-	watches map[string]*containerWatch
-	wg      sync.WaitGroup
+	mu             sync.Mutex
+	watches        map[string]*containerWatch
+	memoryLimits   map[string]int64
+	busyContainers map[string]struct{}
+	wg             sync.WaitGroup
 }
 
 type containerWatch struct {
@@ -163,7 +165,12 @@ func New(engine Engine, options Options) (*Runtime, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Runtime{engine: engine, opts: options, ctx: ctx, cancel: cancel, close: func() error { return nil }, watches: map[string]*containerWatch{}}, nil
+	return &Runtime{
+		engine: engine, opts: options, ctx: ctx, cancel: cancel, close: func() error { return nil },
+		watches:        map[string]*containerWatch{},
+		memoryLimits:   map[string]int64{},
+		busyContainers: map[string]struct{}{},
+	}, nil
 }
 
 // NewLocal creates a client for the platform's fixed local Docker Engine
@@ -262,7 +269,9 @@ func (r *Runtime) listContainers(ctx context.Context) ([]model.Worker, []Artifac
 	}
 	workers := make([]model.Worker, 0, len(result.Items))
 	adopted := make([]ArtifactMetadata, 0, len(result.Items))
+	present := make(map[string]struct{}, len(result.Items))
 	for _, item := range result.Items {
+		present[item.ID] = struct{}{}
 		worker, inspectErr := r.workerFromContainer(ctx, item.ID, item.Labels, string(item.State), item.Created)
 		if inspectErr != nil {
 			if ctx.Err() == nil {
@@ -273,6 +282,7 @@ func (r *Runtime) listContainers(ctx context.Context) ([]model.Worker, []Artifac
 		workers = append(workers, worker)
 		adopted = append(adopted, metadataFromLabels(item.ID, item.Labels))
 	}
+	r.pruneContainerCaches(present)
 	return workers, adopted, nil
 }
 
@@ -387,9 +397,11 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	if _, err := r.engine.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		attached.Close()
 		attachedClosed = true
+		r.cacheMemoryLimit(created.ID, int64(request.Limits.Memory))
 		r.ensureWatch(created.ID, &wait)
 		return model.Worker{}, &controller.WorkerStartError{Err: fmt.Errorf("start worker container: %w", err), RunnerMayBeActive: true}
 	}
+	r.cacheMemoryLimit(created.ID, int64(request.Limits.Memory))
 	r.ensureWatch(created.ID, &wait)
 	if err := writeJITConfiguration(attached.Conn, jit); err != nil {
 		attached.Close()
@@ -523,13 +535,22 @@ func (r *Runtime) workerFromContainer(ctx context.Context, id string, labels map
 	}
 	worker.RunnerID, _ = strconv.ParseInt(labels[runnerIDLabel], 10, 64)
 	if containerState != "running" {
+		r.clearBusyState(id)
 		worker.State = model.WorkerExited
 		return worker, nil
 	}
 	memoryLimit, memoryErr := r.readWorkerMemoryLimit(ctx, id)
 	worker.MemoryLimitBytes = memoryLimit
+	if r.isKnownBusy(id) {
+		if memoryErr != nil {
+			r.opts.OnError(fmt.Errorf("read worker %s memory limit; reserving the configured profile: %w", id, memoryErr))
+		}
+		worker.State = model.WorkerBusy
+		return worker, nil
+	}
 	state, err := r.readWorkerState(ctx, id)
 	if errors.Is(err, errWorkerStateUnavailable) {
+		r.clearBusyState(id)
 		worker.State = model.WorkerExited
 		return worker, nil
 	}
@@ -543,6 +564,7 @@ func (r *Runtime) workerFromContainer(ctx context.Context, id string, labels map
 	case "idle":
 		worker.State = model.WorkerIdle
 	case "busy", "completed":
+		r.markBusyState(id)
 		worker.State = model.WorkerBusy
 	default:
 		return worker, fmt.Errorf("worker %s returned unsupported state %q", id, state)
@@ -550,7 +572,67 @@ func (r *Runtime) workerFromContainer(ctx context.Context, id string, labels map
 	return worker, nil
 }
 
+func (r *Runtime) cacheMemoryLimit(id string, limit int64) {
+	if limit <= 0 {
+		return
+	}
+	r.mu.Lock()
+	r.memoryLimits[id] = limit
+	r.mu.Unlock()
+}
+
+func (r *Runtime) cachedMemoryLimit(id string) (int64, bool) {
+	r.mu.Lock()
+	limit, ok := r.memoryLimits[id]
+	r.mu.Unlock()
+	return limit, ok
+}
+
+func (r *Runtime) isKnownBusy(id string) bool {
+	r.mu.Lock()
+	_, ok := r.busyContainers[id]
+	r.mu.Unlock()
+	return ok
+}
+
+func (r *Runtime) markBusyState(id string) {
+	r.mu.Lock()
+	r.busyContainers[id] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *Runtime) clearBusyState(id string) {
+	r.mu.Lock()
+	delete(r.busyContainers, id)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) forgetContainerCache(id string) {
+	r.mu.Lock()
+	delete(r.memoryLimits, id)
+	delete(r.busyContainers, id)
+	r.mu.Unlock()
+}
+
+func (r *Runtime) pruneContainerCaches(present map[string]struct{}) {
+	r.mu.Lock()
+	for id := range r.memoryLimits {
+		if _, ok := present[id]; !ok {
+			delete(r.memoryLimits, id)
+		}
+	}
+	for id := range r.busyContainers {
+		if _, ok := present[id]; !ok {
+			delete(r.busyContainers, id)
+		}
+	}
+	r.mu.Unlock()
+}
+
 func (r *Runtime) readWorkerMemoryLimit(ctx context.Context, id string) (int64, error) {
+	if cached, ok := r.cachedMemoryLimit(id); ok {
+		return cached, nil
+	}
 	result, err := r.engine.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return 0, err
@@ -558,6 +640,7 @@ func (r *Runtime) readWorkerMemoryLimit(ctx context.Context, id string) (int64, 
 	if result.Container.HostConfig == nil || result.Container.HostConfig.Memory <= 0 {
 		return 0, nil
 	}
+	r.cacheMemoryLimit(id, result.Container.HostConfig.Memory)
 	return result.Container.HostConfig.Memory, nil
 }
 
@@ -766,6 +849,8 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		err = fmt.Errorf("remove completed worker container: %w", err)
 		r.opts.OnError(err)
 		watch.err = errors.Join(watch.err, err)
+	} else {
+		r.forgetContainerCache(id)
 	}
 }
 

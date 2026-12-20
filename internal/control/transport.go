@@ -12,10 +12,13 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 const (
 	maximumMessageSize                        = 64 << 10
+	defaultConnectionReadTimeout              = 5 * time.Second
+	defaultConnectionWriteTimeout             = 5 * time.Second
 	legacyShutdownControllerVersion           = "0.1.7"
 	legacyShutdownIdentityFieldRejectionError = `decode control request: json: unknown field "expectedProcessId"`
 )
@@ -32,10 +35,12 @@ func (e *ResponseError) Error() string {
 }
 
 type Server struct {
-	listener net.Listener
-	handler  Handler
-	close    sync.Once
-	wg       sync.WaitGroup
+	listener     net.Listener
+	handler      Handler
+	readTimeout  time.Duration
+	writeTimeout time.Duration
+	close        sync.Once
+	wg           sync.WaitGroup
 
 	connectionsMu sync.Mutex
 	connections   map[net.Conn]struct{}
@@ -99,15 +104,36 @@ func (s *Server) Close() error {
 	return err
 }
 
+func (s *Server) connectionReadTimeout() time.Duration {
+	if s.readTimeout > 0 {
+		return s.readTimeout
+	}
+	return defaultConnectionReadTimeout
+}
+
+func (s *Server) connectionWriteTimeout() time.Duration {
+	if s.writeTimeout > 0 {
+		return s.writeTimeout
+	}
+	return defaultConnectionWriteTimeout
+}
+
 func (s *Server) serveConnection(ctx context.Context, connection net.Conn) {
+	_ = connection.SetReadDeadline(time.Now().Add(s.connectionReadTimeout()))
 	request, err := readRequest(connection)
 	if err != nil {
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+			return
+		}
+		_ = connection.SetWriteDeadline(time.Now().Add(s.connectionWriteTimeout()))
 		_ = writeResponse(connection, ErrorResponse(request.RequestID, "invalid-request", err))
 		return
 	}
+	_ = connection.SetReadDeadline(time.Time{})
 	response := s.handler.Handle(ctx, request)
 	response.SchemaVersion = SchemaVersion
 	response.RequestID = request.RequestID
+	_ = connection.SetWriteDeadline(time.Now().Add(s.connectionWriteTimeout()))
 	if err := writeResponse(connection, response); err != nil {
 		if request.Operation == OperationShutdown && response.OK {
 			s.handler.AbortShutdown(request.RequestID)
@@ -120,7 +146,7 @@ func (s *Server) serveConnection(ctx context.Context, connection net.Conn) {
 }
 
 func readRequest(reader io.Reader) (Request, error) {
-	lineReader := bufio.NewReaderSize(reader, maximumMessageSize+1)
+	lineReader := bufio.NewReaderSize(io.LimitReader(reader, maximumMessageSize+1), maximumMessageSize+1)
 	line, err := lineReader.ReadBytes('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Request{}, fmt.Errorf("read control request: %w", err)
@@ -326,16 +352,19 @@ func (c *Client) roundTripMessage(ctx context.Context, requestID string, request
 			resultErr = errors.Join(resultErr, fmt.Errorf("close control connection: %w", closeErr))
 		}
 	}()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = connection.SetDeadline(deadline)
+	}
 	if err := json.NewEncoder(connection).Encode(request); err != nil {
 		return Response{}, fmt.Errorf("write control request: %w", err)
 	}
-	lineReader := bufio.NewReaderSize(connection, maximumMessageSize+1)
+	lineReader := bufio.NewReaderSize(io.LimitReader(connection, maximumMessageSize+1), maximumMessageSize+1)
 	line, err := lineReader.ReadBytes('\n')
-	if err != nil {
-		return Response{}, fmt.Errorf("read control response: %w", err)
-	}
 	if len(line) > maximumMessageSize {
 		return Response{}, errors.New("control response exceeds safety limit")
+	}
+	if err != nil {
+		return Response{}, fmt.Errorf("read control response: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()

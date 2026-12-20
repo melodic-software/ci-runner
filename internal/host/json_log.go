@@ -1,6 +1,7 @@
 package host
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 const (
 	maximumStructuredLogEvent  = 1 << 20
 	structuredLogQueueCapacity = 64
+	structuredLogBufferBytes   = 16 << 10
 	structuredLogWriteTimeout  = 2 * time.Second
 	structuredLogCloseTimeout  = 2 * time.Second
 )
@@ -47,6 +49,8 @@ type JSONLogSink struct {
 	now          func() time.Time
 
 	file          *os.File
+	writer        *bufio.Writer
+	syncFile      func(*os.File) error
 	path          string
 	size          uint64
 	day           string
@@ -101,7 +105,8 @@ func NewJSONLogSink(directory string, policy config.LogClass, cleanupEvery time.
 	}
 	sink := &JSONLogSink{
 		directory: filepath.Clean(directory), policy: policy, cleanupEvery: cleanupEvery, acl: acl,
-		now: func() time.Time { return time.Now().UTC() }, requests: make(chan structuredLogWriteRequest, structuredLogQueueCapacity),
+		now: func() time.Time { return time.Now().UTC() }, syncFile: (*os.File).Sync,
+		requests:   make(chan structuredLogWriteRequest, structuredLogQueueCapacity),
 		queueSpace: make(chan struct{}, 1), workerDone: make(chan struct{}),
 		writeTimeout: structuredLogWriteTimeout, closeTimeout: structuredLogCloseTimeout,
 	}
@@ -169,6 +174,13 @@ func (s *JSONLogSink) run() {
 		default:
 		}
 		request.result <- s.write(request.event)
+		if len(s.requests) == 0 {
+			s.mu.Lock()
+			if s.writer != nil {
+				_ = s.writer.Flush()
+			}
+			s.mu.Unlock()
+		}
 	}
 	s.mu.Lock()
 	s.closeErr = s.closeFileLocked()
@@ -223,7 +235,7 @@ func (s *JSONLogSink) write(event controller.LogEvent) error {
 			return err
 		}
 	}
-	written, err := s.file.Write(encoded)
+	written, err := s.writer.Write(encoded)
 	if err != nil {
 		return fmt.Errorf("write controller log: %w", err)
 	}
@@ -231,10 +243,10 @@ func (s *JSONLogSink) write(event controller.LogEvent) error {
 		return io.ErrShortWrite
 	}
 	s.size += uint64(written)
-	if err := s.file.Sync(); err != nil {
-		return fmt.Errorf("flush controller log: %w", err)
-	}
 	if s.lastCleanupAt.IsZero() || now.Sub(s.lastCleanupAt) >= s.cleanupEvery {
+		if err := s.writer.Flush(); err != nil {
+			return fmt.Errorf("flush controller log: %w", err)
+		}
 		if err := s.cleanupLocked(now); err != nil {
 			return err
 		}
@@ -258,12 +270,32 @@ func (s *JSONLogSink) Close() error {
 	}
 }
 
+func (s *JSONLogSink) flushAndSyncLocked() error {
+	var err error
+	if s.writer != nil {
+		if flushErr := s.writer.Flush(); flushErr != nil {
+			err = errors.Join(err, fmt.Errorf("flush controller log: %w", flushErr))
+		}
+	}
+	if s.file != nil {
+		syncFn := s.syncFile
+		if syncFn == nil {
+			syncFn = (*os.File).Sync
+		}
+		if syncErr := syncFn(s.file); syncErr != nil {
+			err = errors.Join(err, fmt.Errorf("sync controller log: %w", syncErr))
+		}
+	}
+	return err
+}
+
 func (s *JSONLogSink) closeFileLocked() error {
 	if s.file == nil {
 		return nil
 	}
-	err := s.file.Close()
+	err := errors.Join(s.flushAndSyncLocked(), s.file.Close())
 	s.file = nil
+	s.writer = nil
 	s.path = ""
 	s.size = 0
 	return err
@@ -271,10 +303,12 @@ func (s *JSONLogSink) closeFileLocked() error {
 
 func (s *JSONLogSink) rotateLocked(now time.Time) error {
 	if s.file != nil {
-		if err := s.file.Close(); err != nil {
+		err := errors.Join(s.flushAndSyncLocked(), s.file.Close())
+		s.file = nil
+		s.writer = nil
+		if err != nil {
 			return fmt.Errorf("close rotated controller log: %w", err)
 		}
-		s.file = nil
 	}
 	base := "controller-" + now.UTC().Format("20060102T150405.000000000Z")
 	var file *os.File
@@ -304,6 +338,7 @@ func (s *JSONLogSink) rotateLocked(now time.Time) error {
 		return fmt.Errorf("secure controller log: %w", err)
 	}
 	s.file = file
+	s.writer = bufio.NewWriterSize(file, structuredLogBufferBytes)
 	s.path = path
 	s.size = 0
 	s.day = now.UTC().Format("20060102")

@@ -27,6 +27,7 @@ const maxImmediateReruns = 3
 var (
 	errReconcileInputsChanged = errors.New("reconciliation safety inputs changed")
 	errShutdownRequested      = errors.New("controller shutdown requested")
+	errPeerPoolDemand         = errors.New("peer pool reported actionable demand")
 )
 
 type Dependencies struct {
@@ -97,7 +98,10 @@ type Reconciler struct {
 	gateLogged    atomic.Int32
 }
 
-const handshakeStaleCycleLimit = 3
+const (
+	handshakeStaleCycleLimit = 3
+	peerPollPreemptGrace     = 5 * time.Millisecond
+)
 
 type ReconcileResult struct {
 	Observed           model.ObservedState
@@ -545,6 +549,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 					resources: resources,
 					desktop:   desktop,
 				},
+				latestResources: &resources,
 				now:             now,
 				record:          record,
 				reservedMemory:  &reservedMemory,
@@ -611,24 +616,107 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			pollWatchDone <- r.watchPollCadence(pollWatchContext, cancel, cadenceState)
 		}()
 	}
+	activeByPool := make(map[string]int, len(pools))
+	activeWorkers := 0
+	for _, worker := range workers {
+		if worker.Active() {
+			activeByPool[worker.PoolID]++
+			activeWorkers++
+		}
+	}
+	canPreemptPool := make(map[string]bool, len(pools))
+	if !recoveryOnly && desired.Mode == model.ModeEnabled && !r.ShuttingDown() {
+		hostLimit := hostWorkerLimit(PlanInput{
+			Config: r.config, Desired: desired, Workers: workers, InputIdle: r.inputIdle,
+		})
+		if activeWorkers < hostLimit {
+			memoryGate := evaluateMemoryBasis(PlanInput{
+				Config: r.config, Workers: workers, Resources: resources, EngineMemoryTotalBytes: r.engineMemoryTotal,
+			})
+			if !memoryGate.floorBlocked {
+				for _, target := range r.config.GitHub.Targets {
+					workerMemory := target.EffectiveWorker(r.config.Resources.Worker).Memory
+					if affordableWorkerCount(memoryGate.remaining, workerMemory) > 0 {
+						canPreemptPool[target.ID] = true
+					}
+				}
+			}
+		}
+	}
+	pollCtxs := make([]context.Context, len(pools))
+	cancelPool := make([]context.CancelCauseFunc, len(pools))
+	preemptible := make([]bool, len(pools))
+	for index, pool := range pools {
+		if !pool.Ready {
+			continue
+		}
+		pollCtxs[index], cancelPool[index] = context.WithCancelCause(ctx)
+		preemptible[index] = pollPlan.AdvertisedCapacity[pool.TargetID] >= ceilings.Pools[index].MaxCapacity
+	}
+	defer func() {
+		for _, cancelFn := range cancelPool {
+			if cancelFn != nil {
+				cancelFn(nil)
+			}
+		}
+	}()
+	cancelPreemptibleSiblings := func() {
+		for idx, cancelFn := range cancelPool {
+			if cancelFn != nil && preemptible[idx] {
+				cancelFn(errPeerPoolDemand)
+			}
+		}
+	}
 	pollResults := make(chan pollResult, len(pools))
 	acknowledgedCapacity := make(map[string]int, len(pools))
 	capacityAcknowledged := make(map[string]bool, len(pools))
 	zeroAcknowledged := make(map[string]bool, len(pools))
 	zeroConfirmations := make(map[string]int, len(pools))
+	preemptedPools := make(map[string]bool, len(pools))
 	var polls sync.WaitGroup
+	readyCount := 0
 	for index, pool := range pools {
 		if !pool.Ready {
 			continue
 		}
+		readyCount++
 		polls.Add(1)
 		go func(index int, pool PoolSnapshot) {
 			defer polls.Done()
+			target := r.target(pool.TargetID)
 			advertised := pollPlan.AdvertisedCapacity[pool.TargetID]
-			result := r.statistics(ctx, r.target(pool.TargetID), pool.Identity, advertised)
+			result := r.statistics(pollCtxs[index], target, pool.Identity, advertised)
 			result.index = index
 			pollResults <- result
 		}(index, pool)
+	}
+	collected := make([]pollResult, 0, readyCount)
+	var preemptTimer *time.Timer
+	var preemptC <-chan time.Time
+	preempted := false
+	for len(collected) < readyCount {
+		select {
+		case result := <-pollResults:
+			collected = append(collected, result)
+			if !preempted && len(collected) < readyCount {
+				pool := pools[result.index]
+				target := r.target(pool.TargetID)
+				canService := result.advertised > activeByPool[pool.TargetID] || pool.DrainServiceCapacity > activeByPool[pool.TargetID]
+				if canPreemptPool[pool.TargetID] && canService && result.err == nil && min(result.stats.TotalAssignedJobs, target.MaxCapacity) > activeByPool[pool.TargetID] {
+					if preemptTimer == nil {
+						preemptTimer = time.NewTimer(peerPollPreemptGrace)
+						preemptC = preemptTimer.C
+					}
+				}
+			}
+		case <-preemptC:
+			preempted = true
+			preemptC = nil
+			cancelPreemptibleSiblings()
+		}
+	}
+	if preemptTimer != nil {
+		preemptTimer.Stop()
 	}
 	polls.Wait()
 	cadenceResult := pollCadenceResult{observed: checkpoint}
@@ -646,8 +734,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		cadencePools[pool.ID] = pool
 	}
 	now = time.Now().UTC()
-	close(pollResults)
-	for result := range pollResults {
+	for _, result := range collected {
 		pool := &pools[result.index]
 		if !pollSuperseded(result.err) || result.interrupted {
 			delete(cadenceResult.memoryLimits, pool.TargetID)
@@ -661,11 +748,30 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		pool.Identity = result.identity
 		identities[pool.TargetID] = result.identity
 		if result.err != nil {
+			prior := ceilings.Pools[result.index]
+			unsettled := !prior.CapacityAcknowledged || (!result.rejected && result.advertised > prior.MaxCapacity)
+			if ctx.Err() == nil && errors.Is(context.Cause(pollCtxs[result.index]), errPeerPoolDemand) && pollSuperseded(result.err) {
+				preemptedPools[pool.TargetID] = true
+				confirmed := prior.CapacityAcknowledged &&
+					result.advertised == prior.MaxCapacity &&
+					pool.Identity.ScaleSetID == prior.ScaleSetID &&
+					pool.Identity.ListenerID == prior.ListenerID
+				pool.Ready = true
+				pool.AssignmentsUnconfirmed = true
+				pool.AwaitingCapacity = !confirmed
+				if confirmed {
+					acknowledgedCapacity[pool.TargetID] = prior.MaxCapacity
+					capacityAcknowledged[pool.TargetID] = true
+				}
+				r.rememberDrainLimit(pool.TargetID, drainLimit{
+					scaleSetID: pool.Identity.ScaleSetID, listenerID: pool.Identity.ListenerID, maximum: prior.MaxCapacity,
+					capacity: pool.DrainServiceCapacity, assigned: pool.TotalAssignedJobs, confirmed: confirmed, unsettled: unsettled,
+				})
+				continue
+			}
 			pool.AwaitingCapacity = true
 			pool.Ready = false
 			pool.AssignmentsUnconfirmed = true
-			prior := ceilings.Pools[result.index]
-			unsettled := !prior.CapacityAcknowledged || (!result.rejected && result.advertised > prior.MaxCapacity)
 			r.rememberDrainLimit(pool.TargetID, drainLimit{
 				scaleSetID: pool.Identity.ScaleSetID, listenerID: pool.Identity.ListenerID, maximum: prior.MaxCapacity,
 				capacity: pool.DrainServiceCapacity, assigned: pool.TotalAssignedJobs, unsettled: unsettled,
@@ -858,6 +964,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		requiredCapacity, configuredPool := plan.AdvertisedCapacity[worker.PoolID]
 		if worker.State != model.WorkerExited && !configuredPool {
 			record("worker-retirement-pool-unknown", "automatic retirement was refused because the worker pool is not configured and cannot be quiesced", worker.PoolID, false, nil)
+			continue
+		}
+		if worker.State != model.WorkerExited && preemptedPools[worker.PoolID] {
 			continue
 		}
 		if worker.State != model.WorkerExited && !jobStateKnown {
@@ -1376,13 +1485,51 @@ type plannedStartsExecution struct {
 	starts          []StartDecision
 	identities      map[string]scaleset.Identity
 	baseline        startAdmissionBaseline
+	latestResources *model.ResourceSnapshot
 	now             time.Time
 	record          func(code, message, poolID string, retryable bool, err error)
 	reservedMemory  *uint64
 	operationErrors *[]error
 }
 
+type startBatchSnapshot struct {
+	desktop model.DesktopStatus
+	workers []model.Worker
+}
+
+type startAdmissionCheck struct {
+	poolID          string
+	baseline        startAdmissionBaseline
+	batch           startBatchSnapshot
+	reservedMemory  uint64
+	latestResources *model.ResourceSnapshot
+}
+
+func (r *Reconciler) probeStartBatch(ctx context.Context) (startBatchSnapshot, error) {
+	desktop, err := r.deps.Desktop.Status(ctx)
+	if err != nil {
+		return startBatchSnapshot{}, err
+	}
+	workers, err := r.listWorkerSnapshot(ctx)
+	if err != nil {
+		return startBatchSnapshot{}, err
+	}
+	enriched, err := r.enrichWorkerJobs(ctx, workers)
+	if err != nil {
+		return startBatchSnapshot{}, err
+	}
+	return startBatchSnapshot{desktop: desktop, workers: enriched}, nil
+}
+
 func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStartsExecution) error {
+	if len(exec.starts) == 0 {
+		return nil
+	}
+	batch, batchErr := r.probeStartBatch(ctx)
+	if batchErr != nil {
+		exec.cancel(errReconcileInputsChanged)
+		return errReconcileInputsChanged
+	}
 	for _, decision := range exec.starts {
 		identity, ok := exec.identities[decision.PoolID]
 		if !ok {
@@ -1398,7 +1545,13 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				*exec.operationErrors = append(*exec.operationErrors, err)
 				break
 			}
-			allowed, safetyChanged, admissionErr := r.freshStartAllowed(ctx, decision.PoolID, exec.baseline, *exec.reservedMemory)
+			allowed, safetyChanged, admissionErr := r.freshStartAllowed(ctx, startAdmissionCheck{
+				poolID:          decision.PoolID,
+				baseline:        exec.baseline,
+				batch:           batch,
+				reservedMemory:  *exec.reservedMemory,
+				latestResources: exec.latestResources,
+			})
 			if admissionErr != nil || safetyChanged {
 				exec.cancel(errReconcileInputsChanged)
 				return errReconcileInputsChanged
@@ -1417,7 +1570,7 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				exec.record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
 				break
 			}
-			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, decision.PoolID, exec.baseline, *exec.reservedMemory)
+			safetyChanged, admissionErr = r.postJITSafetyChanged(ctx, exec.baseline)
 			if admissionErr != nil || safetyChanged {
 				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
 				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
@@ -1428,16 +1581,7 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				exec.cancel(errReconcileInputsChanged)
 				return errReconcileInputsChanged
 			}
-			if !allowed {
-				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
-				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
-				cleanupCancel()
-				if cleanupErr != nil {
-					exec.record("unused-jit-runner-cleanup-error", safeScaleSetMessage("deregister unused JIT runner", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
-				}
-				break
-			}
-			_, startErr := r.deps.Workers.Start(ctx, StartWorkerRequest{
+			startedWorker, startErr := r.deps.Workers.Start(ctx, StartWorkerRequest{
 				PoolID: decision.PoolID, Name: name, ResourceTier: resourceTier, JITConfig: jit, Limits: limits,
 				SeccompProfile: r.config.SeccompProfileForTarget(decision.PoolID),
 			})
@@ -1453,77 +1597,77 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				}
 				break
 			}
+			batch.workers = append(batch.workers, startedWorker)
 			*exec.reservedMemory = saturatingAddUint64(*exec.reservedMemory, uint64(limits.Memory))
 		}
 	}
 	return nil
 }
 
-func (r *Reconciler) freshStartAllowed(
-	ctx context.Context,
-	poolID string,
-	baseline startAdmissionBaseline,
-	reservedMemory uint64,
-) (allowed bool, safetyChanged bool, err error) {
+func (r *Reconciler) loadFreshSafetyInputs(ctx context.Context, baseline startAdmissionBaseline) (model.DesiredState, model.PowerSnapshot, bool, error) {
 	desired, err := r.deps.State.LoadDesired(ctx)
 	if errors.Is(err, statepkg.ErrNotFound) {
 		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}
 		err = nil
 	}
 	if err != nil {
-		return false, true, err
+		return model.DesiredState{}, model.PowerSnapshot{}, true, err
 	}
 	if r.ShuttingDown() {
 		desired.Mode = model.ModeDisabled
 		desired.TemporaryCapacityOverride = nil
 	}
 	if !sameAdmissionIntent(baseline.desired, desired) {
-		return false, true, nil
+		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
 	}
-
 	power, err := r.deps.Power.Snapshot(ctx)
 	if err != nil {
-		return false, true, err
+		return model.DesiredState{}, model.PowerSnapshot{}, true, err
 	}
 	if r.config.Power.Policy == config.PowerACOnly && power.ACConnected != baseline.power.ACConnected {
-		return false, true, nil
+		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
+	}
+	return desired, power, false, nil
+}
+
+func (r *Reconciler) postJITSafetyChanged(ctx context.Context, baseline startAdmissionBaseline) (bool, error) {
+	_, _, changed, err := r.loadFreshSafetyInputs(ctx, baseline)
+	return changed, err
+}
+
+func (r *Reconciler) freshStartAllowed(
+	ctx context.Context,
+	check startAdmissionCheck,
+) (allowed bool, safetyChanged bool, err error) {
+	desired, power, changed, err := r.loadFreshSafetyInputs(ctx, check.baseline)
+	if err != nil || changed {
+		return false, true, err
 	}
 	resources, err := r.deps.Resources.Snapshot(ctx)
 	if err != nil {
 		return false, true, err
 	}
-	desktop, err := r.deps.Desktop.Status(ctx)
-	if err != nil {
-		return false, true, err
+	if check.latestResources != nil {
+		*check.latestResources = resources
 	}
-	workers, err := r.listWorkerSnapshot(ctx)
-	if err != nil {
-		return false, true, err
-	}
-	enriched, lookupErr := r.enrichWorkerJobs(ctx, workers)
-	if lookupErr != nil {
-		return false, true, lookupErr
-	}
-	workers = enriched
-
 	if r.config.Resources.WorkerMemoryBudget == 0 {
-		resources.AvailableMemoryBytes = availableAfterMemoryReservation(resources.AvailableMemoryBytes, reservedMemory)
+		resources.AvailableMemoryBytes = availableAfterMemoryReservation(resources.AvailableMemoryBytes, check.reservedMemory)
 	}
 
 	now := time.Now().UTC()
 	input := PlanInput{
-		Config: r.config, Desired: desired, Previous: baseline.previous, Pools: baseline.pools,
-		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
+		Config: r.config, Desired: desired, Previous: check.baseline.previous, Pools: check.baseline.pools,
+		Workers: check.batch.workers, Resources: resources, Power: power, Desktop: check.batch.desktop,
 		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
 	}
-	if plansStart(BuildPlan(input), poolID) {
+	if plansStart(BuildPlan(input), check.poolID) {
 		return true, false, nil
 	}
-	if reservedMemory > 0 || r.finalAdmissionAttempt || (resources == baseline.resources && desktop == baseline.desktop) {
+	if check.reservedMemory > 0 || r.finalAdmissionAttempt || (resources == check.baseline.resources && check.batch.desktop == check.baseline.desktop) {
 		return false, false, nil
 	}
-	input.Resources, input.Desktop = baseline.resources, baseline.desktop
-	return false, plansStart(BuildPlan(input), poolID), nil
+	input.Resources, input.Desktop = check.baseline.resources, check.baseline.desktop
+	return false, plansStart(BuildPlan(input), check.poolID), nil
 }
 
 func plansStart(plan Plan, poolID string) bool {
