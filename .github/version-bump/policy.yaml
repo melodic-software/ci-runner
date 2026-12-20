@@ -18,6 +18,8 @@ exceptions:
     reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
   - tool: golangci-lint
     reason: scripts/install-golangci-lint.sh must stay equal to melodic-software/ci-workflows main pr-run-checks-go.yml (.github/scripts/check-golangci-lint-pin.cjs).
+  - tool: go
+    reason: Dockerfile and release/dependencies.json pin GO_SHA256 and linuxAmd64ArchiveSha256 alongside go.mod, and the go-dev bump-versions source does not supply archive digests.
 
 tools:
   buildx:
@@ -81,15 +83,24 @@ tools:
         path: {regex: '^ARG GH_SHA256=([0-9a-f]{64})$'}
         digest: {asset: 'gh_{version}_linux_amd64.tar.gz'}
 
-  go:
+  uv:
     class: third-party
-    trustTier: platform
-    cooldownDays: 0
+    trustTier: ecosystem
+    cooldownDays: 3
     line: major
     file: release/dependencies.json
-    version: .go.version
-    source: {type: go-dev}
+    version: .uv.version
+    source: {type: github-release, repo: astral-sh/uv, tagPrefix: ''}
+    verify:
+      checksums: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz.sha256', algo: sha256}
     fields:
-      - file: go.mod
-        path: {regex: '^go ([0-9]+\.[0-9]+\.[0-9]+)$'}
+      - path: .uv.linuxX64ArchiveSha256
+        digest: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz'}
+      - path: .uv.source
+        template: 'https://github.com/astral-sh/uv/releases/tag/{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG UV_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
         template: '{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG UV_SHA256=([0-9a-f]{64})$'}
+        digest: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz'}

@@ -190,3 +190,25 @@ test("a Dockerfile NODE_SHA256 mismatch against release/dependencies.json fails"
     /Dockerfile dependency pin disagrees with release\/dependencies\.json: ARG NODE_SHA256=/u,
   );
 });
+
+test("a Dockerfile GO_SHA256 or UV_SHA256 mismatch against release/dependencies.json fails", () => {
+  for (const [tool, field, arg] of [
+    ["go", "linuxAmd64ArchiveSha256", "GO_SHA256"],
+    ["uv", "linuxX64ArchiveSha256", "UV_SHA256"],
+  ]) {
+    const result = checkPins((root) => {
+      const manifestPath = join(root, "release", "dependencies.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      manifest[tool][field] = "0".repeat(64);
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(
+      result.stderr + result.stdout,
+      new RegExp(
+        `Dockerfile dependency pin disagrees with release\\/dependencies\\.json: ARG ${arg}=`,
+        "u",
+      ),
+    );
+  }
+});

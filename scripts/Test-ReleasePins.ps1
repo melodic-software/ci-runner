@@ -59,10 +59,20 @@ $expectedGhVersion = "ARG GH_VERSION=$($dependencies.gh.version)"
 $expectedGhDigest = "ARG GH_SHA256=$($dependencies.gh.linuxAmd64ArchiveSha256)"
 $expectedNodeVersion = "ARG NODE_VERSION=$($dependencies.node.version)"
 $expectedNodeDigest = "ARG NODE_SHA256=$($dependencies.node.linuxX64ArchiveSha256)"
+$expectedGoVersion = "ARG GO_VERSION=$($dependencies.go.version)"
+$expectedGoDigest = "ARG GO_SHA256=$($dependencies.go.linuxAmd64ArchiveSha256)"
+$expectedUvVersion = "ARG UV_VERSION=$($dependencies.uv.version)"
+$expectedUvDigest = "ARG UV_SHA256=$($dependencies.uv.linuxX64ArchiveSha256)"
 if ($dependencies.node.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
     throw 'Node.js linux-x64 archive must have an exact lowercase SHA-256 pin'
 }
-foreach ($expected in @($expectedPowerShellVersion, $expectedPowerShellDigest, $expectedGhVersion, $expectedGhDigest, $expectedNodeVersion, $expectedNodeDigest)) {
+if ($dependencies.go.linuxAmd64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw 'Go linux-amd64 archive must have an exact lowercase SHA-256 pin'
+}
+if ($dependencies.uv.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
+    throw 'uv linux-x64 archive must have an exact lowercase SHA-256 pin'
+}
+foreach ($expected in @($expectedPowerShellVersion, $expectedPowerShellDigest, $expectedGhVersion, $expectedGhDigest, $expectedNodeVersion, $expectedNodeDigest, $expectedGoVersion, $expectedGoDigest, $expectedUvVersion, $expectedUvDigest)) {
     if (-not $dockerfile.Contains($expected)) {
         throw "Dockerfile dependency pin disagrees with release/dependencies.json: $expected"
     }
