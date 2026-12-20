@@ -455,7 +455,13 @@ func compactOldestCompleted(catalog *Catalog, overshootBytes, encodedBytes int) 
 
 func compactOldestFirst(catalog *Catalog, oldestFirst []int, overshootBytes, encodedBytes int) (removed []Record) {
 	averageRecordBytes := max(encodedBytes/len(catalog.Records), 1)
-	dropCount := min(overshootBytes/averageRecordBytes+1, len(oldestFirst))
+	quotient := overshootBytes / averageRecordBytes
+	var dropCount int
+	if quotient >= len(oldestFirst) {
+		dropCount = len(oldestFirst)
+	} else {
+		dropCount = quotient + 1
+	}
 	drop := make(map[int]struct{}, dropCount)
 	for _, index := range oldestFirst[:dropCount] {
 		drop[index] = struct{}{}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
@@ -164,7 +165,7 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 		return Identity{}, translateOfficialError("get runner group", err)
 	}
 	var current *actionsscale.RunnerScaleSet
-	if previous != nil && previous.ScaleSetID > 0 {
+	if previous != nil && previous.ScaleSetID > 0 && previous.ScaleSetID <= math.MaxInt {
 		current, err = target.api.GetRunnerScaleSetByID(ctx, int(previous.ScaleSetID))
 		if err != nil {
 			current, err = target.api.GetRunnerScaleSet(ctx, groupID, definition.ScaleSetName)
@@ -426,6 +427,9 @@ func (c *OfficialClient) CreateJITConfig(ctx context.Context, identity Identity,
 	if target == nil {
 		return JITConfig{}, &Error{Kind: ErrorNotFound, Operation: "create JIT configuration", Err: errors.New("scale set is not initialized")}
 	}
+	if identity.ScaleSetID <= 0 || identity.ScaleSetID > math.MaxInt {
+		return JITConfig{}, &Error{Kind: ErrorInvalid, Operation: "create JIT configuration", Err: errors.New("scale-set ID is out of range")}
+	}
 	target.mu.Lock()
 	defer target.mu.Unlock()
 	result, err := target.api.GenerateJITConfig(ctx, &actionsscale.RunnerScaleSetJitRunnerSetting{Name: runnerName}, int(identity.ScaleSetID))
@@ -439,7 +443,7 @@ func (c *OfficialClient) CreateJITConfig(ctx context.Context, identity Identity,
 }
 
 func (c *OfficialClient) RunnerRegistered(ctx context.Context, poolID string, runnerID int64, runnerName string) (bool, error) {
-	if poolID == "" || runnerID <= 0 || runnerName == "" {
+	if poolID == "" || runnerID <= 0 || runnerID > math.MaxInt || runnerName == "" {
 		return false, &Error{Kind: ErrorInvalid, Operation: "get runner", Err: errors.New("pool ID, positive runner ID, and runner name are required")}
 	}
 	c.mu.RLock()
@@ -516,6 +520,9 @@ func (c *OfficialClient) DeleteScaleSet(ctx context.Context, scaleSetID int64) e
 	c.mu.RUnlock()
 	if target == nil {
 		return &Error{Kind: ErrorNotFound, Operation: "uninstall", Err: errors.New("scale set is not initialized")}
+	}
+	if scaleSetID <= 0 || scaleSetID > math.MaxInt {
+		return &Error{Kind: ErrorInvalid, Operation: "uninstall", Err: errors.New("scale-set ID is out of range")}
 	}
 	target.mu.Lock()
 	defer target.mu.Unlock()

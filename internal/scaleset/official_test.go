@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sync"
 	"testing"
@@ -720,6 +721,45 @@ func TestOfficialRunnerRegistrationRequiresExactIdentityAndNormalizesNotFound(t 
 	}
 }
 
+func TestOfficialRunnerRegisteredValidatesRunnerIDBounds(t *testing.T) {
+	t.Parallel()
+	api := newFakeOfficialAPI()
+	client := newOfficialForTest(t, &fakeOfficialFactory{api: api})
+	if _, err := client.Ensure(context.Background(), testDefinition(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, invalidID := range []int64{0, -1} {
+		registered, err := client.RunnerRegistered(context.Background(), "org", invalidID, "runner-1")
+		if registered || !IsKind(err, ErrorInvalid) {
+			t.Fatalf("runnerID=%d: registered = %t, error = %v; want ErrorInvalid", invalidID, registered, err)
+		}
+	}
+	if len(api.getRunnerIDs) != 0 {
+		t.Fatalf("invalid runner IDs reached GetRunner: %v", api.getRunnerIDs)
+	}
+
+	api.runner = &actionsscale.RunnerReference{ID: math.MaxInt, Name: "runner-max"}
+	registered, err := client.RunnerRegistered(context.Background(), "org", math.MaxInt, "runner-max")
+	if err != nil || !registered {
+		t.Fatalf("runnerID=math.MaxInt: registered = %t, error = %v", registered, err)
+	}
+	if len(api.getRunnerIDs) != 1 || api.getRunnerIDs[0] != math.MaxInt {
+		t.Fatalf("GetRunner IDs = %v, want [%d]", api.getRunnerIDs, math.MaxInt)
+	}
+
+	maxInt := int64(math.MaxInt)
+	if maxInt < math.MaxInt64 {
+		registered, err = client.RunnerRegistered(context.Background(), "org", maxInt+1, "runner-overflow")
+		if registered || !IsKind(err, ErrorInvalid) {
+			t.Fatalf("runnerID=math.MaxInt+1: registered = %t, error = %v; want ErrorInvalid", registered, err)
+		}
+		if len(api.getRunnerIDs) != 1 {
+			t.Fatalf("overflow runner ID reached GetRunner: %v", api.getRunnerIDs)
+		}
+	}
+}
+
 func TestOfficialErrorClassification(t *testing.T) {
 	t.Parallel()
 	tests := map[int]ErrorKind{
@@ -890,6 +930,7 @@ type fakeOfficialAPI struct {
 	updated        *actionsscale.RunnerScaleSet
 	deletes        int
 	runnerRemovals []int64
+	getRunnerIDs   []int
 	runner         *actionsscale.RunnerReference
 	runnerErr      error
 	session        *fakeOfficialSession
@@ -943,9 +984,10 @@ func (a *fakeOfficialAPI) MessageSession(context.Context, int, string) (official
 func (*fakeOfficialAPI) GenerateJITConfig(_ context.Context, setting *actionsscale.RunnerScaleSetJitRunnerSetting, _ int) (*actionsscale.RunnerScaleSetJitRunnerConfig, error) {
 	return &actionsscale.RunnerScaleSetJitRunnerConfig{Runner: &actionsscale.RunnerReference{ID: 99, Name: setting.Name}, EncodedJITConfig: "encoded-jit"}, nil
 }
-func (a *fakeOfficialAPI) GetRunner(_ context.Context, _ int) (*actionsscale.RunnerReference, error) {
+func (a *fakeOfficialAPI) GetRunner(_ context.Context, runnerID int) (*actionsscale.RunnerReference, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.getRunnerIDs = append(a.getRunnerIDs, runnerID)
 	if a.runnerErr != nil {
 		return nil, a.runnerErr
 	}
