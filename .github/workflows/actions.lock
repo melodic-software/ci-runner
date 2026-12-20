@@ -18,7 +18,7 @@ workflows:
         - 'actions/setup-go@v7'
         - 'actions/upload-artifact@v7'
     '.github/workflows/pr-automerge-dependabot-hosted.yml': []
-    '.github/workflows/pr-check-managed-files-hosted.yml':
+    '.github/workflows/pr-check-contract.yml':
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/pr-require-checks.yml':
         - 'actions/checkout@v7'
@@ -118,7 +118,7 @@ dependencies:
         repo_id: 288485773
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-92a893f4730156773ec0df67c7a779837e8922dc'
+        commit: 'sha1-fc8930f0732972e255fdacf6b13244592c7a9f93'
         owner_id: 58273638
         repo_id: 1277198087
         uses:
