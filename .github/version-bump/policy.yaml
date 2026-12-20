@@ -1,0 +1,95 @@
+prNotes:
+  - Updates pinned release dependencies and matching Dockerfile or go.mod pins verified by scripts/Test-ReleasePins.ps1.
+
+exceptions:
+  - tool: actions-runner
+    reason: Dockerfile FROM ghcr.io/actions/actions-runner is bumped by Dependabot under the docker ecosystem with a 0-day platform cooldown.
+  - tool: scaleSetClient
+    reason: go.mod is tracked by Dependabot gomod and release/dependencies.json also pins the git tag commit SHA, which the engine has no source for.
+  - tool: buildKit
+    reason: release/dependencies.json pins both the OCI index digest and the linux/amd64 platform manifest digest alongside workflow references.
+  - tool: buildKitSbomScanner
+    reason: release/dependencies.json pins both the OCI index digest and the linux/amd64 platform manifest digest alongside release-publish-image.yml.
+  - tool: node
+    reason: No nodejs-lts source exists in bump-versions and node-version is also pinned in workflow files, which melodic-ai cannot edit without workflows:write.
+  - tool: govulncheck
+    reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
+  - tool: syft
+    reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
+  - tool: golangci-lint
+    reason: scripts/install-golangci-lint.sh must stay equal to melodic-software/ci-workflows main pr-run-checks-go.yml (.github/scripts/check-golangci-lint-pin.cjs).
+
+tools:
+  buildx:
+    class: third-party
+    trustTier: ecosystem
+    cooldownDays: 3
+    line: major
+    file: release/dependencies.json
+    version: .buildx.version
+    source: {type: github-release, repo: docker/buildx, tagPrefix: v}
+    verify:
+      checksums: {asset: checksums.txt, algo: sha256}
+    fields:
+      - path: .buildx.linuxAmd64Sha256
+        digest: {asset: 'buildx-v{version}.linux-amd64'}
+      - path: .buildx.source
+        template: 'https://github.com/docker/buildx/releases/tag/v{version}'
+
+  powershell:
+    class: third-party
+    trustTier: platform
+    cooldownDays: 0
+    line: major
+    file: release/dependencies.json
+    version: .powerShell.version
+    source: {type: github-release, repo: PowerShell/PowerShell, tagPrefix: v}
+    verify:
+      checksums: {asset: hashes.sha256, algo: sha256}
+    fields:
+      - path: .powerShell.linuxX64ArchiveSha256
+        digest: {asset: 'powershell-{version}-linux-x64.tar.gz'}
+      - path: .powerShell.source
+        template: 'https://github.com/PowerShell/PowerShell/releases/tag/v{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG POWERSHELL_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
+        template: '{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG POWERSHELL_SHA256=([0-9a-f]{64})$'}
+        digest: {asset: 'powershell-{version}-linux-x64.tar.gz'}
+
+  gh:
+    class: third-party
+    trustTier: platform
+    cooldownDays: 0
+    line: major
+    file: release/dependencies.json
+    version: .gh.version
+    source: {type: github-release, repo: cli/cli, tagPrefix: v}
+    advisoryPackage: {ecosystem: go, name: github.com/cli/cli/v2}
+    verify:
+      checksums: {asset: 'gh_{version}_checksums.txt', algo: sha256}
+    fields:
+      - path: .gh.linuxAmd64ArchiveSha256
+        digest: {asset: 'gh_{version}_linux_amd64.tar.gz'}
+      - path: .gh.source
+        template: 'https://github.com/cli/cli/releases/tag/v{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG GH_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
+        template: '{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG GH_SHA256=([0-9a-f]{64})$'}
+        digest: {asset: 'gh_{version}_linux_amd64.tar.gz'}
+
+  go:
+    class: third-party
+    trustTier: platform
+    cooldownDays: 0
+    line: major
+    file: release/dependencies.json
+    version: .go.version
+    source: {type: go-dev}
+    fields:
+      - file: go.mod
+        path: {regex: '^go ([0-9]+\.[0-9]+\.[0-9]+)$'}
+        template: '{version}'

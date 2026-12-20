@@ -8,7 +8,12 @@ updates:
       time: '05:20'
       timezone: America/New_York
     cooldown:
-      default-days: 7
+      default-days: 3
+      semver-major-days: 7
+      exclude:
+        - github.com/actions/*
+        - github.com/google/*
+        - golang.org/*
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
@@ -16,8 +21,23 @@ updates:
       actions-scale-set-client:
         patterns:
           - github.com/actions/scaleset
-      go-production:
-        dependency-type: production
+      go-platform-ecosystem:
+        patterns:
+          - github.com/google/*
+          - golang.org/*
+          - github.com/moby/*
+          - github.com/containerd/*
+          - github.com/opencontainers/*
+          - go.opentelemetry.io/*
+          - go.yaml.in/*
+        update-types: [minor, patch]
+      go-community:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - github.com/actions/scaleset
+        update-types: [minor, patch]
+      go-major:
         patterns:
           - '*'
         exclude-patterns:
@@ -31,12 +51,19 @@ updates:
       time: '05:30'
       timezone: America/New_York
     cooldown:
-      default-days: 7
+      default-days: 3
+      semver-major-days: 7
+      exclude:
+        - ghcr.io/actions/*
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
     groups:
       worker-image:
+        patterns:
+          - ghcr.io/actions/*
+        update-types: [minor, patch]
+      docker-other:
         patterns:
           - '*'
 
@@ -48,7 +75,13 @@ updates:
       time: '05:40'
       timezone: America/New_York
     cooldown:
-      default-days: 7
+      default-days: 3
+      semver-major-days: 7
+      exclude:
+        - actions/*
+        - github/*
+        - dependabot/*
+        - anthropics/*
     open-pull-requests-limit: 5
     commit-message:
       prefix: build
@@ -59,7 +92,13 @@ updates:
         patterns:
           - actions/*
           - github/*
+          - dependabot/*
           - anthropics/*
+        update-types: [minor, patch]
+      ecosystem-actions:
+        patterns:
+          - docker/*
+          - astral-sh/*
         update-types: [minor, patch]
       github-actions:
         patterns:

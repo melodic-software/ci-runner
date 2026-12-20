@@ -76,7 +76,6 @@ docker run --rm --env "EXPECTED_NODE_VERSION=$expected_node_version" --entrypoin
     command -v "$command" >/dev/null
   done
   [[ "$(node --version)" == "v${EXPECTED_NODE_VERSION}" ]]
-  # The review sandbox relies on unprivileged user namespaces, not setuid.
   if [[ -u "$(command -v bwrap)" ]]; then
     echo "bwrap must not be setuid" >&2
     exit 1

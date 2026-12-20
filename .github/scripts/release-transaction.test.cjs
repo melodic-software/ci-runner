@@ -393,7 +393,7 @@ test("peels nested annotated tags through exact Git object endpoints", async () 
 
 test("draft and publish requests rely on the existing tag instead of target_commitish", async () => {
   const bodies = [];
-  const fetchImpl = async (url, options) => {
+  const fetchImpl = async (_url, options) => {
     bodies.push(JSON.parse(options.body));
     return response({ id: 7 });
   };

@@ -78,8 +78,6 @@ func TestReconcileStepTimeoutClearsConfiguredRetryBudget(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutAccountsForJitteredBackoff pins sizing backoff waits at
-// Retry.Maximum*(1+JitterRatio): jitter applies after the cap, so a wait can reach 2x Maximum.
 func TestReconcileStepTimeoutAccountsForJitteredBackoff(t *testing.T) {
 	t.Parallel()
 	const requestTO = time.Second
@@ -112,8 +110,6 @@ func TestReconcileStepTimeoutAccountsForJitteredBackoff(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutIncludesRetirementRetryBudget pins a deregisterRunner retry budget per
-// retired worker (up to the static cap), added to the JIT-start budget.
 func TestReconcileStepTimeoutIncludesRetirementRetryBudget(t *testing.T) {
 	t.Parallel()
 	const requestTO = 70 * time.Second
@@ -140,8 +136,6 @@ func TestReconcileStepTimeoutIncludesRetirementRetryBudget(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget pins a RunnerRegistered retry budget
-// per checked idle worker, added to the JIT-start and retirement budgets.
 func TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget(t *testing.T) {
 	t.Parallel()
 	const requestTO = 70 * time.Second
@@ -168,8 +162,6 @@ func TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget(t *testing.T) 
 	}
 }
 
-// TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts pins two desktop Starts plus one Stop
-// at full timeout on top of the GitHub budget, which alone can be far below one desktop start.
 func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 	t.Parallel()
 	const startTimeout = 2 * time.Minute
@@ -197,8 +189,6 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutScalesWithDesktopStartTimeout pins the desktop term tracking
-// DockerDesktop.StartTimeout.
 func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 	t.Parallel()
 	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
@@ -217,8 +207,6 @@ func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutScalesWithDesktopStopTimeout pins the desktop term tracking
-// DockerDesktop.StopTimeout.
 func TestReconcileStepTimeoutScalesWithDesktopStopTimeout(t *testing.T) {
 	t.Parallel()
 	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
@@ -263,8 +251,6 @@ func TestReconcileStepTimeoutFloorsZeroMaxConcurrentWorkers(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutFloorsZeroEffectiveMaxConcurrentWorkers pins effective limits of 0 and 1
-// collapsing to reconcileStepJITBudgetFloorWorkers, not to one worker.
 func TestReconcileStepTimeoutFloorsZeroEffectiveMaxConcurrentWorkers(t *testing.T) {
 	t.Parallel()
 	if got, want := reconcileStepTimeout(githubRetryConfig(70*time.Second, time.Minute, 6, 1, 1), 0),
@@ -273,8 +259,6 @@ func TestReconcileStepTimeoutFloorsZeroEffectiveMaxConcurrentWorkers(t *testing.
 	}
 }
 
-// TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride pins the JIT budget scaling with the
-// effective limit (capacity override), not the static cap alone.
 func TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride(t *testing.T) {
 	t.Parallel()
 	const requestTO = 70 * time.Second
@@ -300,8 +284,6 @@ func TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutIncludesIdleConfirmationWindowBudget pins two IdleConfirmationWindow waits
-// per static-cap worker (registered and unregistered removal), added outside the retry margin.
 func TestReconcileStepTimeoutIncludesIdleConfirmationWindowBudget(t *testing.T) {
 	t.Parallel()
 	const maxConcurrentWorkers = 3
@@ -324,8 +306,6 @@ func TestReconcileStepTimeoutIncludesIdleConfirmationWindowBudget(t *testing.T) 
 	}
 }
 
-// TestReconcileStepTimeoutBudgetsBothIdleConfirmationRemovalPathsAdditively pins the budget clearing
-// both removal paths' full idle-confirmation waits back to back in one Step.
 func TestReconcileStepTimeoutBudgetsBothIdleConfirmationRemovalPathsAdditively(t *testing.T) {
 	t.Parallel()
 	const maxConcurrentWorkers = 4
@@ -347,8 +327,6 @@ func TestReconcileStepTimeoutBudgetsBothIdleConfirmationRemovalPathsAdditively(t
 	}
 }
 
-// TestReconcileStepTimeoutSaturatesInsteadOfOverflowingWithHugeOverride pins a large positive
-// result for every non-negative override up to math.MaxInt, never a wrapped one.
 func TestReconcileStepTimeoutSaturatesInsteadOfOverflowingWithHugeOverride(t *testing.T) {
 	t.Parallel()
 	cfg := githubRetryConfig(70*time.Second, time.Minute, 6, 3, 4)
@@ -366,8 +344,6 @@ func TestReconcileStepTimeoutSaturatesInsteadOfOverflowingWithHugeOverride(t *te
 	}
 }
 
-// TestReconcileStepTimeoutIncludesWorkerImagePullBudget pins the WorkerImage.PullTimeout term even
-// when every other term is at its floor.
 func TestReconcileStepTimeoutIncludesWorkerImagePullBudget(t *testing.T) {
 	t.Parallel()
 	tiny := githubRetryConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1)
@@ -377,8 +353,6 @@ func TestReconcileStepTimeoutIncludesWorkerImagePullBudget(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutWorkerImagePullBudgetIsFixedNotScaled pins the image-pull term as once per
-// Step: the delta across worker counts must match pure JIT-ops scaling exactly.
 func TestReconcileStepTimeoutWorkerImagePullBudgetIsFixedNotScaled(t *testing.T) {
 	t.Parallel()
 	const requestTO = 70 * time.Second
@@ -399,8 +373,6 @@ func TestReconcileStepTimeoutWorkerImagePullBudgetIsFixedNotScaled(t *testing.T)
 	}
 }
 
-// TestReconcileStepTimeoutScalesWithWorkerImagePullTimeout pins the image-pull term tracking
-// WorkerImage.PullTimeout.
 func TestReconcileStepTimeoutScalesWithWorkerImagePullTimeout(t *testing.T) {
 	t.Parallel()
 	cfg := githubRetryConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1)
@@ -419,8 +391,6 @@ func TestReconcileStepTimeoutScalesWithWorkerImagePullTimeout(t *testing.T) {
 	}
 }
 
-// TestReconcileStepTimeoutFloorsJITOpsAgainstOverrideStaleness pins the JIT floor absorbing an
-// override raised mid-Step, when step() re-runs under the same deadline.
 func TestReconcileStepTimeoutFloorsJITOpsAgainstOverrideStaleness(t *testing.T) {
 	t.Parallel()
 	cfg := githubRetryConfig(70*time.Second, time.Minute, 6, 1, 1)
@@ -434,8 +404,6 @@ func TestReconcileStepTimeoutFloorsJITOpsAgainstOverrideStaleness(t *testing.T) 
 	}
 }
 
-// TestReconcileStepTimeoutIncludesNotFoundRecoveryOpsPerTarget pins 4 retryable ops per target:
-// not-found recovery repeats ensure and statistics.
 func TestReconcileStepTimeoutIncludesNotFoundRecoveryOpsPerTarget(t *testing.T) {
 	t.Parallel()
 	if reconcileStepOpsPerTarget != 4 {
@@ -457,8 +425,6 @@ func TestReconcileStepTimeoutIncludesNotFoundRecoveryOpsPerTarget(t *testing.T) 
 	}
 }
 
-// TestSaturatingMulIntClampsInsteadOfWrapping and its siblings pin the saturating helpers never
-// wrapping past math.MaxInt/math.MaxInt64.
 func TestSaturatingMulIntClampsInsteadOfWrapping(t *testing.T) {
 	t.Parallel()
 	if got := saturatingMulInt(math.MaxInt, 2); got != math.MaxInt {
@@ -511,8 +477,6 @@ func TestReconcileStepDrainGraceReusesWatchdogConstants(t *testing.T) {
 	}
 }
 
-// TestReconcileStepDrainGraceClearsDetachedPersistDrain pins the grace outlasting all three serial
-// detached persists for any valid config, whose timeouts may total one nanosecond.
 func TestReconcileStepDrainGraceClearsDetachedPersistDrain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -544,8 +508,6 @@ func TestReconcileStepDrainGraceClampsInsteadOfWrapping(t *testing.T) {
 	}
 }
 
-// TestErrReconcileStepAbandonedIsDistinctSentinel pins a distinct sentinel that must not match
-// ErrControllerRestartRequested, so the controller takes the ordinary nonzero exit.
 func TestErrReconcileStepAbandonedIsDistinctSentinel(t *testing.T) {
 	t.Parallel()
 	if errReconcileStepAbandoned == nil {

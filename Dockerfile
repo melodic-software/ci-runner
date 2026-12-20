@@ -79,6 +79,8 @@ ENV DOTNET_INSTALL_DIR=/home/runner/.dotnet \
 LABEL org.opencontainers.image.source="https://github.com/melodic-software/ci-runner" \
       org.opencontainers.image.description="Ephemeral one-job GitHub Actions worker for ci-runner"
 
+# Upstream actions-runner image defines the named `runner` user (UID/GID 1001 + `sudo` group) verified by `verify-worker-image.sh`: https://github.com/actions/runner/blob/main/images/Dockerfile
+# hadolint ignore=DL3066
 USER runner
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/local/bin/ci-runner-entrypoint"]

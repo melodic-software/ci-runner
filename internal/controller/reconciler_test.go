@@ -746,8 +746,6 @@ func TestEnabledPoolShrinksThreeIdleWorkersToOneThroughTwoZeroPolls(t *testing.T
 	}
 }
 
-// TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder pins that retirement caps
-// deregisterRunner calls at MaximumConcurrentWorkers per Step, deferring, never dropping, the rest.
 func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -833,8 +831,6 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 	}
 }
 
-// TestWorkerRetirementRotatesStartingWorkerToAvoidHeadOfLineBlocker pins that a persistently failing
-// first plan.Remove worker cannot starve the rest: retirementCursor rotates the starting worker.
 func TestWorkerRetirementRotatesStartingWorkerToAvoidHeadOfLineBlocker(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -873,8 +869,6 @@ func TestWorkerRetirementRotatesStartingWorkerToAvoidHeadOfLineBlocker(t *testin
 	}
 }
 
-// TestReconcilerEffectiveMaximumConcurrentWorkersReflectsDesiredOverride pins the durable resolution:
-// the static cap, the override when set (even larger), and the static cap on a read failure.
 func TestReconcilerEffectiveMaximumConcurrentWorkersReflectsDesiredOverride(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -899,8 +893,6 @@ func TestReconcilerEffectiveMaximumConcurrentWorkersReflectsDesiredOverride(t *t
 	}
 }
 
-// TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates pins the per-Step RunnerRegistered cap and
-// its rotation: every worker is eventually checked or retired, never skipped forever by both.
 func TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -3542,8 +3534,6 @@ func assertProblemCode(t *testing.T, problems []model.Problem, code string) {
 	t.Fatalf("problem %q not found in %#v", code, problems)
 }
 
-// TestStepPersistsObservedProblemsWhenTheCycleIsCancelled pins that the degraded phase and problem
-// record still land when the cycle context is cancelled mid-write.
 func TestStepPersistsObservedProblemsWhenTheCycleIsCancelled(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -3574,8 +3564,6 @@ func TestStepPersistsObservedProblemsWhenTheCycleIsCancelled(t *testing.T) {
 	assertProblemCode(t, stored.Problems, "worker-inventory-error")
 }
 
-// TestPersistObservedDetachesFromCancellationButStaysBounded pins both halves: detached, so a
-// cancelled cycle cannot lose the record; bounded, so a wedged state lock cannot hold the Step.
 func TestPersistObservedDetachesFromCancellationButStaysBounded(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)

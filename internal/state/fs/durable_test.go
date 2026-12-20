@@ -49,8 +49,6 @@ func newDurableWriteForTest(directory, target string, stages *[]string) DurableW
 	}
 }
 
-// TestDurableWriteRunsSeamsInOrder pins stage order: harden before write and before
-// replace, recheck just before commit, sidecars between replace and final harden.
 func TestDurableWriteRunsSeamsInOrder(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -77,8 +75,6 @@ func TestDurableWriteRunsSeamsInOrder(t *testing.T) {
 	}
 }
 
-// TestDurableWriteRemovesTemporaryWhenAStageFails pins that a pre-replace failure
-// returns the caller's error, removes the temporary, and commits nothing.
 func TestDurableWriteRemovesTemporaryWhenAStageFails(t *testing.T) {
 	t.Parallel()
 	hardenFailure := errors.New("harden refused")
@@ -112,8 +108,6 @@ func TestDurableWriteRemovesTemporaryWhenAStageFails(t *testing.T) {
 	}
 }
 
-// TestDurableWriteWithdrawsTargetAfterPostCommitFailure pins that a file failing a
-// post-commit stage does not survive as a half-verified artifact.
 func TestDurableWriteWithdrawsTargetAfterPostCommitFailure(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -131,8 +125,6 @@ func TestDurableWriteWithdrawsTargetAfterPostCommitFailure(t *testing.T) {
 	}
 }
 
-// TestDurableWriteLabelsFailedStages pins "<label>: <cause>" wording, and that an
-// unlabeled stage (the drop journal's) leaves the cause unwrapped.
 func TestDurableWriteLabelsFailedStages(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -149,8 +141,6 @@ func TestDurableWriteLabelsFailedStages(t *testing.T) {
 	}
 }
 
-// TestDurableWriteSkipsDirectorySyncWhenAsked pins the assign-times sidecar case,
-// whose enclosing save owns the single directory flush.
 func TestDurableWriteSkipsDirectorySyncWhenAsked(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -170,8 +160,6 @@ func TestDurableWriteSkipsDirectorySyncWhenAsked(t *testing.T) {
 	}
 }
 
-// TestDurableWriterStreamsThroughCommit pins streaming writers (worker log, archive):
-// the caller writes the temporary itself, and Discard after Commit keeps the file.
 func TestDurableWriterStreamsThroughCommit(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
@@ -200,8 +188,6 @@ func TestDurableWriterStreamsThroughCommit(t *testing.T) {
 	}
 }
 
-// TestDurableWriterDiscardRemovesAbandonedTemporary pins the abandoned-stream
-// case: a caller that never commits must leave nothing on disk.
 func TestDurableWriterDiscardRemovesAbandonedTemporary(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()

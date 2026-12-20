@@ -8,6 +8,14 @@
   },
   "checks": {
     "languages": ["go", "shell", "markdown", "yaml", "javascript"],
+    "staticAnalysis": {
+      "mode": "enforcing",
+      "tools": {
+        "golangci": {
+          "mode": "auto"
+        }
+      }
+    },
     "ratchets": {
       "mode": "enforcing",
       "maxInlineRunLines": 3,

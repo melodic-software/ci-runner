@@ -394,8 +394,6 @@ func TestGamingWaitsForBusyWorkBeforeDesktopShutdown(t *testing.T) {
 	}
 }
 
-// Regression for #511: an assignment no worker covers must not restart Docker Desktop or create a
-// worker in gaming mode, and must not hold the host out of gaming.
 func TestGamingNeverStartsDesktopOrWorkersForUncoveredAssignments(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
@@ -1073,8 +1071,6 @@ func TestBusyWorkersRemainWhenLimitDropsBelowBusyCount(t *testing.T) {
 	}
 }
 
-// TestEffectiveMaximumConcurrentWorkersPrefersOverride pins that the desired state's
-// TemporaryCapacityOverride wins, even above the static cap, which applies only without one.
 func TestEffectiveMaximumConcurrentWorkersPrefersOverride(t *testing.T) {
 	t.Parallel()
 	resources := config.Resources{MaximumConcurrentWorkers: 1}
@@ -1546,8 +1542,6 @@ func TestQuiesceReasonDistinguishesOperatorDrainFromConvergenceQuiesce(t *testin
 	}
 }
 
-// The #102 wedge shape: a lone burst-eligible excess worker whose host-wide advertisement budget
-// is already spent falls back to quiescence with capacity pinned at zero.
 func TestQuiesceReasonNamesAnExhaustedAdvertisementBudget(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
@@ -1572,8 +1566,6 @@ func TestQuiesceReasonNamesAnExhaustedAdvertisementBudget(t *testing.T) {
 	}
 }
 
-// Problems outrank draining in phase selection. The quiesce reason must survive that overlay:
-// a wedged and degraded controller is exactly when it is being diagnosed.
 func TestQuiesceReasonSurvivesTheDegradedPhaseOverlay(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()

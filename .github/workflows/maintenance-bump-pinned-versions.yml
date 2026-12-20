@@ -1,0 +1,76 @@
+name: Maintenance Bump Pinned Versions
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Resolve and verify only; write nothing and open no pull request
+        type: boolean
+        default: false
+      tools:
+        description: Comma-separated tool or group names from policy.yaml (empty for all)
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump
+    if: ${{ github.repository == 'melodic-software/ci-runner' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      OUT: .work/version-bump
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Resolve, verify and prepare the bumps
+        id: prepare
+        uses: melodic-software/ci-workflows/.github/actions/bump-versions@main
+        with:
+          command: prepare
+          options-json: ${{ format('{{"policy":".github/version-bump/policy.yaml","out":{0},"only":{1},"dry-run":{2}}}', toJSON(env.OUT), toJSON(inputs.tools), toJSON(inputs.dry-run)) }}
+      - name: Mint the melodic-ai App token
+        id: app-token
+        if: ${{ !inputs.dry-run && steps.prepare.outputs.prepared-count != '' && steps.prepare.outputs.prepared-count != '0' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: Iv23liB36cN0ipXYShXh
+          private-key: ${{ secrets.MELODIC_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Commit, open the pull requests and arm auto-merge
+        if: ${{ !inputs.dry-run && steps.prepare.outputs.prepared-count != '' && steps.prepare.outputs.prepared-count != '0' }}
+        uses: melodic-software/ci-workflows/.github/actions/bump-versions@main
+        with:
+          command: publish
+          token: ${{ steps.app-token.outputs.token }}
+          options-json: ${{ format('{{"out":{0},"app-slug":{1}}}', toJSON(env.OUT), toJSON(steps.app-token.outputs.app-slug)) }}
+      - name: Write the job summary
+        if: ${{ !cancelled() && hashFiles('.work/version-bump/results.json') != '' }}
+        uses: melodic-software/ci-workflows/.github/actions/bump-versions@main
+        with:
+          command: summary
+          options-json: ${{ format('{{"out":{0}}}', toJSON(env.OUT)) }}
+      - name: Upload the measurement
+        if: ${{ !cancelled() && hashFiles('.work/version-bump/results.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: version-bump-results
+          path: .work/version-bump/results.json
+          retention-days: 30

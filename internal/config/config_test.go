@@ -161,8 +161,6 @@ func TestLoadValidConfiguration(t *testing.T) {
 	}
 }
 
-// TestLoadIgnoresLegacyHealthWatchdog pins that the deprecated healthWatchdog
-// block still loads under strict decoding, with one warning.
 func TestLoadIgnoresLegacyHealthWatchdog(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(strings.NewReader(validYAML))
@@ -182,8 +180,6 @@ func TestLoadIgnoresLegacyHealthWatchdog(t *testing.T) {
 	}
 }
 
-// TestLoadDefaultsOmittedWorkerImagePullTimeout pins PullTimeout as the one
-// optional Duration: omitting workerImage loads with the default.
 func TestLoadDefaultsOmittedWorkerImagePullTimeout(t *testing.T) {
 	t.Parallel()
 	input := strings.Replace(validYAML, "workerImage:\n  pullTimeout: 20m\n", "", 1)
@@ -199,8 +195,6 @@ func TestLoadDefaultsOmittedWorkerImagePullTimeout(t *testing.T) {
 	}
 }
 
-// TestValidateRejectsNegativeWorkerImagePullTimeout sets the value in Go because
-// YAML decoding rejects a negative Duration before Validate runs.
 func TestValidateRejectsNegativeWorkerImagePullTimeout(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(strings.NewReader(validYAML))
@@ -236,8 +230,6 @@ func TestLoadOptionalElevatedProbeTimeout(t *testing.T) {
 	}
 }
 
-// TestValidateRejectsNegativeElevatedProbeTimeout pins Validate as the only guard
-// against a negative optional value, which only non-YAML construction produces.
 func TestValidateRejectsNegativeElevatedProbeTimeout(t *testing.T) {
 	t.Parallel()
 	cfg, err := Load(strings.NewReader(validYAML))
