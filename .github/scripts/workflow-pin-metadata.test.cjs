@@ -21,6 +21,10 @@ const expectedCiWorkflowsCallers = [
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
+  [
+    "maintenance-scan-codeql.yml",
+    ".github/workflows/maintenance-scan-codeql.yml",
+  ],
   ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   [
@@ -39,13 +43,6 @@ const expectedCiWorkflowsCallers = [
   ["release-publish-image.yml", ".github/actions/actionlint"],
   ["release-publish-image.yml", ".github/actions/download-standards"],
   ["release-publish-image.yml", ".github/actions/zizmor"],
-];
-
-const optionalCiWorkflowsCallers = [
-  [
-    "maintenance-scan-codeql.yml",
-    ".github/workflows/maintenance-scan-codeql.yml",
-  ],
 ];
 
 function workflowSource(name) {
@@ -115,14 +112,12 @@ function workflowFiles(directory) {
 
 function ciWorkflowsCallers() {
   const callers = [];
-  const discoveredWorkflows = new Set();
 
   for (const file of workflowFiles(workflowDirectory)) {
     const relativeWorkflow = path
       .relative(workflowDirectory, file)
       .split(path.sep)
       .join("/");
-    discoveredWorkflows.add(relativeWorkflow);
     const source = fs.readFileSync(file, "utf8");
     const advisory = syncManagedMarker.test(source);
     const lines = source.split(/\r?\n/u);
@@ -152,16 +147,9 @@ function ciWorkflowsCallers() {
     }
   }
 
-  const expectedCallers = [
-    ...expectedCiWorkflowsCallers,
-    ...optionalCiWorkflowsCallers.filter(([workflowName]) =>
-      discoveredWorkflows.has(workflowName),
-    ),
-  ].sort();
-
   assert.deepEqual(
     callers.sort(),
-    expectedCallers,
+    expectedCiWorkflowsCallers,
     "every lane and gate caller must stay inventoried; adding or removing one is a reviewed change",
   );
 }
