@@ -18,6 +18,10 @@ function Test-UnpinnedOwner([string] $Reference) {
     $owner -cin @('melodic-software', 'actions', 'github', 'dependabot', 'microsoft', 'azure', 'Azure', 'anthropics', 'openai')
 }
 
+function Test-VersionBehindFloor([string] $PinnedVersion, [string] $FloorVersion) {
+    [version]$PinnedVersion -lt [version]$FloorVersion
+}
+
 function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $ExcludedRepositories = @()) {
     $pins = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $WorkflowDirectory -Filter '*.yml' -File | Sort-Object Name) {

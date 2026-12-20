@@ -302,15 +302,17 @@ if (-not $hostedPowerShellMatch.Success) {
     throw "Official Ubuntu 24.04 hosted-image manifest does not contain a parseable PowerShell version: $hostedManifestSha"
 }
 $hostedPowerShellVersion = $hostedPowerShellMatch.Groups[1].Value
-$powerShell = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/v$hostedPowerShellVersion"
 $powerShellReleases = Get-GitHubReleases 'PowerShell/PowerShell'
-$eligiblePowerShellReleases = @($powerShellReleases | Where-Object {
-    $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
-    [version]$_.tag_name.TrimStart('v') -le [version]$hostedPowerShellVersion
-})
-$powerShellPendingDate = Get-FirstUnadoptedReleaseDate $eligiblePowerShellReleases $dependencies.powerShell.version
-$powerShellDriftDate = if ($powerShellPendingDate) { $powerShellPendingDate } else { [DateTimeOffset]$powerShell.published_at }
-Add-Drift 'github-hosted-powershell' $dependencies.powerShell.version $hostedPowerShellVersion $powerShellDriftDate "https://github.com/actions/runner-images/blob/$hostedManifestSha/images/ubuntu/Ubuntu2404-Readme.md"
+if (Test-VersionBehindFloor $dependencies.powerShell.version $hostedPowerShellVersion) {
+    $powerShell = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/v$hostedPowerShellVersion"
+    $eligiblePowerShellReleases = @($powerShellReleases | Where-Object {
+        $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
+        [version]$_.tag_name.TrimStart('v') -le [version]$hostedPowerShellVersion
+    })
+    $powerShellPendingDate = Get-FirstUnadoptedReleaseDate $eligiblePowerShellReleases $dependencies.powerShell.version
+    $powerShellDriftDate = if ($powerShellPendingDate) { $powerShellPendingDate } else { [DateTimeOffset]$powerShell.published_at }
+    Add-Drift 'github-hosted-powershell' $dependencies.powerShell.version $hostedPowerShellVersion $powerShellDriftDate "https://github.com/actions/runner-images/blob/$hostedManifestSha/images/ubuntu/Ubuntu2404-Readme.md"
+}
 $pinnedPowerShellRelease = Get-ReleaseForVersion $powerShellReleases $dependencies.powerShell.version 'PowerShell/PowerShell'
 $powerShellAssetName = "powershell-$($dependencies.powerShell.version)-linux-x64.tar.gz"
 $powerShellAsset = $pinnedPowerShellRelease.assets | Where-Object { $_.name -eq $powerShellAssetName }
@@ -325,15 +327,17 @@ if (-not $hostedGhMatch.Success) {
     throw "Official Ubuntu 24.04 hosted-image manifest does not contain a parseable GitHub CLI version: $hostedManifestSha"
 }
 $hostedGhVersion = $hostedGhMatch.Groups[1].Value
-$gh = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/cli/cli/releases/tags/v$hostedGhVersion"
 $ghReleases = Get-GitHubReleases 'cli/cli'
-$eligibleGhReleases = @($ghReleases | Where-Object {
-    $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
-    [version]$_.tag_name.TrimStart('v') -le [version]$hostedGhVersion
-})
-$ghPendingDate = Get-FirstUnadoptedReleaseDate $eligibleGhReleases $dependencies.gh.version
-$ghDriftDate = if ($ghPendingDate) { $ghPendingDate } else { [DateTimeOffset]$gh.published_at }
-Add-Drift 'github-hosted-gh' $dependencies.gh.version $hostedGhVersion $ghDriftDate "https://github.com/actions/runner-images/blob/$hostedManifestSha/images/ubuntu/Ubuntu2404-Readme.md"
+if (Test-VersionBehindFloor $dependencies.gh.version $hostedGhVersion) {
+    $gh = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/cli/cli/releases/tags/v$hostedGhVersion"
+    $eligibleGhReleases = @($ghReleases | Where-Object {
+        $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
+        [version]$_.tag_name.TrimStart('v') -le [version]$hostedGhVersion
+    })
+    $ghPendingDate = Get-FirstUnadoptedReleaseDate $eligibleGhReleases $dependencies.gh.version
+    $ghDriftDate = if ($ghPendingDate) { $ghPendingDate } else { [DateTimeOffset]$gh.published_at }
+    Add-Drift 'github-hosted-gh' $dependencies.gh.version $hostedGhVersion $ghDriftDate "https://github.com/actions/runner-images/blob/$hostedManifestSha/images/ubuntu/Ubuntu2404-Readme.md"
+}
 $pinnedGhRelease = Get-ReleaseForVersion $ghReleases $dependencies.gh.version 'cli/cli'
 $ghAssetName = "gh_$($dependencies.gh.version)_linux_amd64.tar.gz"
 $ghAsset = $pinnedGhRelease.assets | Where-Object { $_.name -eq $ghAssetName }

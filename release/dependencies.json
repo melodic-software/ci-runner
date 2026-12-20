@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-16T00:00:00.0000000Z",
+  "resolvedAt": "2026-12-20T00:00:00.0000000Z",
   "go": {
     "version": "1.27.5",
     "linuxAmd64ArchiveSha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
@@ -22,11 +22,11 @@
     "source": "https://github.com/docker/buildx/releases/tag/v0.39.1"
   },
   "buildKit": {
-    "version": "0.35.1",
-    "image": "moby/buildkit:v0.35.1",
-    "digest": "sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c",
-    "linuxAmd64Digest": "sha256:7583a0667093d941826bcd1d2878d6a360dfd08a82c93e6d6a6f6cce78801e12",
-    "source": "https://github.com/moby/buildkit/releases/tag/v0.35.1"
+    "version": "0.35.2",
+    "image": "moby/buildkit:v0.35.2",
+    "digest": "sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+    "linuxAmd64Digest": "sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483",
+    "source": "https://github.com/moby/buildkit/releases/tag/v0.35.2"
   },
   "buildKitSbomScanner": {
     "version": "1.13.0",
@@ -55,8 +55,8 @@
     "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/ab6736e9343b4ca60ed9b56f1b08e19b70508e2b/images/ubuntu/Ubuntu2404-Readme.md"
   },
   "govulncheck": {
-    "version": "1.10.0",
-    "source": "https://proxy.golang.org/golang.org/x/vuln/@v/v1.10.0.info"
+    "version": "1.11.0",
+    "source": "https://proxy.golang.org/golang.org/x/vuln/@v/v1.11.0.info"
   },
   "syft": {
     "version": "1.57.2",

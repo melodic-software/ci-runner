@@ -217,6 +217,28 @@
       "rationale": "Release freshness gate critical hard fail on v0.1.43 (run 49825337281) after GitHub published actions/runner v2.339.1 at 2026-12-16T14:41:58Z. OCI index digest sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f and linux/amd64 digest sha256:f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7 come from docker buildx imagetools inspect of ghcr.io/actions/actions-runner:2.339.1. Release linux-x64 archive SHA-256 54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f matches the GitHub release asset digest (https://github.com/actions/runner/releases/tag/v2.339.1).",
       "requiresFleetRollout": true,
       "rolloutNote": "Worker base image; ships with the next worker image release."
+    },
+    {
+      "dependency": "govulncheck",
+      "from": "1.10.0",
+      "to": "1.11.0",
+      "reviewedAt": "2026-12-20T00:00:00.0000000Z",
+      "cycle": "2026-12-20",
+      "decision": "bump",
+      "rationale": "Scheduled dependency freshness promotion target drift (9 days, run 50592768790, #710). The Go module proxy lists v1.11.0, published 2026-12-10T15:22:26Z (https://proxy.golang.org/golang.org/x/vuln/@v/v1.11.0.info).",
+      "requiresFleetRollout": false,
+      "rolloutNote": "Release-workflow vulnerability scanner only; not baked into the worker image, so no fleet rollout."
+    },
+    {
+      "dependency": "moby-buildkit",
+      "from": "0.35.1",
+      "to": "0.35.2",
+      "reviewedAt": "2026-12-20T00:00:00.0000000Z",
+      "cycle": "2026-12-20",
+      "decision": "bump",
+      "rationale": "Scheduled dependency freshness promotion target drift (9 days, run 50592768790, #710). Index digest sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c and linux/amd64 digest sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483 come from docker buildx imagetools inspect of moby/buildkit:v0.35.2 (https://github.com/moby/buildkit/releases/tag/v0.35.2).",
+      "requiresFleetRollout": false,
+      "rolloutNote": "CI/release-workflow tooling only; not baked into the worker image, so no fleet rollout."
     }
   ]
 }
