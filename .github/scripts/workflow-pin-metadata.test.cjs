@@ -37,6 +37,13 @@ const expectedCiWorkflowsCallers = [
   ["release-publish-image.yml", ".github/actions/zizmor"],
 ];
 
+const optionalCiWorkflowsCallers = [
+  [
+    "maintenance-scan-codeql.yml",
+    ".github/workflows/maintenance-scan-codeql.yml",
+  ],
+];
+
 function workflowSource(name) {
   return fs.readFileSync(path.join(workflowDirectory, name), "utf8");
 }
@@ -104,8 +111,14 @@ function workflowFiles(directory) {
 
 function ciWorkflowsCallers() {
   const callers = [];
+  const discoveredWorkflows = new Set();
 
   for (const file of workflowFiles(workflowDirectory)) {
+    const relativeWorkflow = path
+      .relative(workflowDirectory, file)
+      .split(path.sep)
+      .join("/");
+    discoveredWorkflows.add(relativeWorkflow);
     const source = fs.readFileSync(file, "utf8");
     const advisory = syncManagedMarker.test(source);
     const lines = source.split(/\r?\n/u);
@@ -121,7 +134,7 @@ function ciWorkflowsCallers() {
       if (advisory) {
         assert.ok(
           advisoryReference.exec(line) || referenceAtMain.exec(line),
-          `${path.relative(workflowDirectory, file)}:${index + 1} is not a SHA-pinned or main advisory ci-workflows reference`,
+          `${relativeWorkflow}:${index + 1} is not a SHA-pinned or main advisory ci-workflows reference`,
         );
         continue;
       }
@@ -129,18 +142,22 @@ function ciWorkflowsCallers() {
       const match = referenceAtMain.exec(line);
       assert.ok(
         match,
-        `${path.relative(workflowDirectory, file)}:${index + 1} does not run ci-workflows at main`,
+        `${relativeWorkflow}:${index + 1} does not run ci-workflows at main`,
       );
-      callers.push([
-        path.relative(workflowDirectory, file).split(path.sep).join("/"),
-        match.groups.reference,
-      ]);
+      callers.push([relativeWorkflow, match.groups.reference]);
     }
   }
 
+  const expectedCallers = [
+    ...expectedCiWorkflowsCallers,
+    ...optionalCiWorkflowsCallers.filter(([workflowName]) =>
+      discoveredWorkflows.has(workflowName),
+    ),
+  ].sort();
+
   assert.deepEqual(
     callers.sort(),
-    expectedCiWorkflowsCallers,
+    expectedCallers,
     "every lane and gate caller must stay inventoried; adding or removing one is a reviewed change",
   );
 }
