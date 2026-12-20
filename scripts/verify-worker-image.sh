@@ -17,6 +17,18 @@ if [[ ! "$expected_node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "$dockerfile must have exactly one pinned NODE_VERSION ARG line" >&2
   exit 1
 fi
+expected_go_version="$(sed --regexp-extended --silent \
+  's/^ARG GO_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
+if [[ ! "$expected_go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "$dockerfile must have exactly one pinned GO_VERSION ARG line" >&2
+  exit 1
+fi
+expected_uv_version="$(sed --regexp-extended --silent \
+  's/^ARG UV_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
+if [[ ! "$expected_uv_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "$dockerfile must have exactly one pinned UV_VERSION ARG line" >&2
+  exit 1
+fi
 
 config="$(docker image inspect "$image" --format '{{json .Config}}')"
 
@@ -68,14 +80,20 @@ actual_runner_version="$({
 } | tr -d '\r' | grep --extended-regexp '^[0-9]+\.[0-9]+\.[0-9]+$' | tail --lines=1)"
 [[ "$actual_runner_version" == "$expected_runner_version" ]]
 
-docker run --rm --env "EXPECTED_NODE_VERSION=$expected_node_version" --entrypoint /bin/bash "$image" -Eeuo pipefail -c '
+docker run --rm \
+  --env "EXPECTED_NODE_VERSION=$expected_node_version" \
+  --env "EXPECTED_GO_VERSION=$expected_go_version" \
+  --env "EXPECTED_UV_VERSION=$expected_uv_version" \
+  --entrypoint /bin/bash "$image" -Eeuo pipefail -c '
   [[ "$EUID" == "1001" ]]
   [[ "$(id -g)" == "1001" ]]
   [[ "$(. /etc/os-release && printf "%s" "$VERSION_ID")" == "24.04" ]]
-  for command in sudo pwsh gh node npm npx git git-lfs curl jq zip unzip ssh clang bwrap socat zsh; do
+  for command in sudo pwsh gh node npm npx go gofmt uv uvx git git-lfs curl jq zip unzip ssh clang bwrap socat zsh; do
     command -v "$command" >/dev/null
   done
   [[ "$(node --version)" == "v${EXPECTED_NODE_VERSION}" ]]
+  [[ "$(go version)" == "go version go${EXPECTED_GO_VERSION} linux/amd64" ]]
+  [[ "$(uv --version)" == "uv ${EXPECTED_UV_VERSION}"* ]]
   if [[ -u "$(command -v bwrap)" ]]; then
     echo "bwrap must not be setuid" >&2
     exit 1

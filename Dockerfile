@@ -6,6 +6,10 @@ ARG GH_VERSION=2.108.0
 ARG GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 ARG NODE_VERSION=26.15.0
 ARG NODE_SHA256=a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+ARG UV_VERSION=0.14.0
+ARG UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 
 USER root
 
@@ -52,13 +56,27 @@ RUN apt-get update \
  && ln --symbolic /opt/nodejs/bin/node /usr/local/bin/node \
  && ln --symbolic /opt/nodejs/bin/npm /usr/local/bin/npm \
  && ln --symbolic /opt/nodejs/bin/npx /usr/local/bin/npx \
+ && curl --fail --location --proto '=https' --tlsv1.2 \
+      --output /tmp/go.tar.gz \
+      "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
+ && echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum --check --strict \
+ && tar --extract --gzip --file=/tmp/go.tar.gz --directory=/usr/local \
+ && ln --symbolic /usr/local/go/bin/go /usr/local/bin/go \
+ && ln --symbolic /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
+ && curl --fail --location --proto '=https' --tlsv1.2 \
+      --output /tmp/uv.tar.gz \
+      "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
+ && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum --check --strict \
+ && tar --extract --gzip --file=/tmp/uv.tar.gz --directory=/usr/local/bin \
+      --strip-components=1 "uv-x86_64-unknown-linux-gnu/uv" "uv-x86_64-unknown-linux-gnu/uvx" \
+ && chmod 0755 /usr/local/bin/uv /usr/local/bin/uvx \
  && git lfs install --system \
  && install --directory --owner=runner --group=runner --mode=0755 \
       /home/runner/.dotnet \
       /home/runner/.dotnet/tools \
       /home/runner/.nuget \
       /home/runner/.nuget/packages \
- && rm --force /tmp/powershell.tar.gz /tmp/gh.tar.gz /tmp/node.tar.gz \
+ && rm --force /tmp/powershell.tar.gz /tmp/gh.tar.gz /tmp/node.tar.gz /tmp/go.tar.gz /tmp/uv.tar.gz \
  && rm --recursive --force /var/lib/apt/lists/*
 
 COPY --chmod=0555 worker/set-state.sh /usr/local/libexec/ci-runner-set-state

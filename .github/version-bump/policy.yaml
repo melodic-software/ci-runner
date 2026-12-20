@@ -93,3 +93,28 @@ tools:
       - file: go.mod
         path: {regex: '^go ([0-9]+\.[0-9]+\.[0-9]+)$'}
         template: '{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG GO_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
+        template: '{version}'
+
+  uv:
+    class: third-party
+    trustTier: ecosystem
+    cooldownDays: 3
+    line: major
+    file: release/dependencies.json
+    version: .uv.version
+    source: {type: github-release, repo: astral-sh/uv, tagPrefix: ''}
+    verify:
+      checksums: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz.sha256', algo: sha256}
+    fields:
+      - path: .uv.linuxX64ArchiveSha256
+        digest: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz'}
+      - path: .uv.source
+        template: 'https://github.com/astral-sh/uv/releases/tag/{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG UV_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
+        template: '{version}'
+      - file: Dockerfile
+        path: {regex: '^ARG UV_SHA256=([0-9a-f]{64})$'}
+        digest: {asset: 'uv-x86_64-unknown-linux-gnu.tar.gz'}

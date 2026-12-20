@@ -380,6 +380,29 @@ if ($pendingGoTags.Count -gt 0) {
     $goDriftDate = $pendingGoDates | Sort-Object | Select-Object -First 1
 }
 Add-Drift 'go' $dependencies.go.version $go.version.TrimStart('go') $goDriftDate 'https://go.dev/dl/'
+$pinnedGoRelease = $goReleases | Where-Object { $_.version -eq "go$($dependencies.go.version)" } | Select-Object -First 1
+if ($pinnedGoRelease) {
+    $goAsset = $pinnedGoRelease.files | Where-Object { $_.os -eq 'linux' -and $_.arch -eq 'amd64' -and $_.kind -eq 'archive' } | Select-Object -First 1
+    if (-not $goAsset -or $goAsset.sha256 -notmatch '^[0-9a-f]{64}$') {
+        throw "Official Go release is missing a checksummed linux-amd64 archive for $($dependencies.go.version)"
+    }
+    Add-IntegrityDrift 'go-archive-digest' "sha256:$($dependencies.go.linuxAmd64ArchiveSha256)" `
+        "sha256:$($goAsset.sha256)" $goDriftDate "https://go.dev/dl/$($goAsset.filename)"
+}
+
+$uvReleases = Get-GitHubReleases 'astral-sh/uv'
+$uv = Get-LatestRelease $uvReleases
+$uvPendingDate = Get-FirstUnadoptedReleaseDate $uvReleases $dependencies.uv.version
+$uvDriftDate = if ($uvPendingDate) { $uvPendingDate } else { [DateTimeOffset]$uv.published_at }
+Add-Drift 'uv' $dependencies.uv.version $uv.tag_name.TrimStart('v') $uvDriftDate $uv.html_url
+$pinnedUvRelease = Get-ReleaseForVersion $uvReleases $dependencies.uv.version 'astral-sh/uv'
+$uvAssetName = 'uv-x86_64-unknown-linux-gnu.tar.gz'
+$uvAsset = $pinnedUvRelease.assets | Where-Object { $_.name -eq $uvAssetName }
+if (-not $uvAsset -or $uvAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
+    throw "Official uv release is missing a checksummed $uvAssetName asset"
+}
+Add-IntegrityDrift 'uv-archive-digest' "sha256:$($dependencies.uv.linuxX64ArchiveSha256)" `
+    $uvAsset.digest ([DateTimeOffset]$pinnedUvRelease.published_at) $uvAsset.browser_download_url
 
 $runnerImage = $runnerBase.image
 $inspect = & docker buildx imagetools inspect $runnerImage 2>&1
