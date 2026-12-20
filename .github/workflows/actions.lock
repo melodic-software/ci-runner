@@ -56,11 +56,6 @@ dependencies:
         commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
         owner_id: 44036562
         repo_id: 215566462
-    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
-        ref: 'v7.0.1'
-        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
-        owner_id: 44036562
-        repo_id: 197814629
     'actions/checkout@v7':
         ref: 'v7'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -118,11 +113,10 @@ dependencies:
         repo_id: 288485773
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-fc8930f0732972e255fdacf6b13244592c7a9f93'
+        commit: 'sha1-5ba7065527845b4e5a25fb3c36dd8afab1fe98f3'
         owner_id: 58273638
         repo_id: 1277198087
         uses:
             - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
-            - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
             - 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
             - 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
