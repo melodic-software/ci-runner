@@ -362,7 +362,7 @@ $nodeDriftRelease = if ($pendingNodeReleases.Count -gt 0) {
 $nodeDriftDate = [DateTimeOffset]::Parse("$($nodeDriftRelease.date)T00:00:00Z")
 Add-Drift 'node-lts' $dependencies.node.version $node.version.TrimStart('v') $nodeDriftDate "https://nodejs.org/dist/$($node.version)/"
 
-$goReleases = Invoke-RestMethod -Uri 'https://go.dev/dl/?mode=json'
+$goReleases = Invoke-RestMethod -Uri 'https://go.dev/dl/?mode=json&include=all'
 $go = $goReleases | Where-Object { $_.stable } | Select-Object -First 1
 $goCommit = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/golang/go/commits/$($go.version)"
 $goTags = Invoke-RestMethod -Headers $headers -Uri 'https://api.github.com/repos/golang/go/tags?per_page=100'
@@ -381,14 +381,15 @@ if ($pendingGoTags.Count -gt 0) {
 }
 Add-Drift 'go' $dependencies.go.version $go.version.TrimStart('go') $goDriftDate 'https://go.dev/dl/'
 $pinnedGoRelease = $goReleases | Where-Object { $_.version -eq "go$($dependencies.go.version)" } | Select-Object -First 1
-if ($pinnedGoRelease) {
-    $goAsset = $pinnedGoRelease.files | Where-Object { $_.os -eq 'linux' -and $_.arch -eq 'amd64' -and $_.kind -eq 'archive' } | Select-Object -First 1
-    if (-not $goAsset -or $goAsset.sha256 -notmatch '^[0-9a-f]{64}$') {
-        throw "Official Go release is missing a checksummed linux-amd64 archive for $($dependencies.go.version)"
-    }
-    Add-IntegrityDrift 'go-archive-digest' "sha256:$($dependencies.go.linuxAmd64ArchiveSha256)" `
-        "sha256:$($goAsset.sha256)" $goDriftDate "https://go.dev/dl/$($goAsset.filename)"
+if (-not $pinnedGoRelease) {
+    throw "Official Go release catalog does not contain pinned release go$($dependencies.go.version)"
 }
+$goAsset = $pinnedGoRelease.files | Where-Object { $_.os -eq 'linux' -and $_.arch -eq 'amd64' -and $_.kind -eq 'archive' } | Select-Object -First 1
+if (-not $goAsset -or $goAsset.sha256 -notmatch '^[0-9a-f]{64}$') {
+    throw "Official Go release is missing a checksummed linux-amd64 archive for $($dependencies.go.version)"
+}
+Add-IntegrityDrift 'go-archive-digest' "sha256:$($dependencies.go.linuxAmd64ArchiveSha256)" `
+    "sha256:$($goAsset.sha256)" $goDriftDate "https://go.dev/dl/$($goAsset.filename)"
 
 $uvReleases = Get-GitHubReleases 'astral-sh/uv'
 $uv = Get-LatestRelease $uvReleases

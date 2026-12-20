@@ -18,6 +18,8 @@ exceptions:
     reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
   - tool: golangci-lint
     reason: scripts/install-golangci-lint.sh must stay equal to melodic-software/ci-workflows main pr-run-checks-go.yml (.github/scripts/check-golangci-lint-pin.cjs).
+  - tool: go
+    reason: Dockerfile and release/dependencies.json pin GO_SHA256 and linuxAmd64ArchiveSha256 alongside go.mod, and the go-dev bump-versions source does not supply archive digests.
 
 tools:
   buildx:
@@ -80,22 +82,6 @@ tools:
       - file: Dockerfile
         path: {regex: '^ARG GH_SHA256=([0-9a-f]{64})$'}
         digest: {asset: 'gh_{version}_linux_amd64.tar.gz'}
-
-  go:
-    class: third-party
-    trustTier: platform
-    cooldownDays: 0
-    line: major
-    file: release/dependencies.json
-    version: .go.version
-    source: {type: go-dev}
-    fields:
-      - file: go.mod
-        path: {regex: '^go ([0-9]+\.[0-9]+\.[0-9]+)$'}
-        template: '{version}'
-      - file: Dockerfile
-        path: {regex: '^ARG GO_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$'}
-        template: '{version}'
 
   uv:
     class: third-party
