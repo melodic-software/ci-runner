@@ -12,6 +12,10 @@ workflows:
         - 'actions/checkout@v7'
     '.github/workflows/on-pull-request-review.yml':
         - 'actions/checkout@v7'
+    '.github/workflows/on-schedule-fuzz-go.yml':
+        - 'actions/checkout@v7'
+        - 'actions/setup-go@v7'
+        - 'actions/upload-artifact@v7'
     '.github/workflows/pr-automerge-dependabot-hosted.yml': []
     '.github/workflows/pr-check-managed-files-hosted.yml':
         - 'melodic-software/ci-workflows@main'
@@ -20,7 +24,6 @@ workflows:
         - 'actions/dependency-review-action@v5'
         - 'actions/setup-go@v7'
         - 'actions/setup-node@v7'
-        - 'actions/upload-artifact@v7'
         - 'docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         - 'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069'
         - 'melodic-software/ci-workflows@main'

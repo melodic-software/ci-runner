@@ -252,7 +252,43 @@ func (s EventSink) JobCompleted(ctx context.Context, completion scaleset.JobComp
 	})
 }
 
-var _ scaleset.JobEventSink = EventSink{}
+func (s EventSink) RecordBatch(ctx context.Context, batch scaleset.JobEventBatch) error {
+	if s.Store == nil {
+		return errors.New("job event store is required")
+	}
+	total := len(batch.Started) + len(batch.Completed)
+	if total == 0 {
+		return nil
+	}
+	now := s.now()
+	patches := make([]Patch, 0, total)
+	for _, started := range batch.Started {
+		patches = append(patches, Patch{
+			PoolID:           started.PoolID,
+			RunnerName:       started.RunnerName,
+			JobID:            started.JobID,
+			RunnerAssignedAt: started.RunnerAssignedAt,
+			JobStartedAt:     now,
+		})
+	}
+	for _, completed := range batch.Completed {
+		patches = append(patches, Patch{
+			PoolID:           completed.PoolID,
+			RunnerName:       completed.RunnerName,
+			JobID:            completed.JobID,
+			Result:           completed.Result,
+			RunnerAssignedAt: completed.RunnerAssignedAt,
+			CompletedAt:      now,
+		})
+	}
+	_, err := s.Store.UpsertMany(ctx, patches)
+	return err
+}
+
+var (
+	_ scaleset.JobEventSink      = EventSink{}
+	_ scaleset.BatchJobEventSink = EventSink{}
+)
 
 func (s EventSink) upsert(ctx context.Context, patch Patch) error {
 	if s.Store == nil {

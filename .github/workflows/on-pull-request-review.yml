@@ -45,14 +45,11 @@ jobs:
   resolve-dispatch:
     name: Resolve Dispatch
     needs: [verify-trigger]
-    concurrency:
-      group: ${{ github.workflow }}-dispatch-${{ github.run_id }}
-      cancel-in-progress: true
     if: >-
       ${{ !cancelled()
-      && vars.AUTOMATION_LANES_ENABLED == 'true'
-      && vars.AUTOMATION_LANES_REPO_ENABLED == 'true' }}
-    runs-on: ubuntu-24.04
+      && github.event_name == 'workflow_dispatch'
+      && needs.verify-trigger.outputs.proceed == 'true' }}
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -66,7 +63,7 @@ jobs:
       - name: Check out trusted scripts
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.ref }}
+          ref: ${{ github.ref }}
           sparse-checkout: .github/scripts
           persist-credentials: false
       - name: Resolve PR review trigger and head SHA
@@ -87,9 +84,19 @@ jobs:
     name: Review Pull Request
     needs: [verify-trigger, resolve-dispatch]
     concurrency:
-      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs['pr-number'] || github.run_id }}-${{ inputs.stage || 'all' }}
       cancel-in-progress: true
-    if: ${{ !cancelled() && needs.resolve-dispatch.outputs.proceed == 'true' }}
+    if: >-
+      ${{ !cancelled()
+      && vars.AUTOMATION_LANES_ENABLED == 'true'
+      && vars.AUTOMATION_LANES_REPO_ENABLED == 'true'
+      && (needs.resolve-dispatch.outputs.proceed == 'true'
+        || format('{0}:{1}:{2}:{3}:{4}',
+             github.event.pull_request.head.repo.full_name == github.repository,
+             !github.event.pull_request.draft,
+             !contains(github.event.pull_request.labels.*.name, 'do-not-merge'),
+             !contains(',unlabeled:false,', format(',{0}:{1},', github.event.action, github.event.label.name == 'do-not-merge')),
+             !contains(',49699333,337859524,', format(',{0},', github.event.sender.id))) == 'true:true:true:true:true') }}
     cache-mode: none
     permissions:
       contents: read
@@ -100,9 +107,9 @@ jobs:
     with:
       agent-runner: ubuntu-24.04
       control-runner: ubuntu-slim
-      pr-number: ${{ needs.resolve-dispatch.outputs['pr-number'] }}
-      head-sha: ${{ needs.resolve-dispatch.outputs['head-sha'] }}
-      options-json: ${{ needs.resolve-dispatch.outputs['options-json'] }}
+      pr-number: ${{ needs.resolve-dispatch.outputs['pr-number'] || github.event.pull_request.number }}
+      head-sha: ${{ needs.resolve-dispatch.outputs['head-sha'] || github.event.pull_request.head.sha }}
+      options-json: ${{ needs.resolve-dispatch.outputs['options-json'] || '{"stage":"all","role":"reviews","config-path":"automation.json"}' }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}
       FALLBACK_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.FALLBACK_CLAUDE_CODE_OAUTH_TOKEN }}

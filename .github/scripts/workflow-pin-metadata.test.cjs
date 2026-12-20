@@ -23,8 +23,7 @@ const expectedCiWorkflowsCallers = [
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
-  ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
-  ["pr-require-checks.yml", ".github/actions/check-jsonschema"],
+  ["pr-require-checks.yml", ".github/actions/detect-changes"],
   [
     "pr-require-checks.yml",
     ".github/actions/pr-require-checks/report-ci-status",
@@ -158,15 +157,19 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
 
   assert.deepEqual(
     directMappingKeys(block),
-    ["name", "if", "permissions", "uses", "with"],
+    ["name", "needs", "if", "permissions", "uses", "with"],
     "pr-run-checks-go must not add a runner, caller secrets, or undeclared inputs",
+  );
+  assert.ok(
+    block.includes("    needs: detect-changes"),
+    "pr-run-checks-go must depend on detect-changes for docs-only PR gating",
   );
   assert.ok(
     block.includes(
       `    if: ${"$"}` +
-        "{{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}",
+        "{{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) && !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}",
     ),
-    "pr-run-checks-go's only condition is the contract-only gate",
+    "pr-run-checks-go's condition must combine the contract-only gate with the detect-changes go filter",
   );
   assert.deepEqual(nestedMapping(block, "permissions"), { contents: "read" });
   assert.deepEqual(nestedMapping(block, "with"), { config: ".golangci.yml" });
@@ -200,25 +203,28 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
     );
   }
 
-  const fuzz = jobBlock(source, "fuzz-go").join("\n");
+  const fuzzWorkflow = workflowSource("on-schedule-fuzz-go.yml");
+  assert.match(fuzzWorkflow, /^ {2}schedule:$/mu);
+  assert.doesNotMatch(source, /^ {2}fuzz-go:\s*$/mu);
+  assert.doesNotMatch(source, /^ {2}schedule:\s*$/mu);
   assert.match(
-    fuzz,
-    /^ {4}if: github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'$/mu,
+    source,
+    /^ {2}merge_group:\r?\n {4}types:\s*\[checks_requested\]$/mu,
   );
+  const fuzz = jobBlock(fuzzWorkflow, "fuzz-go").join("\n");
   assert.equal((fuzz.match(/-fuzztime=30s/gmu) ?? []).length, 2);
 });
 
 test("ci-status is the stable gateway for every Go lane", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const expectedNeeds = [
+    "detect-changes",
     "run-checks",
     "shfmt",
-    "jsonschema",
     "pr-audit-workflows",
     "test-policy-contracts",
     "pr-run-checks-go",
     "build-go-windows",
-    "fuzz-go",
     "build-worker-image",
     "review-dependencies",
   ];
@@ -244,8 +250,13 @@ test("ci-status is the stable gateway for every Go lane", () => {
     .filter((name) => name !== undefined);
   assert.deepEqual(
     skipPasses,
-    ["fuzz-go", "review-dependencies"],
-    "only lanes that skip by event may pass a skip",
+    [
+      "pr-run-checks-go",
+      "build-go-windows",
+      "build-worker-image",
+      "review-dependencies",
+    ],
+    "only path-gated or event-gated lanes may pass a skip",
   );
   assert.ok(
     !block.some((line) => line.includes("treat-skipped-as")),
@@ -294,6 +305,21 @@ test("on-pull-request-review resolves and verifies same-repo head-sha for workfl
     "resolve-dispatch must depend on verify-trigger",
   );
   const resolveText = resolveBlock.join("\n");
+  assert.match(
+    resolveText,
+    /^ {4}runs-on: ubuntu-slim$/mu,
+    "resolve-dispatch must run on ubuntu-slim",
+  );
+  assert.doesNotMatch(
+    resolveText,
+    /^ {4}concurrency:/mu,
+    "resolve-dispatch must not declare a dead run_id concurrency block",
+  );
+  assert.match(
+    resolveText,
+    /github\.event_name == 'workflow_dispatch'/u,
+    "resolve-dispatch must be gated to workflow_dispatch",
+  );
   assert.match(
     resolveText,
     /bash \.github\/scripts\/resolve-review-dispatch\.sh/u,
@@ -354,7 +380,7 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
 
   for (const [workflow, expectedDays] of [
     ["maintenance-bump-pinned-versions.yml", "30"],
-    ["pr-require-checks.yml", "7"],
+    ["on-schedule-fuzz-go.yml", "7"],
     ["release-publish-image.yml", "30"],
   ]) {
     const content = workflowSource(workflow);

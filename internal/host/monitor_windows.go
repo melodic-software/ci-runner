@@ -90,11 +90,13 @@ type filetime struct {
 
 func (f filetime) ticks() uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
 
-// WindowsResourceMonitor samples GetSystemTimes over a short interval. The
-// controller owns the longer policy observation/hysteresis windows.
+// WindowsResourceMonitor computes CPU utilization from GetSystemTimes deltas
+// against the previous reading, falling back to a short sleep only on the
+// initial reading or when counters have not advanced yet.
 type WindowsResourceMonitor struct {
 	mu             sync.Mutex
 	SampleInterval time.Duration
+	sampler        cpuDeltaSampler
 }
 
 func (m *WindowsResourceMonitor) Snapshot(ctx context.Context) (model.ResourceSnapshot, error) {
@@ -109,41 +111,17 @@ func (m *WindowsResourceMonitor) Snapshot(ctx context.Context) (model.ResourceSn
 	if result == 0 {
 		return model.ResourceSnapshot{}, fmt.Errorf("GlobalMemoryStatusEx: %w", monitorCallError(callErr))
 	}
-	first, err := readSystemTimes()
+	m.sampler.sampleInterval = m.SampleInterval
+	cpu, err := m.sampler.sample(ctx, readSystemTimes)
 	if err != nil {
 		return model.ResourceSnapshot{}, err
 	}
-	interval := m.SampleInterval
-	if interval <= 0 {
-		interval = 250 * time.Millisecond
-	}
-	timer := time.NewTimer(interval)
-	select {
-	case <-ctx.Done():
-		if !timer.Stop() {
-			<-timer.C
-		}
-		return model.ResourceSnapshot{}, ctx.Err()
-	case <-timer.C:
-	}
-	second, err := readSystemTimes()
-	if err != nil {
-		return model.ResourceSnapshot{}, err
-	}
-	total := (second.kernel - first.kernel) + (second.user - first.user)
-	idle := second.idle - first.idle
-	if total == 0 || idle > total {
-		return model.ResourceSnapshot{}, errors.New("GetSystemTimes returned a non-increasing sample")
-	}
-	cpu := float64(total-idle) * 100 / float64(total)
 	return model.ResourceSnapshot{
 		TotalMemoryBytes:      memory.TotalPhysical,
 		AvailableMemoryBytes:  memory.AvailablePhysical,
 		CPUUtilizationPercent: cpu,
 	}, nil
 }
-
-type systemTimes struct{ idle, kernel, user uint64 }
 
 func readSystemTimes() (systemTimes, error) {
 	var idle, kernel, user filetime

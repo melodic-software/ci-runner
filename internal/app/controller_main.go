@@ -360,14 +360,15 @@ func (s *reconcileFailureStreak) observe(outcome stepOutcome) bool {
 }
 
 type controllerLoopDeps struct {
-	cfg             config.Config
-	reconciler      *controller.Reconciler
-	handler         *controller.ControlHandler
-	server          *control.Server
-	logs            controller.LogSink
-	restartReceipts restartReceiptWriter
-	processID       uint32
-	version         string
+	cfg                    config.Config
+	reconciler             *controller.Reconciler
+	handler                *controller.ControlHandler
+	server                 *control.Server
+	logs                   controller.LogSink
+	restartReceipts        restartReceiptWriter
+	processID              uint32
+	version                string
+	stepDrainGraceOverride time.Duration
 }
 
 func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
@@ -416,6 +417,26 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 	}
 
 	stepDrainGrace := reconcileStepDrainGrace(cfg)
+	if deps.stepDrainGraceOverride > 0 {
+		stepDrainGrace = deps.stepDrainGraceOverride
+	}
+	waitForStepDrain := func(stepDone <-chan stepOutcome) error {
+		timer := time.NewTimer(stepDrainGrace)
+		defer timer.Stop()
+		select {
+		case <-stepDone:
+			return nil
+		case <-timer.C:
+			_ = logs.Write(context.Background(), controller.LogEvent{
+				At:      time.Now().UTC(),
+				Code:    "reconcile-watchdog-stuck",
+				Message: fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace),
+			})
+			_ = server.Close()
+			stopServer()
+			return errReconcileStepAbandoned
+		}
+	}
 	var failureStreak reconcileFailureStreak
 	noteStepOutcome := func(outcome stepOutcome) error {
 		if !failureStreak.observe(outcome) {
@@ -435,17 +456,23 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 		select {
 		case signal := <-handler.ShutdownRequests():
 			cancelStep()
-			<-stepDone
+			if err := waitForStepDrain(stepDone); err != nil {
+				return err
+			}
 			return shutdown(signal, true)
 		case <-ctx.Done():
 			cancelStep()
-			<-stepDone
+			if err := waitForStepDrain(stepDone); err != nil {
+				return err
+			}
 			return shutdown(controller.ShutdownSignal{Reason: "process interrupt"}, true)
 		case serveErr := <-serverErrors:
 			cancelStep()
-			<-stepDone
 			if serveErr == nil {
 				serveErr = errors.New("control server exited unexpectedly")
+			}
+			if err := waitForStepDrain(stepDone); err != nil {
+				return errors.Join(serveErr, err)
 			}
 			return errors.Join(serveErr, shutdown(controller.ShutdownSignal{Reason: "control server exited unexpectedly"}, false))
 		case <-stepContext.Done():

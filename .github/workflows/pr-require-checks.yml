@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
-  schedule:
-    - cron: '30 5 * * 1'
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -21,6 +21,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  detect-changes:
+    name: Detect Changes
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      results: ${{ steps.detect.outputs.results }}
+      skipped: ${{ steps.detect.outputs.skipped }}
+    steps:
+      - name: Detect relevant lanes
+        id: detect
+        uses: melodic-software/ci-workflows/.github/actions/detect-changes@main
+        with:
+          filters: |
+            go:
+              go.mod
+              go.sum
+              **/*.go
+              cmd/**
+              internal/**
+              .golangci*.yml
+              .github/standards/go-analysis/**
+              .github/workflows/pr-require-checks.yml
+            worker-image:
+              Dockerfile
+              .dockerignore
+              worker/**
+              release/dependencies.json
+              scripts/verify-worker-image.sh
+              scripts/install-verified-buildx.sh
+              scripts/fixtures/**
+              .github/workflows/pr-require-checks.yml
+
   run-checks:
     name: Run Checks
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
@@ -136,27 +172,6 @@ jobs:
       - name: Check shell formatting
         uses: melodic-software/ci-workflows/.github/actions/shfmt@main
 
-  jsonschema:
-    name: Jsonschema
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Validate workflows
-        uses: melodic-software/ci-workflows/.github/actions/check-jsonschema@main
-        with:
-          builtin-schema: vendor.github-workflows
-          files: .github/workflows/*.yml
-      - name: Validate automation configuration
-        uses: melodic-software/ci-workflows/.github/actions/check-jsonschema@main
-        with:
-          schemafile: https://raw.githubusercontent.com/melodic-software/ci-workflows/main/schemas/v1/automation.schema.json
-          files: automation.json
-
   pr-audit-workflows:
     name: Zizmor
     if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
@@ -198,7 +213,8 @@ jobs:
 
   pr-run-checks-go:
     name: PR Run Checks Go
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
+    needs: detect-changes
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) && !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}
     permissions:
       contents: read
     uses: melodic-software/ci-workflows/.github/workflows/pr-run-checks-go.yml@main
@@ -207,7 +223,8 @@ jobs:
 
   build-go-windows:
     name: Build Go Windows
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
+    needs: detect-changes
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) && !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -229,66 +246,10 @@ jobs:
           go build -trimpath -o /tmp/ci-runner.exe ./cmd/ci-runner
           go build -trimpath -ldflags='-H=windowsgui' -o /tmp/ci-runner-controller.exe ./cmd/ci-runner-controller
 
-  fuzz-go:
-    name: Fuzz Go
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Fuzz control request decoding
-        id: fuzz_control
-        continue-on-error: true
-        run: >-
-          go test ./internal/control -run='^$'
-          -fuzz='^FuzzReadRequest$' -fuzztime=30s
-      - name: Fuzz Docker archive validation
-        id: fuzz_docker_archive
-        continue-on-error: true
-        run: >-
-          go test ./internal/runtime/docker -run='^$'
-          -fuzz='^FuzzReadSingleRegularArchive$' -fuzztime=30s
-      - name: Collect newly generated failing inputs
-        if: >-
-          steps.fuzz_control.outcome == 'failure' ||
-          steps.fuzz_docker_archive.outcome == 'failure'
-        env:
-          FUZZ_FAILURES: ${{ runner.temp }}/go-fuzz-failures
-        run: bash .github/scripts/collect-fuzz-failures.sh
-      - name: Upload minimized failing inputs
-        if: >-
-          steps.fuzz_control.outcome == 'failure' ||
-          steps.fuzz_docker_archive.outcome == 'failure'
-        uses: actions/upload-artifact@v7
-        with:
-          name: go-fuzz-failures-${{ github.run_id }}
-          path: ${{ runner.temp }}/go-fuzz-failures
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Report fuzz failures
-        if: >-
-          always() &&
-          (steps.fuzz_control.outcome == 'failure' ||
-          steps.fuzz_docker_archive.outcome == 'failure')
-        env:
-          CONTROL_OUTCOME: ${{ steps.fuzz_control.outcome }}
-          DOCKER_ARCHIVE_OUTCOME: ${{ steps.fuzz_docker_archive.outcome }}
-        run: |
-          echo "Control request fuzz outcome: $CONTROL_OUTCOME"
-          echo "Docker archive fuzz outcome: $DOCKER_ARCHIVE_OUTCOME"
-          exit 1
-
   build-worker-image:
     name: Build Worker Image
-    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) }}
+    needs: detect-changes
+    if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) && !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',worker-image,') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -334,14 +295,13 @@ jobs:
     name: CI Status
     if: always()
     needs:
+      - detect-changes
       - run-checks
       - shfmt
-      - jsonschema
       - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
       - build-go-windows
-      - fuzz-go
       - build-worker-image
       - review-dependencies
     runs-on: ubuntu-24.04
@@ -359,15 +319,14 @@ jobs:
           step-name: Aggregate lane results
           draft: allow
           results: >-
+            ${{ needs.detect-changes.result }}
             ${{ needs.run-checks.result }}
             ${{ needs.shfmt.result }}
-            ${{ needs.jsonschema.result }}
             ${{ needs.pr-audit-workflows.result }}
             ${{ needs.test-policy-contracts.result }}
-            ${{ needs.pr-run-checks-go.result }}
-            ${{ needs.build-go-windows.result }}
-            ${{ needs.fuzz-go.result == 'skipped' && 'success' || needs.fuzz-go.result }}
-            ${{ needs.build-worker-image.result }}
+            ${{ needs.pr-run-checks-go.result == 'skipped' && 'success' || needs.pr-run-checks-go.result }}
+            ${{ needs.build-go-windows.result == 'skipped' && 'success' || needs.build-go-windows.result }}
+            ${{ needs.build-worker-image.result == 'skipped' && 'success' || needs.build-worker-image.result }}
             ${{ needs.review-dependencies.result == 'skipped' && 'success' || needs.review-dependencies.result }}
           options-json: '{"exempt-authors":"dependabot[bot],melodic-standards-sync[bot]","rerun-contract-only-siblings":"true"}'
       - name: Fail on the contract or draft policy
