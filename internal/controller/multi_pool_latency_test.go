@@ -155,7 +155,57 @@ func TestBurstStartProbesHostAndDockerOncePerBatch(t *testing.T) {
 	if got := runtime.listSnapshotCalls.Load(); got > 4 {
 		t.Fatalf("ListSnapshot calls = %d, want <= 4 (1 batch probe + pre/post/final refreshes)", got)
 	}
-	if got := resources.calls.Load(); got > 5 {
-		t.Fatalf("Resources.Snapshot calls = %d, want <= 5 (1 step start + 1 pre-JIT per worker, not double-probed)", got)
+	if got := resources.calls.Load(); got > 9 {
+		t.Fatalf("Resources.Snapshot calls = %d, want <= 9 (1 step start + pre/post-JIT per worker)", got)
+	}
+}
+
+type dropMemoryOnJITScaleSet struct {
+	scaleset.Client
+	resources *mutableResources
+	dropped   bool
+}
+
+func (s *dropMemoryOnJITScaleSet) CreateJITConfig(ctx context.Context, identity scaleset.Identity, name string) (scaleset.JITConfig, error) {
+	jit, err := s.Client.CreateJITConfig(ctx, identity, name)
+	if err == nil && !s.dropped {
+		s.dropped = true
+		s.resources.set(model.ResourceSnapshot{
+			TotalMemoryBytes:      64 << 30,
+			AvailableMemoryBytes:  1 << 30,
+			CPUUtilizationPercent: 10,
+		})
+	}
+	return jit, err
+}
+
+func TestPostJITResourceContractionDeregistersUnusedRunner(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, model.ModeEnabled)
+	resources := &mutableResources{snapshot: model.ResourceSnapshot{
+		TotalMemoryBytes:      64 << 30,
+		AvailableMemoryBytes:  64 << 30,
+		CPUUtilizationPercent: 10,
+	}}
+	h.controller.deps.Resources = resources
+	h.controller.deps.ScaleSets = &dropMemoryOnJITScaleSet{
+		Client:    h.scaleSets,
+		resources: resources,
+	}
+
+	if _, err := h.controller.Step(context.Background()); err != nil {
+		t.Fatalf("Step error: %v", err)
+	}
+	if got := h.runtime.startCount(); got != 0 {
+		t.Fatalf("started workers = %d, want 0 after post-JIT memory drop", got)
+	}
+	removed := 0
+	for _, call := range h.scaleSets.SnapshotCalls() {
+		if call.Operation == "remove-runner" {
+			removed++
+		}
+	}
+	if removed != 1 {
+		t.Fatalf("deregistered unused JIT runners = %d, want 1", removed)
 	}
 }

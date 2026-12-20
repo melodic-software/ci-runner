@@ -1570,16 +1570,25 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				exec.record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
 				break
 			}
-			safetyChanged, admissionErr = r.postJITSafetyChanged(ctx, exec.baseline)
-			if admissionErr != nil || safetyChanged {
+			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, startAdmissionCheck{
+				poolID:          decision.PoolID,
+				baseline:        exec.baseline,
+				batch:           batch,
+				reservedMemory:  *exec.reservedMemory,
+				latestResources: exec.latestResources,
+			})
+			if admissionErr != nil || safetyChanged || !allowed {
 				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
 				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
 				cleanupCancel()
 				if cleanupErr != nil {
 					r.writeLog(ctx, LogEvent{At: time.Now().UTC(), Code: "unused-jit-runner-cleanup-error", Message: safeScaleSetMessage("deregister unused JIT runner", cleanupErr), PoolID: decision.PoolID})
 				}
-				exec.cancel(errReconcileInputsChanged)
-				return errReconcileInputsChanged
+				if admissionErr != nil || safetyChanged {
+					exec.cancel(errReconcileInputsChanged)
+					return errReconcileInputsChanged
+				}
+				break
 			}
 			startedWorker, startErr := r.deps.Workers.Start(ctx, StartWorkerRequest{
 				PoolID: decision.PoolID, Name: name, ResourceTier: resourceTier, JITConfig: jit, Limits: limits,
@@ -1628,11 +1637,6 @@ func (r *Reconciler) loadFreshSafetyInputs(ctx context.Context, baseline startAd
 		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
 	}
 	return desired, power, false, nil
-}
-
-func (r *Reconciler) postJITSafetyChanged(ctx context.Context, baseline startAdmissionBaseline) (bool, error) {
-	_, _, changed, err := r.loadFreshSafetyInputs(ctx, baseline)
-	return changed, err
 }
 
 func (r *Reconciler) freshStartAllowed(
