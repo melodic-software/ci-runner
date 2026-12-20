@@ -184,7 +184,7 @@ foreach ($required in @(
         'release-transaction.cjs reconcile',
         'uses: melodic-software/ci-workflows/.github/actions/actionlint@main',
         'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
-        '"persona":"pedantic"')) {
+        '"persona":"regular"')) {
     if (-not $workflowText.Contains($required)) {
         throw "Workflow release contract is missing: $required"
     }
