@@ -36,7 +36,6 @@ const expectedCiWorkflowsCallers = [
     "pr-require-checks.yml",
     ".github/actions/pr-require-checks/report-ci-status",
   ],
-  ["pr-require-checks.yml", ".github/actions/shfmt"],
   ["pr-require-checks.yml", ".github/workflows/pr-audit-workflows.yml"],
   ["pr-require-checks.yml", ".github/workflows/pr-run-checks-go.yml"],
   ["pr-require-checks.yml", ".github/workflows/run-checks.yml"],
@@ -229,7 +228,6 @@ test("ci-status is the stable gateway for every Go lane", () => {
   const expectedNeeds = [
     "detect-changes",
     "run-checks",
-    "shfmt",
     "pr-audit-workflows",
     "test-policy-contracts",
     "pr-run-checks-go",

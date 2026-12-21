@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -90,6 +90,10 @@ jobs:
           **/*.sh
           **/*.bash
           .shellcheckrc
+        shfmt:
+          **/*.sh
+          **/*.bash
+          **/.editorconfig
         actionlint:
           .github/**
         check-jsonschema:
@@ -153,18 +157,6 @@ jobs:
         vulture:
           **/*.py
           **/pyproject.toml
-
-  shfmt:
-    name: Shfmt
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Check shell formatting
-        uses: melodic-software/ci-workflows/.github/actions/shfmt@main
 
   pr-audit-workflows:
     name: Zizmor
@@ -289,14 +281,13 @@ jobs:
     needs:
       - detect-changes
       - run-checks
-      - shfmt
       - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
       - build-go-windows
       - build-worker-image
       - review-dependencies
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 3
     permissions:
       contents: read
@@ -308,7 +299,6 @@ jobs:
           results: >-
             ${{ needs.detect-changes.result }}
             ${{ needs.run-checks.result }}
-            ${{ needs.shfmt.result }}
             ${{ needs.pr-audit-workflows.result }}
             ${{ needs.test-policy-contracts.result }}
             ${{ needs.pr-run-checks-go.result == 'skipped' && 'success' || needs.pr-run-checks-go.result }}
