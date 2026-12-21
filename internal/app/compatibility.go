@@ -6,23 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/buildinfo"
 	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
 const (
 	compatibilitySchemaVersion = 1
 	compatibilityMaximumSize   = 1 << 20
-	productionSourceRepository = "melodic-software/ci-runner"
 )
 
 var (
 	semanticVersionPattern = regexp.MustCompile(`^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$`)
+	sourceRepoPattern      = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	shaPattern             = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	checksumPattern        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	digestPattern          = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -129,7 +131,12 @@ func (m CompatibilityManifest) Validate(expectedControllerVersion string) error 
 	add(semanticVersionPattern.MatchString(expectedControllerVersion), "injected controller version is not strict SemVer")
 	add(m.Controller.Version == expectedControllerVersion, "compatibility controller version does not match this executable")
 	add(m.ReleaseVersion == "v"+expectedControllerVersion, "compatibility releaseVersion does not match this executable")
-	add(m.Source.Repository == productionSourceRepository, "compatibility source repository is not melodic-software/ci-runner")
+	expectedRepo, repoOK := expectedSourceRepository()
+	if !repoOK {
+		add(false, "injected source repository is invalid")
+	} else {
+		add(m.Source.Repository == expectedRepo, fmt.Sprintf("compatibility source repository is not %s", expectedRepo))
+	}
 	add(shaPattern.MatchString(m.Source.SHA), "compatibility source SHA must be 40 lowercase hexadecimal characters")
 	add(m.Controller.WindowsArchive == fmt.Sprintf("ci-runner-v%s-windows-amd64.zip", expectedControllerVersion), "compatibility Windows archive name does not match this executable")
 	add(digestPattern.MatchString(m.Controller.ArchiveDigest), "compatibility controller archive digest is invalid")
@@ -152,7 +159,8 @@ func (m CompatibilityManifest) Validate(expectedControllerVersion string) error 
 	add(digestPattern.MatchString(m.Dependencies.SBOMGeneratorLinuxAMD64Digest), "compatibility SBOM generator linux/amd64 digest is invalid")
 	add(m.Evidence.Checksums == "SHA256SUMS", "compatibility checksum evidence must be SHA256SUMS")
 	add(m.Evidence.ControllerSBOM == fmt.Sprintf("ci-runner-v%s-windows-amd64.spdx.json", expectedControllerVersion), "compatibility controller SBOM reference does not match this executable")
-	add(m.Evidence.ControllerProvenance == "https://github.com/melodic-software/ci-runner/attestations", "compatibility controller provenance reference is invalid")
+	expectedProvenance, provenanceOK := expectedControllerProvenance(expectedRepo)
+	add(repoOK && provenanceOK && m.Evidence.ControllerProvenance == expectedProvenance, "compatibility controller provenance reference is invalid")
 	workerReference := m.WorkerReference()
 	add(m.Evidence.WorkerSBOM == "oci://"+workerReference+"#sbom", "compatibility worker SBOM reference does not match the worker digest")
 	add(m.Evidence.WorkerProvenance == "oci://"+workerReference+"#provenance", "compatibility worker provenance reference does not match the worker digest")
@@ -164,4 +172,20 @@ func (m CompatibilityManifest) Validate(expectedControllerVersion string) error 
 
 func (m CompatibilityManifest) WorkerReference() string {
 	return m.Worker.Image + "@" + m.Worker.Digest
+}
+
+func expectedSourceRepository() (string, bool) {
+	if !sourceRepoPattern.MatchString(buildinfo.SourceRepository) {
+		return "", false
+	}
+	return buildinfo.SourceRepository, true
+}
+
+func expectedControllerProvenance(sourceRepo string) (string, bool) {
+	raw := strings.TrimRight(buildinfo.GitHubServerURL, "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	return u.String() + "/" + sourceRepo + "/attestations", true
 }

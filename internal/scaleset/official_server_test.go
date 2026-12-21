@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -60,10 +61,12 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v3/app/installations/12345/access_tokens":
 		writeFakeJSON(w, http.StatusCreated, map[string]any{"token": "fake-installation-token", "expires_at": time.Now().Add(time.Hour)})
-	case r.Method == http.MethodPost && r.URL.Path == "/api/v3/orgs/melodic-software/actions/runners/registration-token":
+	case r.Method == http.MethodPost && isFakeRegistrationTokenPath(r.URL.Path):
 		writeFakeJSON(w, http.StatusCreated, map[string]any{"token": "fake-registration-token", "expires_at": time.Now().Add(time.Hour)})
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v3/actions/runner-registration":
 		writeFakeJSON(w, http.StatusOK, map[string]any{"url": "http://" + r.Host + "/tenant", "token": fakeAdminJWT()})
+	case r.Method == http.MethodGet && r.URL.Path == "/tenant/_apis/runtime/runnergroups/":
+		writeFakeRunnerGroup(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == fakeScaleSetPath:
 		if f.scaleSet != nil {
 			f.scaleSet(w, r)
@@ -91,6 +94,18 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected request "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 	}
+}
+
+func isFakeRegistrationTokenPath(path string) bool {
+	return path == "/api/v3/orgs/melodic-software/actions/runners/registration-token" ||
+		path == "/api/v3/enterprises/acme-corp/actions/runners/registration-token"
+}
+
+func writeFakeRunnerGroup(w http.ResponseWriter, r *http.Request) {
+	writeFakeJSON(w, http.StatusOK, map[string]any{
+		"count": 1,
+		"value": []actionsscale.RunnerGroup{{ID: 7, Name: r.URL.Query().Get("groupName")}},
+	})
 }
 
 func writeFakeJSON(w http.ResponseWriter, status int, body any) {
@@ -144,6 +159,47 @@ func TestOfficialServerEnsureAndPollSucceed(t *testing.T) {
 	}
 	if identity.ScaleSetID != fakeScaleSetID {
 		t.Fatalf("identity = %#v", identity)
+	}
+	if _, err := client.Statistics(context.Background(), identity, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOfficialServerEnterpriseTargetEnsureAndPollSucceed(t *testing.T) {
+	t.Parallel()
+	var seenGroupID string
+	fake := &fakeGitHub{
+		scaleSet: func(w http.ResponseWriter, r *http.Request) {
+			seenGroupID = r.URL.Query().Get("runnerGroupId")
+			definition := fakeServerDefinition("")
+			writeFakeJSON(w, http.StatusOK, map[string]any{"count": 1, "value": []actionsscale.RunnerScaleSet{{
+				ID: fakeScaleSetID, Name: definition.ScaleSetName, RunnerGroupID: 7, Labels: buildLabels(definition),
+				RunnerSetting: actionsscale.RunnerSetting{DisableUpdate: true},
+			}}})
+		},
+	}
+	client, definition := newFakeServerClient(t, fake, 5*time.Second)
+	serverOrigin := strings.TrimSuffix(definition.URL, "/melodic-software")
+	definition.TargetID = "enterprise"
+	definition.URL = serverOrigin + "/enterprises/acme-corp"
+	definition.Scope = "enterprise"
+	definition.RunnerGroup = "enterprise-runners"
+
+	identity, err := client.Ensure(context.Background(), definition, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.ScaleSetID != fakeScaleSetID {
+		t.Fatalf("identity = %#v", identity)
+	}
+	if hits := fake.count("/api/v3/enterprises/acme-corp/actions/runners/registration-token"); hits != 1 {
+		t.Fatalf("enterprise registration-token hits = %d, want 1", hits)
+	}
+	if hits := fake.count("/tenant/_apis/runtime/runnergroups/"); hits != 1 {
+		t.Fatalf("runnergroups lookup hits = %d, want 1", hits)
+	}
+	if seenGroupID != "7" {
+		t.Fatalf("scale-set lookup runnerGroupId = %q, want 7", seenGroupID)
 	}
 	if _, err := client.Statistics(context.Background(), identity, 1); err != nil {
 		t.Fatal(err)

@@ -623,3 +623,107 @@ func TestTargetURLRequiresOneCanonicalGitHubRepresentation(t *testing.T) {
 		t.Fatalf("canonical URL rejected: %v", err)
 	}
 }
+
+func TestEnterpriseTargetLoadsWithRunnerGroup(t *testing.T) {
+	t.Parallel()
+	tests := map[string]string{
+		"github.com": "https://github.com/enterprises/acme-corp",
+		"ghe.com":    "https://acme.ghe.com/enterprises/acme-corp",
+	}
+	for name, targetURL := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			input := strings.Replace(validYAML, "url: https://github.com/melodic-software", "url: "+targetURL, 1)
+			input = strings.Replace(input, "scope: organization", "scope: enterprise", 1)
+			cfg, err := Load(strings.NewReader(input))
+			if err != nil {
+				t.Fatalf("Load(%s): %v", targetURL, err)
+			}
+			target := cfg.GitHub.Targets[0]
+			if target.Scope != ScopeEnterprise || target.URL != targetURL || target.RunnerGroup != "ci-local-melo-desk-001" {
+				t.Fatalf("target = %#v", target)
+			}
+		})
+	}
+}
+
+func TestEnterpriseTargetRequiresRunnerGroup(t *testing.T) {
+	t.Parallel()
+	input := strings.Replace(validYAML, "url: https://github.com/melodic-software", "url: https://github.com/enterprises/acme-corp", 1)
+	input = strings.Replace(input, "scope: organization", "scope: enterprise", 1)
+	input = strings.Replace(input, "runnerGroup: ci-local-melo-desk-001", "runnerGroup: ''", 1)
+	if _, err := Load(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "runnerGroup") {
+		t.Fatalf("error = %v, want runnerGroup rejection for enterprise target", err)
+	}
+}
+
+func TestTargetURLAcceptsEnterpriseAndGHEHosts(t *testing.T) {
+	t.Parallel()
+	valid := []struct {
+		scope Scope
+		raw   string
+	}{
+		{ScopeOrganization, "https://github.com/melodic-software"},
+		{ScopeOrganization, "https://acme.ghe.com/melodic-software"},
+		{ScopeOrganization, "https://octo-corp-1.ghe.com/my-org"},
+		{ScopeRepository, "https://github.com/melodic-software/ci-runner"},
+		{ScopeRepository, "https://acme.ghe.com/melodic-software/ci-runner"},
+		{ScopeEnterprise, "https://github.com/enterprises/acme-corp"},
+		{ScopeEnterprise, "https://acme.ghe.com/enterprises/acme-corp"},
+	}
+	for _, tc := range valid {
+		if err := validateTargetURL("target.url", tc.raw, tc.scope); err != nil {
+			t.Errorf("validateTargetURL(%s, %q) unexpected error: %v", tc.scope, tc.raw, err)
+		}
+	}
+}
+
+func TestTargetURLRejectsInvalidEnterpriseAndUntrustedHosts(t *testing.T) {
+	t.Parallel()
+	invalid := []struct {
+		name  string
+		scope Scope
+		raw   string
+	}{
+		{"enterprise missing slug", ScopeEnterprise, "https://github.com/enterprises"},
+		{"enterprise extra segment", ScopeEnterprise, "https://github.com/enterprises/acme/extra"},
+		{"enterprise wrong prefix", ScopeEnterprise, "https://github.com/orgs/acme"},
+		{"enterprise repo path", ScopeEnterprise, "https://github.com/acme/repo"},
+		{"enterprise uppercase prefix", ScopeEnterprise, "https://github.com/ENTERPRISES/acme"},
+		{"enterprise uppercase slug", ScopeEnterprise, "https://github.com/enterprises/ACME"},
+		{"enterprise trailing slash", ScopeEnterprise, "https://github.com/enterprises/acme/"},
+		{"enterprise dot segment", ScopeEnterprise, "https://github.com/enterprises/."},
+		{"enterprise dotdot segment", ScopeEnterprise, "https://github.com/enterprises/.."},
+		{"enterprise encoded traversal", ScopeEnterprise, "https://github.com/enterprises/%2e%2e"},
+		{"enterprise query", ScopeEnterprise, "https://github.com/enterprises/acme?x=1"},
+		{"enterprise fragment", ScopeEnterprise, "https://github.com/enterprises/acme#frag"},
+		{"enterprise http", ScopeEnterprise, "http://github.com/enterprises/acme"},
+		{"enterprise credentials", ScopeEnterprise, "https://user@github.com/enterprises/acme"},
+		{"enterprise port", ScopeEnterprise, "https://github.com:443/enterprises/acme"},
+		{"repository enterprises prefix", ScopeRepository, "https://github.com/enterprises/acme"},
+		{"organization enterprise path", ScopeOrganization, "https://github.com/enterprises/acme"},
+		{"untrusted host", ScopeOrganization, "https://example.com/acme"},
+		{"bare ghe apex", ScopeOrganization, "https://ghe.com/acme"},
+		{"leading dot ghe", ScopeOrganization, "https://.ghe.com/acme"},
+		{"multi-label ghe", ScopeOrganization, "https://sub.acme.ghe.com/acme"},
+		{"leading hyphen ghe", ScopeOrganization, "https://-acme.ghe.com/acme"},
+		{"trailing hyphen ghe", ScopeOrganization, "https://acme-.ghe.com/acme"},
+		{"uppercase ghe tenant", ScopeOrganization, "https://ACME.ghe.com/acme"},
+		{"uppercase ghe domain", ScopeOrganization, "https://acme.GHE.COM/acme"},
+		{"suffix spoof ghe", ScopeOrganization, "https://evilghe.com/acme"},
+		{"embedded ghe domain", ScopeOrganization, "https://acme.ghe.com.evil.com/acme"},
+		{"ghe port", ScopeOrganization, "https://acme.ghe.com:443/acme"},
+		{"ghe http", ScopeEnterprise, "http://acme.ghe.com/enterprises/acme"},
+		{"ghe query", ScopeEnterprise, "https://acme.ghe.com/enterprises/acme?foo=bar"},
+		{"ghe fragment", ScopeEnterprise, "https://acme.ghe.com/enterprises/acme#top"},
+		{"unknown scope", Scope("user"), "https://github.com/octocat"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := validateTargetURL("target.url", tc.raw, tc.scope); err == nil {
+				t.Fatalf("validateTargetURL(%s, %q) = nil, want rejection", tc.scope, tc.raw)
+			}
+		})
+	}
+}
