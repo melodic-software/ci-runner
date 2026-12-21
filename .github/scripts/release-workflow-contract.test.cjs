@@ -200,6 +200,7 @@ test("freshness policy defaults and scheduled drift workflow permissions match c
   assert.match(freshnessScript, /\$HardFailAfterDays\s*=\s*14\b/u);
   assert.match(freshnessScript, /\$RunnerCooldownDays\s*=\s*3\b/u);
   assert.match(freshnessScript, /\$RunnerMajorCooldownDays\s*=\s*7\b/u);
+  assert.match(freshnessScript, /\$RunnerDeprecationLeadDays\s*=\s*14\b/u);
 
   const issueScript = readRepoFile(
     "scripts",
