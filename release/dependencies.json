@@ -41,9 +41,9 @@
     "source": "https://github.com/actions/scaleset/releases/tag/v0.5.0"
   },
   "powerShell": {
-    "version": "7.6.10",
-    "linuxX64ArchiveSha256": "e261cabc91c78a9afe8d1e5f24731ab0d38204735ab2ec94b0af55102652e10d",
-    "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.6.10",
+    "version": "7.7.1",
+    "linuxX64ArchiveSha256": "a65a8c81e51dbc4d4f492c737b0a0c635444107748bfb470b04819932dde79eb",
+    "source": "https://github.com/PowerShell/PowerShell/releases/tag/v7.7.1",
     "hostedImageManifestCommit": "645299bb55e5a4d81c20ecb8758ee4c24e91d9d2",
     "hostedImageManifestSource": "https://github.com/actions/runner-images/blob/645299bb55e5a4d81c20ecb8758ee4c24e91d9d2/images/ubuntu/Ubuntu2404-Readme.md"
   },
