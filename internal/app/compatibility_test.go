@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/buildinfo"
 	"github.com/melodic-software/ci-runner/internal/scaleset"
 )
 
@@ -17,7 +18,7 @@ func validCompatibilityManifest() CompatibilityManifest {
 		SchemaVersion:  1,
 		CreatedAt:      time.Date(2026, 7, 10, 1, 2, 3, 0, time.UTC),
 		ReleaseVersion: "v1.2.3",
-		Source:         CompatibilitySource{Repository: productionSourceRepository, SHA: strings.Repeat("a", 40)},
+		Source:         CompatibilitySource{Repository: buildinfo.SourceRepository, SHA: strings.Repeat("a", 40)},
 		Controller: CompatibilityController{
 			Version: "1.2.3", WindowsArchive: "ci-runner-v1.2.3-windows-amd64.zip",
 			ArchiveDigest: "sha256:" + strings.Repeat("b", 64),
@@ -98,5 +99,74 @@ func TestCompatibilityManifestRejectsInvalidBuilderEvidence(t *testing.T) {
 		if !strings.Contains(err.Error(), message) {
 			t.Fatalf("expected %q in %v", message, err)
 		}
+	}
+}
+
+func TestCompatibilityManifestUsesBuildInfoDefaultsAndOverrides(t *testing.T) {
+	if buildinfo.SourceRepository != "melodic-software/ci-runner" {
+		t.Fatalf("default SourceRepository = %q", buildinfo.SourceRepository)
+	}
+	if buildinfo.GitHubServerURL != "https://github.com" {
+		t.Fatalf("default GitHubServerURL = %q", buildinfo.GitHubServerURL)
+	}
+
+	origRepo := buildinfo.SourceRepository
+	origServer := buildinfo.GitHubServerURL
+	t.Cleanup(func() {
+		buildinfo.SourceRepository = origRepo
+		buildinfo.GitHubServerURL = origServer
+	})
+
+	buildinfo.SourceRepository = "acme-corp/ci-runner"
+	buildinfo.GitHubServerURL = "https://acme.ghe.com/"
+
+	manifest := validCompatibilityManifest()
+	manifest.Source.Repository = "acme-corp/ci-runner"
+	manifest.Evidence.ControllerProvenance = "https://acme.ghe.com/acme-corp/ci-runner/attestations"
+	if err := manifest.Validate("1.2.3"); err != nil {
+		t.Fatalf("Validate with injected buildinfo: %v", err)
+	}
+
+	defaultManifest := validCompatibilityManifest()
+	defaultManifest.Source.Repository = "melodic-software/ci-runner"
+	defaultManifest.Evidence.ControllerProvenance = "https://github.com/melodic-software/ci-runner/attestations"
+	err := defaultManifest.Validate("1.2.3")
+	if err == nil || !strings.Contains(err.Error(), "acme-corp/ci-runner") || !strings.Contains(err.Error(), "provenance") {
+		t.Fatalf("expected mismatch against injected buildinfo, got %v", err)
+	}
+}
+
+func TestCompatibilityManifestFailsClosedOnInvalidBuildInfo(t *testing.T) {
+	origRepo := buildinfo.SourceRepository
+	origServer := buildinfo.GitHubServerURL
+	t.Cleanup(func() {
+		buildinfo.SourceRepository = origRepo
+		buildinfo.GitHubServerURL = origServer
+	})
+
+	tests := []struct {
+		name   string
+		repo   string
+		server string
+		want   string
+	}{
+		{"empty repo", "", "https://github.com", "source repository"},
+		{"malformed repo", "not-a-repo", "https://github.com", "source repository"},
+		{"empty server", "melodic-software/ci-runner", "", "provenance"},
+		{"http server", "melodic-software/ci-runner", "http://acme.ghe.com", "provenance"},
+		{"server with path", "melodic-software/ci-runner", "https://acme.ghe.com/extra", "provenance"},
+		{"server with query", "melodic-software/ci-runner", "https://acme.ghe.com?a=1", "provenance"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			buildinfo.SourceRepository = tc.repo
+			buildinfo.GitHubServerURL = tc.server
+			manifest := validCompatibilityManifest()
+			manifest.Source.Repository = tc.repo
+			manifest.Evidence.ControllerProvenance = strings.TrimRight(tc.server, "/") + "/" + tc.repo + "/attestations"
+			if err := manifest.Validate("1.2.3"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Validate() = %v, want failure containing %q", err, tc.want)
+			}
+		})
 	}
 }

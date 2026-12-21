@@ -156,6 +156,7 @@ type Retry struct {
 type Scope string
 
 const (
+	ScopeEnterprise   Scope = "enterprise"
 	ScopeOrganization Scope = "organization"
 	ScopeRepository   Scope = "repository"
 )
@@ -627,12 +628,7 @@ func (c Config) Validate() error {
 		if !prefixPattern.MatchString(target.SecretID) {
 			add(fmt.Errorf("%s.secretId: must identify a DPAPI-protected host credential", path))
 		}
-		if target.Scope == ScopeOrganization && strings.TrimSpace(target.RunnerGroup) == "" {
-			add(fmt.Errorf("%s.runnerGroup: required for organization targets", path))
-		}
-		if target.Scope == ScopeRepository && strings.TrimSpace(target.RunnerGroup) != "" {
-			add(fmt.Errorf("%s.runnerGroup: repository targets must not name an organization runner group", path))
-		}
+		add(validateTargetRunnerGroup(path, target))
 		if !prefixPattern.MatchString(target.ScaleSetName) {
 			add(fmt.Errorf("%s.scaleSetName: invalid scale-set name", path))
 		}
@@ -846,31 +842,79 @@ func validateLogClass(name string, class LogClass) error {
 	return errors.Join(errs...)
 }
 
-func validateTargetURL(name, raw string, scope Scope) error {
-	if scope != ScopeOrganization && scope != ScopeRepository {
-		return fmt.Errorf("%s: scope must be organization or repository", strings.TrimSuffix(name, ".url"))
+func validateTargetRunnerGroup(path string, target Target) error {
+	group := strings.TrimSpace(target.RunnerGroup)
+	if (target.Scope == ScopeOrganization || target.Scope == ScopeEnterprise) && group == "" {
+		return fmt.Errorf("%s.runnerGroup: required for %s targets", path, target.Scope)
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.Port() != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" {
-		return fmt.Errorf("%s: must be a canonical https://github.com URL without credentials, query, fragment, or port", name)
+	if target.Scope == ScopeRepository && group != "" {
+		return fmt.Errorf("%s.runnerGroup: repository targets must not name a runner group", path)
 	}
-	if !strings.HasPrefix(u.Path, "/") || strings.HasSuffix(u.Path, "/") {
-		return fmt.Errorf("%s: must not contain a trailing slash or relative path", name)
+	return nil
+}
+
+func isAllowedGitHubHost(host string) bool {
+	if host == "github.com" {
+		return true
 	}
-	segments := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
-	want := 1
-	if scope == ScopeRepository {
-		want = 2
-	}
-	if len(segments) != want {
-		return fmt.Errorf("%s: %s scope requires %d path segment(s)", name, scope, want)
+	tenant, ok := strings.CutSuffix(host, ".ghe.com")
+	return ok && hostIDPattern.MatchString(tenant)
+}
+
+func isCanonicalGitHubOrigin(u *url.URL) bool {
+	return u.Scheme == "https" &&
+		isAllowedGitHubHost(u.Host) &&
+		u.Port() == "" &&
+		u.User == nil &&
+		u.RawQuery == "" &&
+		u.Fragment == "" &&
+		u.RawPath == ""
+}
+
+func validateTargetPath(name string, scope Scope, segments []string) error {
+	switch scope {
+	case ScopeOrganization:
+		if len(segments) != 1 {
+			return fmt.Errorf("%s: %s scope requires 1 path segment", name, scope)
+		}
+	case ScopeRepository:
+		if len(segments) != 2 {
+			return fmt.Errorf("%s: %s scope requires 2 path segments", name, scope)
+		}
+		if segments[0] == "enterprises" {
+			return fmt.Errorf("%s: repository scope must not use the reserved enterprises prefix", name)
+		}
+	case ScopeEnterprise:
+		if len(segments) != 2 || segments[0] != "enterprises" {
+			return fmt.Errorf("%s: enterprise scope requires /enterprises/<slug>", name)
+		}
+	default:
+		return fmt.Errorf("%s: scope must be enterprise, organization, or repository", strings.TrimSuffix(name, ".url"))
 	}
 	for _, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "\\/") || !githubSegment.MatchString(segment) {
 			return fmt.Errorf("%s: contains an unsafe path segment", name)
 		}
 	}
-	canonical := "https://github.com/" + strings.Join(segments, "/")
+	return nil
+}
+
+func validateTargetURL(name, raw string, scope Scope) error {
+	if scope != ScopeEnterprise && scope != ScopeOrganization && scope != ScopeRepository {
+		return fmt.Errorf("%s: scope must be enterprise, organization, or repository", strings.TrimSuffix(name, ".url"))
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !isCanonicalGitHubOrigin(u) {
+		return fmt.Errorf("%s: must be a canonical https://github.com or https://<tenant>.ghe.com URL without credentials, query, fragment, or port", name)
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.HasSuffix(u.Path, "/") {
+		return fmt.Errorf("%s: must not contain a trailing slash or relative path", name)
+	}
+	segments := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
+	if err := validateTargetPath(name, scope, segments); err != nil {
+		return err
+	}
+	canonical := "https://" + u.Host + "/" + strings.Join(segments, "/")
 	if raw != canonical || u.String() != canonical {
 		return fmt.Errorf("%s: must use the exact lowercase canonical form %q", name, canonical)
 	}
