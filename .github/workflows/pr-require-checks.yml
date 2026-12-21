@@ -171,17 +171,13 @@ jobs:
   test-policy-contracts:
     name: Test Policy Contracts
     runs-on: ubuntu-24.04
+    cache-mode: none
     timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -210,6 +206,7 @@ jobs:
     needs: detect-changes
     if: ${{ !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}
     runs-on: ubuntu-24.04
+    cache-mode: read
     timeout-minutes: 30
     steps:
       - name: Check out
@@ -260,7 +257,7 @@ jobs:
           provenance: false
           sbom: false
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
       - name: Verify worker image contract
         run: ./scripts/verify-worker-image.sh ci-runner-worker:test
 

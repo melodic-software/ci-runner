@@ -537,3 +537,29 @@ test("resolve-review-dispatch.sh gates pull_request events and validates workflo
   assert.equal(unverifiedDispatch.status, 0);
   assert.equal(unverifiedDispatch.outputs.proceed, "false");
 });
+
+test("PR and scheduled workflows restrict Actions cache writes to main pushes", () => {
+  const prChecks = workflowSource("pr-require-checks.yml");
+
+  const workerBuild = jobBlock(prChecks, "build-worker-image").join("\n");
+  assert.match(workerBuild, /^ {10}cache-from: type=gha$/mu);
+  assert.match(
+    workerBuild,
+    /^ {10}cache-to: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && 'type=gha,mode=max' \|\| '' \}\}$/mu,
+  );
+
+  const policyContracts = jobBlock(prChecks, "test-policy-contracts").join(
+    "\n",
+  );
+  assert.match(policyContracts, /^ {4}cache-mode: none$/mu);
+  assert.doesNotMatch(policyContracts, /actions\/setup-go/u);
+
+  const crossBuild = jobBlock(prChecks, "build-go-windows").join("\n");
+  assert.match(crossBuild, /^ {4}cache-mode: read$/mu);
+
+  const fuzz = jobBlock(
+    workflowSource("on-schedule-fuzz-go.yml"),
+    "fuzz-go",
+  ).join("\n");
+  assert.match(fuzz, /^ {4}cache-mode: read$/mu);
+});
