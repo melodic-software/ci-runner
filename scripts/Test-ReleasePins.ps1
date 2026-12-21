@@ -20,6 +20,8 @@ foreach ($fragment in @(
         'Get-FirstUnadoptedReleaseDate',
         'Get-ReleaseForVersion',
         'Get-RunnerAdoptionCandidates',
+        'Get-RunnerVersionDeprecation',
+        'Resolve-RunnerDeprecationStatus',
         'Get-LatestRelease $runnerCandidates.eligible',
         'repository-pin-ancestry:',
         'compare/$($repositoryPin.commit)...$($latest.sha)?per_page=1&page=1',

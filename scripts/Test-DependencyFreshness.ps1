@@ -4,7 +4,9 @@ param(
     [string] $OutputPath = 'dependency-drift.json',
     [int] $HardFailAfterDays = 14,
     [int] $RunnerCooldownDays = 3,
-    [int] $RunnerMajorCooldownDays = 7
+    [int] $RunnerMajorCooldownDays = 7,
+    [int] $RunnerDeprecationLeadDays = 14,
+    [string] $Repository = $(if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) { $env:GITHUB_REPOSITORY } else { 'melodic-software/ci-runner' })
 )
 
 Set-StrictMode -Version Latest
@@ -20,6 +22,7 @@ if ($env:GITHUB_TOKEN) {
 }
 $dependencies = Get-Content -Raw -LiteralPath $DependencyManifest | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'ReleasePinSources.ps1')
+. (Join-Path $PSScriptRoot 'RunnerDeprecation.ps1')
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $runnerBase = Get-RunnerBasePin (Join-Path $repositoryRoot 'Dockerfile')
 $pinnedElsewhere = @($dependencies.repositoryPins | ForEach-Object repository) +
@@ -148,14 +151,28 @@ function Add-IntegrityDrift(
     })
 }
 
+$runnerDeprecationRaw = Get-RunnerVersionDeprecation -Repository $Repository -Version $runnerBase.version -Headers $headers
+$runnerDeprecation = Resolve-RunnerDeprecationStatus -Deprecation $runnerDeprecationRaw -PinnedVersion $runnerBase.version -Now $now -LeadDays $RunnerDeprecationLeadDays
+if ($runnerDeprecation.diagnostic) {
+    Write-Warning $runnerDeprecation.diagnostic
+} elseif ($runnerDeprecation.advisory) {
+    Write-Warning $runnerDeprecation.advisory
+}
+if ($null -ne $runnerDeprecation.driftEntry) {
+    $drift.Add($runnerDeprecation.driftEntry)
+}
+
 $runnerReleases = @(Get-GitHubReleases 'actions/runner')
+$effectiveRunnerCooldownDays = if ($runnerDeprecation.overrideCooldown) { 0 } else { $RunnerCooldownDays }
+$effectiveRunnerMajorCooldownDays = if ($runnerDeprecation.overrideCooldown) { 0 } else { $RunnerMajorCooldownDays }
 $runnerCandidates = Get-RunnerAdoptionCandidates $runnerReleases $runnerBase.version $now `
-    $RunnerCooldownDays $RunnerMajorCooldownDays
+    $effectiveRunnerCooldownDays $effectiveRunnerMajorCooldownDays
 $runner = Get-LatestRelease $runnerCandidates.eligible
 $runnerPendingDate = Get-FirstUnadoptedReleaseDate $runnerCandidates.eligible $runnerBase.version
 $runnerDriftDate = if ($runnerPendingDate) { $runnerPendingDate } else { [DateTimeOffset]$runner.published_at }
+$runnerCritical = $runnerCandidates.critical -or $runnerDeprecation.overrideCooldown
 Add-Drift 'actions-runner' $runnerBase.version $runner.tag_name.TrimStart('v') $runnerDriftDate `
-    $runner.html_url $runnerCandidates.critical
+    $runner.html_url $runnerCritical
 
 $pinnedRunnerRelease = Get-ReleaseForVersion $runnerReleases $runnerBase.version 'actions/runner'
 $runnerAssetName = "actions-runner-linux-x64-$($runnerBase.version).tar.gz"
@@ -428,6 +445,21 @@ $report = [ordered]@{
     hardFailAfterDays = $HardFailAfterDays
     runnerCooldownDays = $RunnerCooldownDays
     runnerMajorCooldownDays = $RunnerMajorCooldownDays
+    runnerDeprecationLeadDays = $RunnerDeprecationLeadDays
+    runnerDeprecation = [ordered]@{
+        version = $runnerDeprecation.version
+        status = $runnerDeprecation.status
+        available = $runnerDeprecation.available
+        leadDays = $runnerDeprecation.leadDays
+        registrationDeprecatesAt = $runnerDeprecation.registrationDeprecatesAt
+        runtimeDeprecatesAt = $runnerDeprecation.runtimeDeprecatesAt
+        earliestDeprecatesAt = $runnerDeprecation.earliestDeprecatesAt
+        daysRemaining = $runnerDeprecation.daysRemaining
+        overrideCooldown = $runnerDeprecation.overrideCooldown
+        advisory = $runnerDeprecation.advisory
+        diagnostic = $runnerDeprecation.diagnostic
+        source = $runnerDeprecation.source
+    }
     hasDrift = $drift.Count -gt 0
     hardFail = @($drift | Where-Object hardFail).Count -gt 0
     drift = $drift
