@@ -1,12 +1,12 @@
 name: PR Require Checks
 
 on:
-  push:
-    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
+  schedule:
+    - cron: '19 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -170,7 +170,7 @@ jobs:
 
   test-policy-contracts:
     name: Test Policy Contracts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     cache-mode: none
     timeout-minutes: 15
     steps:
@@ -205,7 +205,7 @@ jobs:
     name: Build Go Windows
     needs: detect-changes
     if: ${{ !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     cache-mode: read
     timeout-minutes: 30
     steps:
@@ -257,7 +257,7 @@ jobs:
           provenance: false
           sbom: false
           cache-from: type=gha
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ contains(',push,schedule,workflow_dispatch,', format(',{0},', github.event_name)) && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
       - name: Verify worker image contract
         run: ./scripts/verify-worker-image.sh ci-runner-worker:test
 
