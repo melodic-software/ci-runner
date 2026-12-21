@@ -109,6 +109,8 @@ jobs:
       control-runner: ubuntu-slim
       pr-number: ${{ needs.resolve-dispatch.outputs['pr-number'] || github.event.pull_request.number }}
       head-sha: ${{ needs.resolve-dispatch.outputs['head-sha'] || github.event.pull_request.head.sha }}
+      broker-url: ${{ vars.LANES_BROKER_URL }}
+      broker-audience: ${{ vars.LANES_BROKER_AUDIENCE }}
       options-json: ${{ needs.resolve-dispatch.outputs['options-json'] || '{"stage":"all","role":"reviews","config-path":"automation.json"}' }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}

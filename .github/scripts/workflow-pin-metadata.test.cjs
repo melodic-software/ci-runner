@@ -195,7 +195,7 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
   assert.doesNotMatch(source, /^ {2}go-windows:\s*$/mu);
 
   const crossBuild = jobBlock(source, "build-go-windows").join("\n");
-  assert.match(crossBuild, /^ {4}runs-on: ubuntu-24\.04$/mu);
+  assert.match(crossBuild, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.match(crossBuild, /^ {10}GOOS: windows$/mu);
   assert.equal((crossBuild.match(/^ {10}go build /gmu) ?? []).length, 2);
   for (const duplicate of [
@@ -214,12 +214,14 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
   const fuzzWorkflow = workflowSource("on-schedule-fuzz-go.yml");
   assert.match(fuzzWorkflow, /^ {2}schedule:$/mu);
   assert.doesNotMatch(source, /^ {2}fuzz-go:\s*$/mu);
-  assert.doesNotMatch(source, /^ {2}schedule:\s*$/mu);
+  assert.doesNotMatch(source, /^ {2}push:\s*$/mu);
+  assert.match(source, /^ {2}schedule:\s*$/mu);
   assert.match(
     source,
     /^ {2}merge_group:\r?\n {4}types:\s*\[checks_requested\]$/mu,
   );
   const fuzz = jobBlock(fuzzWorkflow, "fuzz-go").join("\n");
+  assert.match(fuzz, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.equal((fuzz.match(/-fuzztime=30s/gmu) ?? []).length, 2);
 });
 
@@ -345,6 +347,11 @@ test("on-pull-request-review resolves and verifies same-repo head-sha for workfl
   assert.match(
     inputs["head-sha"],
     /needs\.resolve-dispatch\.outputs\['head-sha'\]/u,
+  );
+  assert.match(inputs["broker-url"], /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u);
+  assert.match(
+    inputs["broker-audience"],
+    /^\$\{\{ vars\.LANES_BROKER_AUDIENCE \}\}$/u,
   );
 });
 
@@ -538,19 +545,21 @@ test("resolve-review-dispatch.sh gates pull_request events and validates workflo
   assert.equal(unverifiedDispatch.outputs.proceed, "false");
 });
 
-test("PR and scheduled workflows restrict Actions cache writes to main pushes", () => {
+test("PR and scheduled workflows restrict Actions cache writes to main non-PR runs", () => {
   const prChecks = workflowSource("pr-require-checks.yml");
 
   const workerBuild = jobBlock(prChecks, "build-worker-image").join("\n");
+  assert.match(workerBuild, /^ {4}runs-on: ubuntu-24\.04$/mu);
   assert.match(workerBuild, /^ {10}cache-from: type=gha$/mu);
   assert.match(
     workerBuild,
-    /^ {10}cache-to: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && 'type=gha,mode=max' \|\| '' \}\}$/mu,
+    /^ {10}cache-to: \$\{\{ contains\(',push,schedule,workflow_dispatch,', format\(',\{0\},', github\.event_name\)\) && github\.ref == 'refs\/heads\/main' && 'type=gha,mode=max' \|\| '' \}\}$/mu,
   );
 
   const policyContracts = jobBlock(prChecks, "test-policy-contracts").join(
     "\n",
   );
+  assert.match(policyContracts, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.match(policyContracts, /^ {4}cache-mode: none$/mu);
   assert.doesNotMatch(policyContracts, /actions\/setup-go/u);
 
