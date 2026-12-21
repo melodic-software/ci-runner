@@ -331,12 +331,37 @@ Describe 'Runner version deprecation API checks' {
             { Get-RunnerVersionDeprecation -Repository $script:repo -Version '2.339.1' -Headers $script:headers } | Should -Throw '*404*'
         }
 
-        It 'throws on non-rate-limit HTTP 403 instead of masking an authorization failure' {
+        It 'degrades gracefully with an actionable diagnostic on HTTP 403 integration permission error' {
             Mock Invoke-RestMethod {
                 throw (New-HttpResponseError -StatusCode ([System.Net.HttpStatusCode]::Forbidden) -Message 'Resource not accessible by integration')
             }
 
-            { Get-RunnerVersionDeprecation -Repository $script:repo -Version '2.339.1' -Headers $script:headers } | Should -Throw '*Resource not accessible*'
+            $deprecation = Get-RunnerVersionDeprecation -Repository $script:repo -Version '2.339.1' -Headers $script:headers
+            $result = Resolve-RunnerDeprecationStatus -Deprecation $deprecation -PinnedVersion '2.339.1' -Now $script:now -LeadDays 14
+
+            $result.available | Should -BeFalse
+            $result.status | Should -Be 'unavailable'
+            $result.overrideCooldown | Should -BeFalse
+            $result.driftEntry | Should -BeNullOrEmpty
+            $result.diagnostic | Should -Match '403'
+            $result.diagnostic | Should -Match 'administration:read'
+            $result.diagnostic | Should -Not -Match 'test-token-value'
+        }
+
+        It 'degrades gracefully with an actionable diagnostic on HTTP 401 unauthorized' {
+            Mock Invoke-RestMethod {
+                throw (New-HttpResponseError -StatusCode ([System.Net.HttpStatusCode]::Unauthorized) -Message 'Bad credentials')
+            }
+
+            $deprecation = Get-RunnerVersionDeprecation -Repository $script:repo -Version '2.339.1' -Headers $script:headers
+            $result = Resolve-RunnerDeprecationStatus -Deprecation $deprecation -PinnedVersion '2.339.1' -Now $script:now -LeadDays 14
+
+            $result.available | Should -BeFalse
+            $result.status | Should -Be 'unavailable'
+            $result.overrideCooldown | Should -BeFalse
+            $result.driftEntry | Should -BeNullOrEmpty
+            $result.diagnostic | Should -Match '401'
+            $result.diagnostic | Should -Match 'administration:read'
         }
 
         It 'throws on a malformed non-null deprecation timestamp instead of masking it' {

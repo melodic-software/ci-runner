@@ -68,11 +68,18 @@ function Get-RunnerDeprecationErrorDetail {
         $isRateLimit = ($statusCode -eq 429) -or (
             $statusCode -eq 403 -and ($remaining -eq '0' -or -not [string]::IsNullOrWhiteSpace($retryAfter) -or $mentionsRateLimit)
         )
+        $isPermissionDenied = ($statusCode -eq 401) -or ($statusCode -eq 403 -and -not $isRateLimit)
         $isTransient = ($statusCode -ge 500 -and $statusCode -le 599) -or $isRateLimit
+        $isDegradable = $isTransient -or $isPermissionDenied
+        $diagnostic = if ($isPermissionDenied) {
+            "Runner deprecation check for $Version degraded (HTTP $statusCode; token lacks repository administration:read permission): $($exception.Message)"
+        } else {
+            "Runner deprecation check for $Version degraded (HTTP $statusCode): $($exception.Message)"
+        }
         return [pscustomobject]@{
-            isTransient = $isTransient
+            isDegradable = $isDegradable
             statusCode = $statusCode
-            diagnostic = "Runner deprecation check for $Version degraded (HTTP $statusCode): $($exception.Message)"
+            diagnostic = $diagnostic
         }
     }
 
@@ -94,14 +101,14 @@ function Get-RunnerDeprecationErrorDetail {
 
     if ($isTransportFailure) {
         return [pscustomobject]@{
-            isTransient = $true
+            isDegradable = $true
             statusCode = $null
             diagnostic = "Runner deprecation check for $Version degraded (transport error): $($exception.Message)"
         }
     }
 
     return [pscustomobject]@{
-        isTransient = $false
+        isDegradable = $false
         statusCode = $null
         diagnostic = $null
     }
@@ -132,7 +139,7 @@ function Get-RunnerVersionDeprecation {
         $response = Invoke-RestMethod -Headers $Headers -Uri $uri
     } catch {
         $detail = Get-RunnerDeprecationErrorDetail -ErrorRecord $_ -Version $normalizedVersion
-        if ($detail.isTransient) {
+        if ($detail.isDegradable) {
             return [pscustomobject]@{
                 available = $false
                 version = $normalizedVersion

@@ -138,8 +138,8 @@ test("already-deprecated runner version emits critical hardFail drift with elaps
   assert.equal(result.driftEntry.ageDays, 10);
 });
 
-test("transient 5xx and rate-limit errors degrade gracefully with diagnostics while 404 fails closed", () => {
-  for (const [statusName, message, headers, expectedCode] of [
+test("transient 5xx, rate-limit, and permission errors degrade gracefully while 404 fails closed", () => {
+  for (const [statusName, message, headers, expectedPattern] of [
     ["ServiceUnavailable", "503 Service Unavailable", {}, /503/u],
     [
       "TooManyRequests",
@@ -153,6 +153,13 @@ test("transient 5xx and rate-limit errors degrade gracefully with diagnostics wh
       { "X-RateLimit-Remaining": "0" },
       /403/u,
     ],
+    [
+      "Forbidden",
+      "Resource not accessible by integration",
+      {},
+      /administration:read/u,
+    ],
+    ["Unauthorized", "Bad credentials", {}, /401.*administration:read/u],
   ]) {
     const run = invokeWithHttpError(statusName, message, headers);
     assert.equal(run.status, 0, run.stderr + run.stdout);
@@ -161,7 +168,7 @@ test("transient 5xx and rate-limit errors degrade gracefully with diagnostics wh
     assert.equal(parsed.status, "unavailable");
     assert.equal(parsed.overrideCooldown, false);
     assert.equal(parsed.driftEntry, null);
-    assert.match(parsed.diagnostic, expectedCode);
+    assert.match(parsed.diagnostic, expectedPattern);
   }
 
   const notFound = invokeWithHttpError("NotFound", "404 Not Found");
