@@ -176,9 +176,9 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
   assert.ok(
     block.includes(
       `    if: ${"$"}` +
-        "{{ !(github.event.pull_request.head.repo.full_name == github.repository && contains(',labeled:false,unlabeled:false,edited:false,', format(',{0}:{1},', github.event.action, github.event.changes.base != null))) && !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}",
+        "{{ !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',go,') }}",
     ),
-    "pr-run-checks-go's condition must combine the contract-only gate with the detect-changes go filter",
+    "pr-run-checks-go's condition must keep the detect-changes go filter",
   );
   assert.deepEqual(nestedMapping(block, "permissions"), { contents: "read" });
   assert.deepEqual(nestedMapping(block, "with"), { config: ".golangci.yml" });
@@ -275,7 +275,7 @@ test("ci-status is the stable gateway for every Go lane", () => {
   assert.ok(block.includes("    if: always()"));
 });
 
-test("ci-status fails closed on the report-ci-status contract and draft outputs", () => {
+test("ci-status uses read-only pure lane aggregation via report-ci-status", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const report = block.indexOf("        id: report");
   assert.notEqual(
@@ -288,18 +288,10 @@ test("ci-status fails closed on the report-ci-status contract and draft outputs"
     "      - name: Aggregate lane results",
     "the writer step keeps its name",
   );
-
-  const gate = block.indexOf(
-    `        if: ${"$"}` +
-      "{{ !cancelled() && (steps.report.outputs.contract != 'success' || steps.report.outputs.draft != 'success') }}",
-  );
+  assert.deepEqual(nestedMapping(block, "permissions"), { contents: "read" });
   assert.ok(
-    gate > report,
-    "a later step must fail the job on any contract or draft outcome but success",
-  );
-  assert.ok(
-    block.slice(gate).some((line) => line.trim() === "exit 1"),
-    "the gate step must exit 1",
+    !block.some((line) => line.includes("rerun-contract-only-siblings")),
+    "ci-status must not carry retired rerun-contract-only-siblings",
   );
 });
 
