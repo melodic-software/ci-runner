@@ -56,34 +56,27 @@ func (w *resourceEvidenceLogObserver) appendLine(content []byte) {
 func (w *resourceEvidenceLogObserver) completeLine() {
 	if !w.discardLine {
 		if evidence, ok := parseResourceEvidenceLogLine(w.line); ok {
-			evidence.Missing = append([]string(nil), evidence.Missing...)
 			w.evidence = &evidence
 		}
 	}
-	w.line = nil
+	w.line = w.line[:0]
 	w.discardLine = false
 }
 
-func (w *resourceEvidenceLogObserver) lastEvidence() *ResourceEvidence {
-	if w.evidence == nil {
-		return nil
-	}
-	copy := *w.evidence
-	copy.Missing = append([]string(nil), w.evidence.Missing...)
-	return &copy
-}
+func (w *resourceEvidenceLogObserver) lastEvidence() *ResourceEvidence { return w.evidence }
 
 func parseResourceEvidenceLogLine(line []byte) (ResourceEvidence, bool) {
 	line = bytes.TrimSuffix(line, []byte{'\r'})
-	if separator := bytes.IndexByte(line, ' '); separator > 0 {
+	marker := []byte(resourceEvidenceLogMarker)
+	if separator := bytes.IndexByte(line, ' '); separator > 0 && bytes.HasPrefix(line[separator+1:], marker) {
 		if _, err := time.Parse(time.RFC3339Nano, string(line[:separator])); err == nil {
 			line = line[separator+1:]
 		}
 	}
-	if !bytes.HasPrefix(line, []byte(resourceEvidenceLogMarker)) {
+	if !bytes.HasPrefix(line, marker) {
 		return ResourceEvidence{}, false
 	}
-	payload := line[len(resourceEvidenceLogMarker):]
+	payload := line[len(marker):]
 	evidence, err := ParseResourceEvidence(bytes.NewReader(payload))
 	return evidence, err == nil
 }

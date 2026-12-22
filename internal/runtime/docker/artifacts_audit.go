@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -91,12 +92,7 @@ func (s *FileArtifactSink) Audit(ctx context.Context, adopted []ArtifactMetadata
 }
 
 func (s *FileArtifactSink) PurgeUnreferencedNow(ctx context.Context, adopted []ArtifactMetadata, dryRun bool) (ArtifactPurgeResult, error) {
-	adoptedIDs, snapshot, err := s.indexAdopted(ctx, adopted)
-	if err != nil {
-		return ArtifactPurgeResult{DryRun: dryRun}, err
-	}
-	now := time.Now().UTC()
-	if err := s.reconcileStaleOpen(ctx, snapshot, adoptedIDs, now); err != nil {
+	if _, _, err := s.adoptInventory(ctx, adopted); err != nil {
 		return ArtifactPurgeResult{DryRun: dryRun}, err
 	}
 	catalog, err := s.loadCatalogStrict(ctx)
@@ -137,7 +133,7 @@ func (s *FileArtifactSink) purgeUnreferenced(ctx context.Context, catalog jobind
 				continue
 			}
 			if !dryRun {
-				if err := removeRegularArtifact(file.Path); err != nil {
+				if _, err := removeRegularArtifact(file.Path, "unreferenced"); err != nil {
 					return result, err
 				}
 			}
@@ -169,17 +165,12 @@ func (s *FileArtifactSink) buildAuditReport(input auditReportInput) (ArtifactAud
 	}
 
 	referenced, catalogPaths := buildReferencedFromCatalog(s.logDirectory, s.diagnosticDirectory, input.catalog)
-	mergeReferenced(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, input.adopted))
-	if journal, available, journalError := s.loadDropJournal(); available {
-		report.DropJournalAvailable = true
-		report.CompactionsDropped = journal.Entries
-		mergeReferenced(referenced, referencedFromDropJournal(journal))
-	} else if journalError != "" {
-		report.DropJournalAvailable = false
-		report.DropJournalError = journalError
-	} else {
-		report.DropJournalAvailable = true
-	}
+	maps.Copy(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, input.adopted))
+	journal, journalError := s.loadDropJournal()
+	report.DropJournalAvailable = journalError == ""
+	report.DropJournalError = journalError
+	report.CompactionsDropped = journal.Entries
+	maps.Copy(referenced, referencedFromDropJournal(journal))
 	if input.inventoryAvailable {
 		report.TombstonedAdopted = findTombstonedAdopted(input.catalog, input.adopted)
 	}
@@ -194,17 +185,10 @@ func (s *FileArtifactSink) buildAuditReport(input auditReportInput) (ArtifactAud
 
 	for _, path := range catalogPaths {
 		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			report.ReferencedMissing = append(report.ReferencedMissing, ArtifactAuditFile{
-				Path:           path,
-				Classification: ArtifactReferencedMissing,
-			})
-			continue
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return report, fmt.Errorf("inspect referenced artifact %q: %w", path, err)
 		}
-		if !info.Mode().IsRegular() {
+		if err != nil || !info.Mode().IsRegular() {
 			report.ReferencedMissing = append(report.ReferencedMissing, ArtifactAuditFile{
 				Path:           path,
 				Classification: ArtifactReferencedMissing,
@@ -231,16 +215,16 @@ func (s *FileArtifactSink) loadCatalogSoft(ctx context.Context) (jobindex.Catalo
 	return catalog, true, ""
 }
 
-func (s *FileArtifactSink) loadDropJournal() (jobindex.DropJournal, bool, string) {
+func (s *FileArtifactSink) loadDropJournal() (jobindex.DropJournal, string) {
 	provider, ok := s.jobs.(interface{ JobsStateDirectory() string })
 	if !ok {
-		return jobindex.DropJournal{}, false, ""
+		return jobindex.DropJournal{}, ""
 	}
 	journal, err := jobindex.LoadDropJournal(provider.JobsStateDirectory())
 	if err != nil {
-		return jobindex.DropJournal{}, false, err.Error()
+		return jobindex.DropJournal{}, err.Error()
 	}
-	return journal, true, ""
+	return journal, ""
 }
 
 func referencedFromDropJournal(journal jobindex.DropJournal) map[string]struct{} {
@@ -260,24 +244,16 @@ func buildReferencedFromCatalog(logDirectory, diagnosticDirectory string, catalo
 		if record.TombstonedAt != nil {
 			continue
 		}
-		if record.LogPath != "" {
-			if err := validateArtifactPath(logDirectory, record.LogPath); err == nil {
-				referenced[canonicalPath(record.LogPath)] = struct{}{}
-				catalogPaths = append(catalogPaths, record.LogPath)
-			}
+		resourcePath, err := jobindex.ResourceEvidencePath(record)
+		if err != nil {
+			resourcePath = ""
 		}
-		if record.DiagnosticPath != "" {
-			if err := validateArtifactPath(diagnosticDirectory, record.DiagnosticPath); err == nil {
-				referenced[canonicalPath(record.DiagnosticPath)] = struct{}{}
-				catalogPaths = append(catalogPaths, record.DiagnosticPath)
+		for _, artifact := range recordArtifacts(logDirectory, diagnosticDirectory, record, resourcePath) {
+			if artifact.path == "" || validateArtifactPath(artifact.root, artifact.path) != nil {
+				continue
 			}
-		}
-		resourcePath, resourcePathErr := jobindex.ResourceEvidencePath(record)
-		if resourcePathErr == nil && resourcePath != "" {
-			if err := validateArtifactPath(diagnosticDirectory, resourcePath); err == nil {
-				referenced[canonicalPath(resourcePath)] = struct{}{}
-				catalogPaths = append(catalogPaths, resourcePath)
-			}
+			referenced[canonicalPath(artifact.path)] = struct{}{}
+			catalogPaths = append(catalogPaths, artifact.path)
 		}
 	}
 	return referenced, catalogPaths
@@ -302,12 +278,6 @@ func buildReferencedFromInventory(logDirectory, diagnosticDirectory string, adop
 
 func degradedArtifactMetadata(containerID string) ArtifactMetadata {
 	return ArtifactMetadata{ContainerID: containerID}
-}
-
-func mergeReferenced(into map[string]struct{}, from map[string]struct{}) {
-	for path := range from {
-		into[path] = struct{}{}
-	}
 }
 
 func auditArtifactDirectory(root string, referenced map[string]struct{}, cutoff time.Time) (ArtifactAuditDirectory, error) {
@@ -375,21 +345,4 @@ func findTombstonedAdopted(catalog jobindex.Catalog, adopted []ArtifactMetadata)
 		}
 	}
 	return matches
-}
-
-func removeRegularArtifact(path string) error {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("refuse to remove non-regular artifact %q", path)
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove unreferenced artifact %q: %w", path, err)
-	}
-	return nil
 }

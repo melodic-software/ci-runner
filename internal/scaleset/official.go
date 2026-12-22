@@ -148,7 +148,7 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 	target.mu.Lock()
 	defer target.mu.Unlock()
 
-	now := c.currentTime()
+	now := c.now()
 	if previous != nil &&
 		target.session != nil &&
 		target.scaleSet != nil &&
@@ -228,7 +228,7 @@ func (c *OfficialClient) Ensure(ctx context.Context, definition Definition, prev
 	}
 	target.definition = definition
 	target.scaleSet = current
-	target.ensuredAt = c.currentTime()
+	target.ensuredAt = c.now()
 
 	c.mu.Lock()
 	for id, existing := range c.byScaleSet {
@@ -252,9 +252,7 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	if maxCapacity < 0 {
 		return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "poll", Err: errors.New("max capacity must not be negative")}
 	}
-	c.mu.RLock()
-	target := c.byScaleSet[identity.ScaleSetID]
-	c.mu.RUnlock()
+	target := c.targetByScaleSet(identity.ScaleSetID)
 	if target == nil {
 		return Statistics{}, &Error{Kind: ErrorNotFound, Operation: "poll", Err: errors.New("scale-set session is not initialized")}
 	}
@@ -280,14 +278,24 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 	if message.Statistics == nil {
 		return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "poll", Err: errors.New("message did not contain authoritative statistics")}
 	}
+	poolID := target.definition.TargetID
+	batch := JobEventBatch{
+		Started:   make([]JobStart, 0, len(message.JobStartedMessages)),
+		Completed: make([]JobCompletion, 0, len(message.JobCompletedMessages)),
+	}
 	startedJobIDs := make(map[string]struct{}, len(message.JobStartedMessages))
 	for _, started := range message.JobStartedMessages {
 		if started == nil || strings.TrimSpace(started.JobID) == "" {
 			return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "validate job-started event", Err: errors.New("job-started event is nil or missing its job ID")}
 		}
 		startedJobIDs[strings.TrimSpace(started.JobID)] = struct{}{}
+		batch.Started = append(batch.Started, JobStart{
+			PoolID:           poolID,
+			RunnerName:       started.RunnerName,
+			JobID:            started.JobID,
+			RunnerAssignedAt: started.RunnerAssignTime,
+		})
 	}
-	identifiedCompletions := make([]*actionsscale.JobCompleted, 0, len(message.JobCompletedMessages))
 	for _, completed := range message.JobCompletedMessages {
 		identified, validationErr := validateJobCompletion(completed)
 		if validationErr != nil {
@@ -298,61 +306,27 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 			if _, startedInBatch := startedJobIDs[jobID]; startedInBatch {
 				return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "validate job-completed event", Err: errors.New("anonymous completion conflicts with a job-started event in the same batch")}
 			}
-			if _, alreadyActive := c.activeRunnerForJob(target.definition.TargetID, jobID); alreadyActive {
+			if c.hasActiveJob(poolID, jobID) {
 				return Statistics{}, &Error{Kind: ErrorInvalid, Operation: "validate job-completed event", Err: errors.New("anonymous completion conflicts with an active runner job")}
 			}
 			continue
 		}
-		identifiedCompletions = append(identifiedCompletions, completed)
+		batch.Completed = append(batch.Completed, JobCompletion{
+			PoolID:           poolID,
+			RunnerName:       completed.RunnerName,
+			JobID:            completed.JobID,
+			Result:           completed.Result,
+			RunnerAssignedAt: completed.RunnerAssignTime,
+		})
 	}
-	if batchSink, ok := c.opts.Events.(BatchJobEventSink); ok && (len(message.JobStartedMessages) > 0 || len(identifiedCompletions) > 0) {
-		batch := JobEventBatch{
-			Started:   make([]JobStart, 0, len(message.JobStartedMessages)),
-			Completed: make([]JobCompletion, 0, len(identifiedCompletions)),
-		}
-		for _, started := range message.JobStartedMessages {
-			batch.Started = append(batch.Started, JobStart{
-				PoolID:           target.definition.TargetID,
-				RunnerName:       started.RunnerName,
-				JobID:            started.JobID,
-				RunnerAssignedAt: started.RunnerAssignTime,
-			})
-		}
-		for _, completed := range identifiedCompletions {
-			batch.Completed = append(batch.Completed, JobCompletion{
-				PoolID:           target.definition.TargetID,
-				RunnerName:       completed.RunnerName,
-				JobID:            completed.JobID,
-				Result:           completed.Result,
-				RunnerAssignedAt: completed.RunnerAssignTime,
-			})
-		}
-		if err := batchSink.RecordBatch(ctx, batch); err != nil {
-			return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job events", Err: err}
-		}
-	} else {
-		for _, started := range message.JobStartedMessages {
-			if err := c.opts.Events.JobStarted(ctx, target.definition.TargetID, started.RunnerName, started.JobID, started.RunnerAssignTime); err != nil {
-				return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job-started event", Err: err}
-			}
-		}
-		for _, completed := range identifiedCompletions {
-			if err := c.opts.Events.JobCompleted(ctx, JobCompletion{
-				PoolID:           target.definition.TargetID,
-				RunnerName:       completed.RunnerName,
-				JobID:            completed.JobID,
-				Result:           completed.Result,
-				RunnerAssignedAt: completed.RunnerAssignTime,
-			}); err != nil {
-				return Statistics{}, &Error{Kind: ErrorTransport, Operation: "persist job-completed event", Err: err}
-			}
-		}
+	if err := c.persistJobEvents(ctx, batch); err != nil {
+		return Statistics{}, err
 	}
-	for _, started := range message.JobStartedMessages {
-		c.setActiveJob(target.definition.TargetID, started.RunnerName, started.JobID)
+	for _, started := range batch.Started {
+		c.setActiveJob(started.PoolID, started.RunnerName, started.JobID)
 	}
-	for _, completed := range identifiedCompletions {
-		c.clearActiveJob(target.definition.TargetID, completed.RunnerName)
+	for _, completed := range batch.Completed {
+		c.clearActiveJob(completed.PoolID, completed.RunnerName)
 	}
 	err = target.session.DeleteMessage(context.WithoutCancel(ctx), message.MessageID)
 	if changed := target.checkSession(identity); changed != nil {
@@ -370,10 +344,10 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 		if !started.RunnerAssignTime.IsZero() && jobStartObservedAt.After(started.RunnerAssignTime) {
 			visibilityLag = jobStartObservedAt.Sub(started.RunnerAssignTime)
 		}
-		c.opts.Observer.ObserveJobStarted(ctx, target.definition.TargetID, visibilityLag)
+		c.opts.Observer.ObserveJobStarted(ctx, poolID, visibilityLag)
 	}
 	for _, completed := range message.JobCompletedMessages {
-		c.opts.Observer.ObserveJobCompleted(ctx, target.definition.TargetID, completed.Result, completed.RunnerID > 0)
+		c.opts.Observer.ObserveJobCompleted(ctx, poolID, completed.Result, completed.RunnerID > 0)
 	}
 	if len(message.JobAvailableMessages) > 0 {
 		requestIDs := make([]int64, 0, len(message.JobAvailableMessages))
@@ -389,6 +363,26 @@ func (c *OfficialClient) Statistics(ctx context.Context, identity Identity, maxC
 		}
 	}
 	return Statistics{TotalAssignedJobs: target.statistics.TotalAssignedJobs}, nil
+}
+
+func (c *OfficialClient) persistJobEvents(ctx context.Context, batch JobEventBatch) error {
+	if batchSink, ok := c.opts.Events.(BatchJobEventSink); ok && (len(batch.Started) > 0 || len(batch.Completed) > 0) {
+		if err := batchSink.RecordBatch(ctx, batch); err != nil {
+			return &Error{Kind: ErrorTransport, Operation: "persist job events", Err: err}
+		}
+		return nil
+	}
+	for _, started := range batch.Started {
+		if err := c.opts.Events.JobStarted(ctx, started.PoolID, started.RunnerName, started.JobID, started.RunnerAssignedAt); err != nil {
+			return &Error{Kind: ErrorTransport, Operation: "persist job-started event", Err: err}
+		}
+	}
+	for _, completed := range batch.Completed {
+		if err := c.opts.Events.JobCompleted(ctx, completed); err != nil {
+			return &Error{Kind: ErrorTransport, Operation: "persist job-completed event", Err: err}
+		}
+	}
+	return nil
 }
 
 func validateJobCompletion(completed *actionsscale.JobCompleted) (bool, error) {
@@ -421,9 +415,7 @@ func (c *OfficialClient) CreateJITConfig(ctx context.Context, identity Identity,
 	if runnerName == "" {
 		return JITConfig{}, &Error{Kind: ErrorInvalid, Operation: "create JIT configuration", Err: errors.New("runner name is required")}
 	}
-	c.mu.RLock()
-	target := c.byScaleSet[identity.ScaleSetID]
-	c.mu.RUnlock()
+	target := c.targetByScaleSet(identity.ScaleSetID)
 	if target == nil {
 		return JITConfig{}, &Error{Kind: ErrorNotFound, Operation: "create JIT configuration", Err: errors.New("scale set is not initialized")}
 	}
@@ -446,9 +438,7 @@ func (c *OfficialClient) RunnerRegistered(ctx context.Context, poolID string, ru
 	if poolID == "" || runnerID <= 0 || runnerID > math.MaxInt || runnerName == "" {
 		return false, &Error{Kind: ErrorInvalid, Operation: "get runner", Err: errors.New("pool ID, positive runner ID, and runner name are required")}
 	}
-	c.mu.RLock()
-	target := c.targets[poolID]
-	c.mu.RUnlock()
+	target := c.targetByPool(poolID)
 	if target == nil {
 		return false, &Error{Kind: ErrorNotFound, Operation: "get runner", Err: errors.New("scale-set target is not initialized")}
 	}
@@ -474,9 +464,7 @@ func (c *OfficialClient) RemoveRunner(ctx context.Context, poolID string, runner
 	if poolID == "" || runnerID <= 0 {
 		return &Error{Kind: ErrorInvalid, Operation: "remove runner", Err: errors.New("pool ID and positive runner ID are required")}
 	}
-	c.mu.RLock()
-	target := c.targets[poolID]
-	c.mu.RUnlock()
+	target := c.targetByPool(poolID)
 	if target == nil {
 		return &Error{Kind: ErrorNotFound, Operation: "remove runner", Err: errors.New("scale-set target is not initialized")}
 	}
@@ -515,9 +503,7 @@ func (c *OfficialClient) Close(ctx context.Context) error {
 }
 
 func (c *OfficialClient) DeleteScaleSet(ctx context.Context, scaleSetID int64) error {
-	c.mu.RLock()
-	target := c.byScaleSet[scaleSetID]
-	c.mu.RUnlock()
+	target := c.targetByScaleSet(scaleSetID)
 	if target == nil {
 		return &Error{Kind: ErrorNotFound, Operation: "uninstall", Err: errors.New("scale set is not initialized")}
 	}
@@ -534,11 +520,16 @@ func (c *OfficialClient) DeleteScaleSet(ctx context.Context, scaleSetID int64) e
 	return nil
 }
 
-func (c *OfficialClient) currentTime() time.Time {
-	if c.now != nil {
-		return c.now()
-	}
-	return time.Now()
+func (c *OfficialClient) targetByScaleSet(scaleSetID int64) *officialTarget {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.byScaleSet[scaleSetID]
+}
+
+func (c *OfficialClient) targetByPool(poolID string) *officialTarget {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.targets[poolID]
 }
 
 func sameDefinition(left, right Definition) bool {
@@ -554,9 +545,7 @@ func sameDefinition(left, right Definition) bool {
 }
 
 func (c *OfficialClient) targetClient(ctx context.Context, definition Definition) (*officialTarget, error) {
-	c.mu.RLock()
-	target := c.targets[definition.TargetID]
-	c.mu.RUnlock()
+	target := c.targetByPool(definition.TargetID)
 	if target != nil {
 		if target.definition.URL != definition.URL || target.definition.ClientID != definition.ClientID || target.definition.InstallationID != definition.InstallationID || target.definition.SecretID != definition.SecretID {
 			return nil, errors.New("immutable target authentication fields changed while controller is running")
@@ -597,15 +586,15 @@ func (c *OfficialClient) clearActiveJob(poolID, runnerName string) {
 	delete(c.activeJobs[poolID], runnerName)
 }
 
-func (c *OfficialClient) activeRunnerForJob(poolID, jobID string) (string, bool) {
+func (c *OfficialClient) hasActiveJob(poolID, jobID string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for runnerName, activeJobID := range c.activeJobs[poolID] {
+	for _, activeJobID := range c.activeJobs[poolID] {
 		if activeJobID == jobID {
-			return runnerName, true
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 func validateDefinition(definition Definition) error {
