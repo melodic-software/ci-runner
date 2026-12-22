@@ -50,6 +50,7 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		writeln(a.errOut, "WARNING: --include-elevated may open an Administrator UAC prompt while verifying BitLocker; continue only when that prompt is expected.")
 	}
 	checks := []DoctorCheck{{Name: "configuration", Healthy: true, Detail: "strict configuration loaded and validated"}}
+	checks = append(checks, poolMemorySwapChecks(a.dependencies.Config)...)
 
 	desired, desiredErr := a.dependencies.Store.LoadDesired(ctx)
 	desiredValid := false
@@ -245,7 +246,44 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-const listenerAcknowledgementConvergenceLegs = 2
+const (
+	listenerAcknowledgementConvergenceLegs = 2
+	lowMemoryZeroSwapLimit                 = config.ByteSize(2 << 30)
+)
+
+func poolMemorySwapChecks(cfg config.Config) []DoctorCheck {
+	var checks []DoctorCheck
+	for _, target := range cfg.GitHub.Targets {
+		worker := target.EffectiveWorker(cfg.Resources.Worker)
+		if worker.Memory == 0 || worker.Memory > lowMemoryZeroSwapLimit || worker.MemorySwap != worker.Memory {
+			continue
+		}
+		checks = append(checks, DoctorCheck{
+			Name:     "pool-memory-swap/" + target.ID,
+			Healthy:  false,
+			Advisory: true,
+			Detail: fmt.Sprintf(
+				"memory=%s memorySwap=%s (0 swap headroom on <= 2GiB limit); raise memory above 2GiB or configure memorySwap > memory to reduce cgroup OOM kills",
+				formatByteSize(worker.Memory),
+				formatByteSize(worker.MemorySwap),
+			),
+		})
+	}
+	return checks
+}
+
+func formatByteSize(size config.ByteSize) string {
+	switch {
+	case size > 0 && size%(1<<30) == 0:
+		return fmt.Sprintf("%dGiB", size/(1<<30))
+	case size > 0 && size%(1<<20) == 0:
+		return fmt.Sprintf("%dMiB", size/(1<<20))
+	case size > 0 && size%(1<<10) == 0:
+		return fmt.Sprintf("%dKiB", size/(1<<10))
+	default:
+		return fmt.Sprintf("%dB", size)
+	}
+}
 
 func listenerAcknowledgementGrace(cfg config.Config) time.Duration {
 	return saturatingFreshnessDuration(
