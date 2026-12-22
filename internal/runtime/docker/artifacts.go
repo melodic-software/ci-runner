@@ -24,6 +24,7 @@ var ErrArtifactTooLarge = errors.New("worker artifact exceeds configured size li
 const (
 	truncationMarker        = "\n[ci-runner: worker output truncated at configured diagnostics.maxFileSize]\n"
 	failedCleanupRetryDelay = 15 * time.Minute
+	tombstoneRetention      = 24 * time.Hour
 )
 
 type ArtifactMetadata struct {
@@ -508,7 +509,7 @@ func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetada
 	})
 
 	cleanupErrors = append(cleanupErrors, s.runArtifactSweeps(ctx, referenced, candidates, now))
-	if _, err := s.jobs.PruneTombstones(ctx, now.Add(-s.policy.Retention)); err != nil {
+	if _, err := s.jobs.PruneTombstones(ctx, now.Add(-min(s.policy.Retention, tombstoneRetention))); err != nil {
 		cleanupErrors = append(cleanupErrors, fmt.Errorf("compact expired artifact tombstones: %w", err))
 	}
 	return errors.Join(cleanupErrors...)
