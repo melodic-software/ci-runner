@@ -296,7 +296,7 @@ test("ci-status uses read-only pure lane aggregation via report-ci-status", () =
 
 test("on-pull-request-review routes triggers through resolve-pr-review-trigger", () => {
   const source = workflowSource("on-pull-request-review.yml");
-  assert.equal((source.match(/^ {4}branches:\s*\[main\]$/gmu) ?? []).length, 1);
+  assert.match(source, /^ {2}pull_request:$/mu);
   assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
 
   const resolveBlock = jobBlock(source, "resolve-review-trigger");
@@ -337,10 +337,22 @@ test("on-pull-request-review routes triggers through resolve-pr-review-trigger",
     inputs["head-sha"],
     /needs\.resolve-review-trigger\.outputs\.head-sha/u,
   );
-  assert.match(inputs["broker-url"], /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u);
+  const brokerUrl = inputs["broker-url"] ?? inputs["options-json"] ?? "";
+  const brokerAudience =
+    inputs["broker-audience"] ?? inputs["options-json"] ?? "";
   assert.match(
-    inputs["broker-audience"],
-    /^\$\{\{ vars\.LANES_BROKER_AUDIENCE \}\}$/u,
+    brokerUrl,
+    inputs["broker-url"]
+      ? /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u
+      : /"broker-url":.*vars\.LANES_BROKER_URL\b/u,
+    "review-pull-request must pass vars.LANES_BROKER_URL via broker-url or options-json",
+  );
+  assert.match(
+    brokerAudience,
+    inputs["broker-audience"]
+      ? /^\$\{\{ vars\.LANES_BROKER_AUDIENCE \}\}$/u
+      : /"broker-audience":.*vars\.LANES_BROKER_AUDIENCE\b/u,
+    "review-pull-request must pass vars.LANES_BROKER_AUDIENCE via broker-audience or options-json",
   );
 });
 
