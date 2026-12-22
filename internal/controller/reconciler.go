@@ -86,6 +86,8 @@ type Reconciler struct {
 	finalAdmissionAttempt bool
 	lastResourceGate      model.ResourceGateState
 	lastPowerGate         model.PowerGateState
+	observedStateSeen     bool
+	savedGatesUnread      bool
 
 	registrationCheckCursor uint64
 
@@ -333,6 +335,8 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		}
 	}
 	r.lastResourceGate, r.lastPowerGate = previous.ResourceGate, previous.PowerGate
+	r.observedStateSeen = r.observedStateSeen || !observedTransientLoadErr
+	r.savedGatesUnread = !r.observedStateSeen
 
 	var operationErrors []error
 	var operationProblems []model.Problem
@@ -1757,6 +1761,10 @@ func (r *Reconciler) persistObserved(ctx context.Context, observed model.Observe
 
 func (r *Reconciler) saveObservation(ctx context.Context, observed model.ObservedState, closing bool) error {
 	r.lastResourceGate, r.lastPowerGate = observed.ResourceGate, observed.PowerGate
+	if r.savedGatesUnread {
+		r.heartbeat.Store(observed.HeartbeatAt.UnixNano())
+		return nil
+	}
 	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), ObservedPersistTimeout)
 	defer cancel()
 	err := r.deps.State.SaveObserved(persistContext, observed)

@@ -3,6 +3,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -342,5 +344,63 @@ func TestUnreadableObservedStateKeepsGateHistory(t *testing.T) {
 		if since := result.Observed.PowerGate.ACSince; since == nil || !since.Equal(acSince) {
 			t.Fatalf("unreadable=%v: AC power since %v, want %s", unreadable, since, acSince)
 		}
+	}
+}
+
+func TestFirstObservedStateReadFailureKeepsTheSavedGates(t *testing.T) {
+	t.Parallel()
+	for _, unreadableSteps := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d unreadable", unreadableSteps), func(t *testing.T) {
+			t.Parallel()
+			harness := newHarness(t, model.ModeEnabled)
+			harness.controller.config.Power.Policy = config.PowerACOnly
+			betweenResumeAndBlock := healthyReading
+			betweenResumeAndBlock.CPUUtilizationPercent = 74
+			harness.controller.deps.Resources = staticResources{snapshot: betweenResumeAndBlock}
+			acSince := harness.now.Add(-time.Hour)
+			closure := model.ResourceGateState{Blocked: true, Reason: model.ResourceGateReasonCPU}
+			if err := harness.store.SaveObserved(t.Context(), model.ObservedState{
+				SchemaVersion: 1, Phase: model.PhaseResourceConstrained, HeartbeatAt: harness.now,
+				ResourceGate: closure, PowerGate: model.PowerGateState{ACSince: &acSince},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			store := &flakyObservedStore{Store: harness.store, fail: true}
+			harness.controller.deps.State = store
+
+			for range unreadableSteps {
+				result, err := harness.controller.Step(t.Context())
+				if err == nil {
+					t.Fatal("the read failure was not reported")
+				}
+				assertProblemCode(t, result.Observed.Problems, "observed-state-error")
+				if harness.controller.heartbeat.Load() < harness.now.UnixNano() {
+					t.Error("a completed step did not count as a heartbeat")
+				}
+				saved, err := harness.store.LoadObserved(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if since := saved.PowerGate.ACSince; saved.ResourceGate != closure || since == nil || !since.Equal(acSince) {
+					t.Fatalf("saved gates = %#v %#v, want them untouched while unread", saved.ResourceGate, saved.PowerGate)
+				}
+			}
+			store.setFail(false)
+			for range 2 {
+				result, err := harness.controller.Step(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Observed.Phase != model.PhaseResourceConstrained || result.Observed.ResourceGate != closure {
+					t.Fatalf("phase=%s gate=%#v, want the CPU closure still in force", result.Observed.Phase, result.Observed.ResourceGate)
+				}
+				if saved, err := harness.store.LoadObserved(t.Context()); err != nil || !saved.HeartbeatAt.Equal(result.Observed.HeartbeatAt) {
+					t.Fatalf("saved heartbeat = %s err=%v, want saving resumed at %s", saved.HeartbeatAt, err, result.Observed.HeartbeatAt)
+				}
+			}
+			if offered, starts := offeredCapacities(harness), harness.runtime.startCount(); slices.Max(offered) != 0 || starts != 0 {
+				t.Fatalf("offered capacities = %v starts = %d, want no new work", offered, starts)
+			}
+		})
 	}
 }
