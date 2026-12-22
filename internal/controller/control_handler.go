@@ -155,9 +155,7 @@ func (h *ControlHandler) forceStopAllowed(ctx context.Context) error {
 func toControlForceStopTargets(targets []ForceStopTarget) []control.ForceStopTarget {
 	result := make([]control.ForceStopTarget, 0, len(targets))
 	for _, target := range targets {
-		result = append(result, control.ForceStopTarget{
-			WorkerID: target.WorkerID, PoolID: target.PoolID, Name: target.Name, State: target.State, JobID: target.JobID,
-		})
+		result = append(result, control.ForceStopTarget(target))
 	}
 	return result
 }
@@ -165,9 +163,7 @@ func toControlForceStopTargets(targets []ForceStopTarget) []control.ForceStopTar
 func fromControlForceStopTargets(targets []control.ForceStopTarget) []ForceStopTarget {
 	result := make([]ForceStopTarget, 0, len(targets))
 	for _, target := range targets {
-		result = append(result, ForceStopTarget{
-			WorkerID: target.WorkerID, PoolID: target.PoolID, Name: target.Name, State: target.State, JobID: target.JobID,
-		})
+		result = append(result, ForceStopTarget(target))
 	}
 	return result
 }
