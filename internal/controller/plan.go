@@ -35,7 +35,10 @@ type PlanInput struct {
 	Workers            []model.Worker
 	Resources          model.ResourceSnapshot
 	Power              model.PowerSnapshot
-	Desktop            model.DesktopStatus
+	// PowerUnreadable means Power holds no reading, so the previous power gate
+	// is kept. The caller also sets NewWorkBlocked.
+	PowerUnreadable bool
+	Desktop         model.DesktopStatus
 	// EngineMemoryTotalBytes is the probed total memory of the VM backing the
 	// Docker engine (WSL2 on Windows), or zero when unknown. It only
 	// cross-checks a configured WorkerMemoryBudget: a budget larger than the
@@ -172,6 +175,9 @@ func BuildPlan(input PlanInput) Plan {
 		input.Config.Power,
 		input.Now,
 	)
+	if input.PowerUnreadable {
+		plan.PowerGate = input.Previous.PowerGate
+	}
 
 	workersByPool := make(map[string][]model.Worker, len(input.Config.GitHub.Targets))
 	targetIDs := make(map[string]struct{}, len(input.Config.GitHub.Targets))
@@ -238,6 +244,9 @@ func BuildPlan(input PlanInput) Plan {
 	if !powerAllowed {
 		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
 		plan.Phase = model.PhasePowerSuspended
+		if input.PowerUnreadable {
+			plan.Phase = model.PhaseDegraded
+		}
 		return plan
 	}
 	if !input.Desktop.DesktopRunning || !input.Desktop.EngineReachable {

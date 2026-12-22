@@ -691,6 +691,29 @@ func TestRetirementBlockedPlanKeepsSurplusIdleWorkersInService(t *testing.T) {
 	}
 }
 
+func TestUnreadablePowerKeepsTheACWindowAndStartsNothingNew(t *testing.T) {
+	t.Parallel()
+	for _, desktopRunning := range []bool{true, false} {
+		t.Run(fmt.Sprintf("desktop running %t", desktopRunning), func(t *testing.T) {
+			t.Parallel()
+			input := healthyInput()
+			input.Config.Power.Policy = config.PowerACOnly
+			acSince := input.Now.Add(-time.Hour)
+			input.Previous.PowerGate.ACSince = &acSince
+			input.Power, input.PowerUnreadable, input.NewWorkBlocked = model.PowerSnapshot{}, true, true
+			input.Desktop = model.DesktopStatus{DesktopRunning: desktopRunning, EngineReachable: desktopRunning}
+
+			plan := BuildPlan(input)
+			if since := plan.PowerGate.ACSince; since == nil || !since.Equal(acSince) {
+				t.Errorf("AC power since %v, want %s", since, acSince)
+			}
+			if plan.Phase != model.PhaseDegraded || plan.AdvertisedCapacity["org"] != 0 || len(plan.Start) != 0 || plan.StartDesktop {
+				t.Errorf("phase=%s capacity=%v starts=%v desktop=%t, want degraded and idle", plan.Phase, plan.AdvertisedCapacity, plan.Start, plan.StartDesktop)
+			}
+		})
+	}
+}
+
 func TestResourceGateStateLegacyJSONBackwardCompatibility(t *testing.T) {
 	t.Parallel()
 	var state model.ResourceGateState

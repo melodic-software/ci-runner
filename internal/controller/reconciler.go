@@ -371,6 +371,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	power, powerErr := r.deps.Power.Snapshot(ctx)
 	if powerErr != nil {
 		observationFailed = true
+		power = model.PowerSnapshot{}
 		record("power-monitor-error", "power observation failed; new work is blocked", "", true, powerErr)
 	}
 	watchContext, stopWatch := context.WithCancel(ctx)
@@ -527,7 +528,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	provisional := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: beforePoll, CapacityHysteresis: pending, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, PowerUnreadable: powerErr != nil, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	r.noteResourceGate(ctx, provisional.ResourceGate, resources, now)
 	pollPlan := provisional
@@ -921,7 +922,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	plan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, PowerUnreadable: powerErr != nil, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	alignAdvertisedCapacity(plan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if recoveryOnly {
@@ -1125,7 +1126,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	postPlan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, PowerUnreadable: powerErr != nil, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	alignAdvertisedCapacity(postPlan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if superseded(ctx) {

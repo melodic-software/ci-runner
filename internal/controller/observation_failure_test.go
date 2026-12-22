@@ -404,3 +404,43 @@ func TestFirstObservedStateReadFailureKeepsTheSavedGates(t *testing.T) {
 		})
 	}
 }
+
+func TestPowerReadFailureKeepsTheStableACWindow(t *testing.T) {
+	t.Parallel()
+	harness := newHarness(t, model.ModeEnabled)
+	harness.controller.config.Power.Policy = config.PowerACOnly
+	acSince := harness.now.Add(-time.Hour)
+	if err := harness.store.SaveObserved(t.Context(), model.ObservedState{
+		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: harness.now, PowerGate: model.PowerGateState{ACSince: &acSince},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	connected := model.PowerSnapshot{ACConnected: true, ObservedAt: harness.now}
+	steps := []struct {
+		power     staticPower
+		offered   int
+		phase     model.Phase
+		suspended bool
+	}{
+		{power: staticPower{snapshot: connected}, offered: 3, phase: model.PhaseReady},
+		{power: staticPower{err: errors.New("power status unreadable for the test")}, offered: 0, phase: model.PhaseDegraded},
+		{power: staticPower{snapshot: connected}, offered: 3, phase: model.PhaseReady},
+		{power: staticPower{}, offered: 0, phase: model.PhasePowerSuspended, suspended: true},
+	}
+	for index, step := range steps {
+		harness.controller.deps.Power = step.power
+		result, err := harness.controller.Step(t.Context())
+		if (err != nil) != (step.power.err != nil) {
+			t.Fatalf("step %d: error = %v", index, err)
+		}
+		if result.Observed.Phase != step.phase || (result.Plan.Phase == model.PhasePowerSuspended) != step.suspended {
+			t.Errorf("step %d: phase=%s plan=%s, want %s", index, result.Observed.Phase, result.Plan.Phase, step.phase)
+		}
+		if since := result.Observed.PowerGate.ACSince; !step.suspended && (since == nil || !since.Equal(acSince)) {
+			t.Errorf("step %d: AC power since %v, want %s", index, since, acSince)
+		}
+		if offered := offeredCapacities(harness); len(offered) != index+1 || offered[index] != step.offered {
+			t.Fatalf("step %d: offered capacities = %v, want %d", index, offered, step.offered)
+		}
+	}
+}
