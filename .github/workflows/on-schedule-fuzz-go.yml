@@ -16,7 +16,6 @@ jobs:
   fuzz-go:
     name: Fuzz Go
     runs-on: ubuntu-24.04-arm
-    cache-mode: read
     timeout-minutes: 15
     steps:
       - name: Check out

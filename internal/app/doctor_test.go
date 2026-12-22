@@ -768,6 +768,162 @@ func TestDoctorMissingDesiredStateSaysRebootDoesNotEnable(t *testing.T) {
 	}
 }
 
+func TestDoctorWarnsOnLowMemoryZeroSwapPoolsWithoutDegradingExitCode(t *testing.T) {
+	t.Parallel()
+	const (
+		twoGiB   = config.ByteSize(2 << 30)
+		threeGiB = config.ByteSize(3 << 30)
+		fourGiB  = config.ByteSize(4 << 30)
+		midMiB   = config.ByteSize(1536 << 20)
+	)
+	twoGiBOverride := twoGiB
+	threeGiBOverride := threeGiB
+	fourGiBOverride := fourGiB
+	midMiBOverride := midMiB
+
+	for _, tc := range []struct {
+		name           string
+		defaults       config.Worker
+		targets        []config.Target
+		wantWarnPools  map[string]string
+		wantCleanPools []string
+	}{
+		{
+			name:          "inherited-2gib-zero-swap",
+			defaults:      config.Worker{Memory: twoGiB, MemorySwap: twoGiB},
+			targets:       []config.Target{{ID: "organization"}},
+			wantWarnPools: map[string]string{"organization": "memory=2GiB memorySwap=2GiB"},
+		},
+		{
+			name:          "sub-2gib-zero-swap",
+			defaults:      config.Worker{Memory: fourGiB, MemorySwap: fourGiB},
+			targets:       []config.Target{{ID: "small", Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &midMiBOverride, MemorySwap: &midMiBOverride}}}},
+			wantWarnPools: map[string]string{"small": "memory=1536MiB memorySwap=1536MiB"},
+		},
+		{
+			name:     "mixed-global-and-overrides",
+			defaults: config.Worker{Memory: twoGiB, MemorySwap: twoGiB},
+			targets: []config.Target{
+				{ID: "default-pool"},
+				{ID: "review-pool", Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &fourGiBOverride, MemorySwap: &fourGiBOverride}}},
+				{ID: "swap-headroom", Resources: config.TargetResources{Worker: &config.WorkerOverrides{MemorySwap: &threeGiBOverride}}},
+			},
+			wantWarnPools:  map[string]string{"default-pool": "memory=2GiB memorySwap=2GiB"},
+			wantCleanPools: []string{"review-pool", "swap-headroom"},
+		},
+		{
+			name:     "global-4gib-with-2gib-override",
+			defaults: config.Worker{Memory: fourGiB, MemorySwap: fourGiB},
+			targets: []config.Target{
+				{ID: "large-pool"},
+				{ID: "tight-pool", Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &twoGiBOverride, MemorySwap: &twoGiBOverride}}},
+			},
+			wantWarnPools:  map[string]string{"tight-pool": "memory=2GiB memorySwap=2GiB"},
+			wantCleanPools: []string{"large-pool"},
+		},
+		{
+			name:           "above-2gib-boundary-zero-swap-is-clean",
+			defaults:       config.Worker{Memory: twoGiB + 1, MemorySwap: twoGiB + 1},
+			targets:        []config.Target{{ID: "just-over"}},
+			wantCleanPools: []string{"just-over"},
+		},
+		{
+			name:           "2gib-with-swap-headroom-is-clean",
+			defaults:       config.Worker{Memory: twoGiB, MemorySwap: threeGiB},
+			targets:        []config.Target{{ID: "with-swap"}},
+			wantCleanPools: []string{"with-swap"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+			cfg := doctorTestConfig()
+			cfg.Resources.Worker = tc.defaults
+			cfg.GitHub.Targets = tc.targets
+			observed := healthyDoctorObserved(now, model.PhaseDisabled)
+			observed.Pools = make([]model.PoolObservation, 0, len(tc.targets))
+			for _, target := range tc.targets {
+				observed.Pools = append(observed.Pools, model.PoolObservation{
+					ID: target.ID, ScaleSetID: 42, ListenerID: "listener", CapacityAcknowledged: true, UpdatedAt: now,
+				})
+			}
+
+			runDoctor := func(extraArgs ...string) (int, string) {
+				store := state.NewMemoryStore()
+				_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
+				_ = store.SaveObserved(context.Background(), observed)
+				application, out, _ := newTestApplication(t, "", store, nil)
+				application.dependencies.Config = cfg
+				application.dependencies.Now = func() time.Time { return now }
+				application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
+				application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+				application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+				args := append([]string{"host", "doctor"}, extraArgs...)
+				return application.Run(context.Background(), args), out.String()
+			}
+
+			code, textOut := runDoctor()
+			if code != ExitOK {
+				t.Fatalf("text doctor exit code = %d, want %d; output:\n%s", code, ExitOK, textOut)
+			}
+			for poolID, wantFragment := range tc.wantWarnPools {
+				wantPrefix := "[WARN] pool-memory-swap/" + poolID + ": "
+				if !strings.Contains(textOut, wantPrefix) || !strings.Contains(textOut, wantFragment) {
+					t.Fatalf("doctor output missing %q with %q:\n%s", wantPrefix, wantFragment, textOut)
+				}
+			}
+			for _, poolID := range tc.wantCleanPools {
+				if strings.Contains(textOut, "pool-memory-swap/"+poolID) {
+					t.Fatalf("doctor unexpectedly warned on healthy pool %q:\n%s", poolID, textOut)
+				}
+			}
+
+			jsonCode, jsonOut := runDoctor("--json")
+			if jsonCode != ExitOK {
+				t.Fatalf("json doctor exit code = %d, want %d; output:\n%s", jsonCode, ExitOK, jsonOut)
+			}
+			var result struct {
+				Checks []DoctorCheck `json:"checks"`
+			}
+			if err := json.Unmarshal([]byte(jsonOut), &result); err != nil {
+				t.Fatalf("decode doctor JSON: %v\n%s", err, jsonOut)
+			}
+			for poolID, wantFragment := range tc.wantWarnPools {
+				check := doctorCheckNamed(t, result.Checks, "pool-memory-swap/"+poolID)
+				if !check.Advisory || check.Healthy || check.Skipped || !strings.Contains(check.Detail, wantFragment) {
+					t.Fatalf("pool-memory-swap/%s = %#v, want unhealthy advisory containing %q", poolID, check, wantFragment)
+				}
+			}
+			for _, poolID := range tc.wantCleanPools {
+				for _, check := range result.Checks {
+					if check.Name == "pool-memory-swap/"+poolID {
+						t.Fatalf("JSON doctor unexpectedly included %#v for healthy pool %q", check, poolID)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFormatByteSize(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		size config.ByteSize
+		want string
+	}{
+		{0, "0B"},
+		{512, "512B"},
+		{1 << 10, "1KiB"},
+		{1536 << 20, "1536MiB"},
+		{2 << 30, "2GiB"},
+		{(2 << 30) + 1, "2147483649B"},
+	} {
+		if got := formatByteSize(tc.size); got != tc.want {
+			t.Fatalf("formatByteSize(%d) = %q, want %q", tc.size, got, tc.want)
+		}
+	}
+}
+
 func doctorTestConfig() config.Config {
 	return config.Config{
 		Controller: config.Controller{

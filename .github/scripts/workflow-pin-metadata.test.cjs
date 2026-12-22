@@ -402,7 +402,7 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
   }
 });
 
-test("PR and scheduled workflows restrict Actions cache writes to main non-PR runs", () => {
+test("PR and scheduled workflows restrict BuildKit cache writes to main and allow arm64 Go cache writes", () => {
   const prChecks = workflowSource("pr-require-checks.yml");
 
   const workerBuild = jobBlock(prChecks, "build-worker-image").join("\n");
@@ -421,11 +421,13 @@ test("PR and scheduled workflows restrict Actions cache writes to main non-PR ru
   assert.doesNotMatch(policyContracts, /actions\/setup-go/u);
 
   const crossBuild = jobBlock(prChecks, "build-go-windows").join("\n");
-  assert.match(crossBuild, /^ {4}cache-mode: read$/mu);
+  assert.doesNotMatch(crossBuild, /^ {4}cache-mode:\s*(?:none|read)$/mu);
+  assert.match(crossBuild, /^ {10}cache: true$/mu);
 
   const fuzz = jobBlock(
     workflowSource("on-schedule-fuzz-go.yml"),
     "fuzz-go",
   ).join("\n");
-  assert.match(fuzz, /^ {4}cache-mode: read$/mu);
+  assert.doesNotMatch(fuzz, /^ {4}cache-mode:\s*(?:none|read)$/mu);
+  assert.match(fuzz, /^ {10}cache: true$/mu);
 });
