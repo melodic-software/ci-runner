@@ -2,7 +2,6 @@ name: On Pull Request Review
 
 on:
   pull_request:
-    branches: [main]
     types: [opened, synchronize, ready_for_review, reopened, unlabeled]
   workflow_dispatch:
     inputs:
@@ -11,10 +10,10 @@ on:
         required: true
         type: string
       head-sha:
-        description: Optional 40-hex head commit SHA to review (defaults to the PR's current head SHA).
+        description: Optional 40-hex commit SHA under review; defaults to current PR head.
         required: false
         type: string
-        default: ''
+        default: ""
       stage:
         description: Review stage selector (all, code-review, security-review, spec-verify).
         required: false
@@ -22,15 +21,14 @@ on:
         options: [all, code-review, security-review, spec-verify]
         default: all
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   verify-trigger:
     name: Verify Trigger
     if: >-
       github.event_name == 'workflow_dispatch'
-      && github.ref == 'refs/heads/main'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       && vars.AUTOMATION_LANES_ENABLED == 'true'
       && vars.AUTOMATION_LANES_REPO_ENABLED == 'true'
     permissions:
@@ -40,7 +38,7 @@ jobs:
     cache-mode: none
     uses: melodic-software/ci-workflows/.github/workflows/verify-trigger.yml@main
     with:
-      runner: ubuntu-24.04
+      runner: ubuntu-slim
 
   resolve-review-trigger:
     name: Resolve Review Trigger
@@ -75,7 +73,7 @@ jobs:
     name: Review Pull Request
     needs: [verify-trigger, resolve-review-trigger]
     concurrency:
-      group: ${{ github.workflow }}-${{ needs.resolve-review-trigger.outputs.pr-number || github.event.pull_request.number || github.run_id }}-${{ inputs.stage || 'all' }}
+      group: ${{ github.workflow }}-${{ needs.resolve-review-trigger.outputs.pr-number || github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     if: ${{ !cancelled() && needs.resolve-review-trigger.outputs.proceed == 'true' }}
     cache-mode: none
@@ -90,9 +88,10 @@ jobs:
       control-runner: ubuntu-slim
       pr-number: ${{ needs.resolve-review-trigger.outputs.pr-number }}
       head-sha: ${{ needs.resolve-review-trigger.outputs.head-sha }}
-      broker-url: ${{ vars.LANES_BROKER_URL }}
-      broker-audience: ${{ vars.LANES_BROKER_AUDIENCE }}
-      options-json: ${{ format('{{"stage":{0},"role":"reviews","config-path":"automation.json"}}', toJSON(inputs.stage || 'all')) }}
+      options-json: ${{ format('{{"stage":{0},"role":"reviews","config-path":"automation.json","broker-url":{1},"broker-audience":{2},"traceparent":{3}}}', toJSON(inputs.stage || 'all'), toJSON(vars.LANES_BROKER_URL || ''), toJSON(vars.LANES_BROKER_AUDIENCE || ''), toJSON(needs.verify-trigger.outputs.traceparent || '')) }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}
       FALLBACK_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.FALLBACK_CLAUDE_CODE_OAUTH_TOKEN }}
+      CUSTOM_AGENT_TOKEN: ${{ secrets.CUSTOM_AGENT_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
