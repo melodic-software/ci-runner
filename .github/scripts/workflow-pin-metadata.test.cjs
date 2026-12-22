@@ -19,6 +19,9 @@ const standardsManagedWorkflows = new Set([
   "maintenance-scan-codeql.yml",
   "on-pull-request-review.yml",
   "on-pull-request-unblock.yml",
+  "on-red-main-recovery.yml",
+  "on-telemetry-schedule.yml",
+  "post-merge-detect-silent-revert.yml",
   "pr-automerge-dependabot.yml",
   "pr-check-contract.yml",
 ]);
