@@ -102,34 +102,39 @@ async function fetchSyncedFiles() {
   }
 }
 
-async function existsOnMain(path) {
-  const url = `${mainBranchUrl}/${path}`;
-  const response = await fetch(url, {
-    method: "HEAD",
-    signal: AbortSignal.timeout(30_000),
-  }).catch((error) => ({ ok: false, status: error.message }));
-  if (!response.ok && response.status !== 404) {
+async function fetchCallersOnMain(file) {
+  const url = `${mainBranchUrl}/${workflowPath}/${file}`;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+    if (response.status === 404) {
+      return [];
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return parseCallers(file, await response.text());
+  } catch (error) {
     throw new Error(
-      `Cannot tell whether ${path} is already on main from ${url}: ${response.status}. Fix: rerun once the URL answers. Not a fix: skipping this check.`,
+      `Cannot read the ci-workflows callers on main from ${url}: ${error.message}. Fix: rerun once the URL answers. Not a fix: skipping this check.`,
     );
   }
-  return response.ok;
 }
 
 async function findRetiredWorkflows(callers) {
   const synced = await fetchSyncedFiles();
-  const unowned = Object.keys(callers)
-    .filter((file) => !Object.hasOwn(ownedCallers, file))
-    .map((file) => `${workflowPath}/${file}`)
-    .filter((path) => !synced.has(path));
-  for (const path of unowned) {
-    if (!(await existsOnMain(path))) {
+  const unowned = Object.keys(callers).filter(
+    (file) =>
+      !Object.hasOwn(ownedCallers, file) &&
+      !synced.has(`${workflowPath}/${file}`),
+  );
+  for (const file of unowned) {
+    if (!isDeepStrictEqual(callers[file], await fetchCallersOnMain(file))) {
       throw new Error(
-        `${path} calls ci-workflows, but ownedCallers in ${inventoryPath} does not list it and standards does not sync it. Fix: add its callers to ownedCallers so they are reviewed; if standards started syncing it in the last five minutes, rerun instead. Not a fix: listing a file standards syncs.`,
+        `${workflowPath}/${file} adds or changes ci-workflows callers, but ownedCallers in ${inventoryPath} does not list it and standards does not sync it. Fix: add its callers to ownedCallers, sorted, so they are reviewed; if standards started syncing it in the last five minutes, rerun instead. Not a fix: listing a file standards syncs.`,
       );
     }
   }
-  return unowned;
+  return unowned.map((file) => `${workflowPath}/${file}`);
 }
 
 async function main() {

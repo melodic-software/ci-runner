@@ -19,9 +19,15 @@ const syncedFiles = JSON.stringify({
   targets: { "melodic-software/ci-runner": [syncedWorkflow] },
 });
 
-function serve(t, { index = new Response(syncedFiles), mainStatus = 404 }) {
-  t.mock.method(globalThis, "fetch", async (_url, { method } = {}) =>
-    method === "HEAD" ? new Response(null, { status: mainStatus }) : index,
+function serve(
+  t,
+  {
+    index = new Response(syncedFiles),
+    main = new Response(null, { status: 404 }),
+  },
+) {
+  t.mock.method(globalThis, "fetch", async (url) =>
+    url.includes("/ci-runner/main/") ? main : index,
   );
 }
 
@@ -83,22 +89,41 @@ test("a new workflow that is neither owned nor synced fails", async (t) => {
   serve(t, {});
   await assert.rejects(
     findRetiredWorkflows({ "new.yml": ["x"] }),
-    /new\.yml calls ci-workflows.*Fix: add its callers to ownedCallers/u,
+    /new\.yml adds or changes ci-workflows callers.*Fix: add its callers to ownedCallers/u,
   );
 });
 
+test("a caller added to an existing workflow that is neither owned nor synced fails", async (t) => {
+  for (const source of ["name: No callers\n", `uses: ${reference}@main\n`]) {
+    serve(t, { main: new Response(source) });
+    await assert.rejects(
+      findRetiredWorkflows({
+        "existing.yml": [
+          ".github/actions/actionlint",
+          ".github/actions/zizmor",
+        ],
+      }),
+      /existing\.yml adds or changes ci-workflows callers/u,
+    );
+    t.mock.restoreAll();
+  }
+});
+
 test("a workflow standards stopped syncing is reported without failing", async (t) => {
-  serve(t, { mainStatus: 200 });
-  assert.deepEqual(await findRetiredWorkflows({ "retired.yml": ["x"] }), [
-    ".github/workflows/retired.yml",
-  ]);
+  serve(t, { main: new Response(`uses: ${reference}@main\n`) });
+  assert.deepEqual(
+    await findRetiredWorkflows({
+      "retired.yml": [".github/actions/actionlint"],
+    }),
+    [".github/workflows/retired.yml"],
+  );
 });
 
 test("an unreadable main branch fails instead of passing", async (t) => {
-  serve(t, { mainStatus: 503 });
+  serve(t, { main: new Response("busy", { status: 503 }) });
   await assert.rejects(
     findRetiredWorkflows({ "new.yml": ["x"] }),
-    /Cannot tell whether .*new\.yml is already on main.*503\. Fix: rerun/u,
+    /Cannot read the ci-workflows callers on main from .*new\.yml: HTTP 503\. Fix: rerun/u,
   );
 });
 
