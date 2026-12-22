@@ -3,7 +3,7 @@
   "exceptions": {
     ".github/workflows/on-pull-request-review.yml": {
       "reason": "delegated-job-level",
-      "justification": "Job-level concurrency on review-pull-request runs after eligibility filtering so unrelated unlabeled events, drafts, forks, and bot PRs cannot cancel an active review."
+      "justification": "Job-level concurrency on review-pull-request runs after resolve-review-trigger eligibility filtering so unrelated unlabeled events, drafts, forks, and bot PRs cannot cancel an active review."
     }
   }
 }
