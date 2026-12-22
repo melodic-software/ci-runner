@@ -41,9 +41,17 @@ func newWorkerRuntime(opts workerRuntimeOptions) (*dockerruntime.Runtime, error)
 	})
 }
 
+func controllerLogDirectory(cfg config.Config) string {
+	return filepath.Join(cfg.Paths.Logs, "controller")
+}
+
+func workerLogDirectory(cfg config.Config) string {
+	return filepath.Join(cfg.Paths.Logs, "workers")
+}
+
 func newWorkerArtifactSink(cfg config.Config, acl runtimeAccessController, jobs jobindex.Store) (*dockerruntime.FileArtifactSink, error) {
-	workerLogDirectory := filepath.Join(cfg.Paths.Logs, "workers")
-	for _, directory := range []string{workerLogDirectory, cfg.Paths.Diagnostics} {
+	workerLogs := workerLogDirectory(cfg)
+	for _, directory := range []string{workerLogs, cfg.Paths.Diagnostics} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return nil, fmt.Errorf("create worker artifact directory %q: %w", directory, err)
 		}
@@ -51,7 +59,7 @@ func newWorkerArtifactSink(cfg config.Config, acl runtimeAccessController, jobs 
 			return nil, fmt.Errorf("secure worker artifact directory %q: %w", directory, err)
 		}
 	}
-	return dockerruntime.NewFileArtifactSink(workerLogDirectory, cfg.Paths.Diagnostics, jobs, acl, dockerruntime.ArtifactPolicy{
+	return dockerruntime.NewFileArtifactSink(workerLogs, cfg.Paths.Diagnostics, jobs, acl, dockerruntime.ArtifactPolicy{
 		MaxFileSizeBytes:           uint64(cfg.Logs.Diagnostics.MaxFileSize),
 		RawDiagnosticMaxInputBytes: uint64(cfg.Logs.RawDiagnosticMaxInput),
 		Retention:                  cfg.Logs.Diagnostics.Retention.Duration,

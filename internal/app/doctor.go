@@ -64,13 +64,13 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		checks = append(checks, DoctorCheck{Name: "desired-state", Healthy: desiredValid, Detail: desiredStateDetail(desired.Mode)})
 	}
 
+	enabledMode := desiredValid && desired.Mode == model.ModeEnabled
+
 	var liveStatus *control.Status
 	if a.dependencies.Control == nil {
 		checks = append(checks, DoctorCheck{Name: "controller-control-plane", Healthy: false, Detail: "controller control-plane dependency is unavailable"})
 	} else {
-		probeContext, cancelProbe := a.localProbeContext(ctx)
-		status, err := a.dependencies.Control.Status(probeContext)
-		cancelProbe()
+		status, err := a.probeController(ctx)
 		if err != nil {
 			checks = append(checks, DoctorCheck{Name: "controller-control-plane", Healthy: false, Detail: err.Error()})
 		} else {
@@ -99,7 +99,8 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		}
 		detail := fmt.Sprintf("phase=%s version=%s heartbeat=%s age=%s maximumAge=%s", observed.Phase, displayValue(observed.Version), observed.HeartbeatAt.Format(time.RFC3339), age.Round(time.Second), maximumAge)
 		checks = append(checks, DoctorCheck{Name: "observed-state", Healthy: healthy, Detail: detail})
-		if liveStatus != nil && !liveStatus.ShuttingDown {
+		controllerLive := liveStatus != nil && !liveStatus.ShuttingDown
+		if controllerLive {
 			livenessLimit := controller.ReconcileLivenessLimit(a.dependencies.Config.Controller.ReconcileInterval.Duration)
 			checks = append(checks, DoctorCheck{
 				Name:    "controller-reconcile-liveness",
@@ -107,7 +108,7 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 				Detail:  fmt.Sprintf("heartbeatAge=%s maximumAge=%s", age.Round(time.Second), livenessLimit),
 			})
 		}
-		if desiredValid && desired.Mode == model.ModeEnabled && liveStatus != nil && !liveStatus.ShuttingDown {
+		if enabledMode && controllerLive {
 			startupGrace := a.dependencies.Config.Controller.StartupTimeout.Duration
 			neverReady := observed.Phase == model.PhaseDisabled
 			startupWedged := observed.Phase == model.PhaseStarting && startupGrace > 0 &&
@@ -124,48 +125,23 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		for _, pool := range observed.Pools {
 			pools[pool.ID] = pool
 		}
+		acknowledgementGrace := listenerAcknowledgementGrace(a.dependencies.Config)
 		for _, target := range a.dependencies.Config.GitHub.Targets {
 			pool, found := pools[target.ID]
-			acknowledgementAge := now.Sub(pool.UpdatedAt)
-			acknowledgementGrace := listenerAcknowledgementGrace(a.dependencies.Config)
-			acknowledgementPendingWithinGrace := found && !pool.CapacityAcknowledged && !pool.UpdatedAt.IsZero() &&
-				acknowledgementAge >= 0 && acknowledgementAge <= acknowledgementGrace
-			acknowledgedZeroStarved := desiredValid && desired.Mode == model.ModeEnabled &&
-				observed.Phase == model.PhaseReady &&
-				pool.CapacityAcknowledged && pool.DesiredWorkers > 0 && pool.MaxCapacity == 0
-			listenerHealthy := found && pool.ScaleSetID > 0 && pool.ListenerID != "" &&
-				(pool.CapacityAcknowledged || acknowledgementPendingWithinGrace) &&
-				!acknowledgedZeroStarved
-			listenerDetail := "no current listener observation"
-			if found {
-				listenerDetail = fmt.Sprintf("scaleSetId=%d listenerId=%s desiredWorkers=%d capacity=%d assigned=%d acknowledged=%t transitionAge=%s grace=%s", pool.ScaleSetID, displayValue(pool.ListenerID), pool.DesiredWorkers, pool.MaxCapacity, pool.TotalAssignedJobs, pool.CapacityAcknowledged, acknowledgementAge.Round(time.Second), acknowledgementGrace)
-			}
-			checks = append(checks, DoctorCheck{Name: "github-listener/" + target.ID, Healthy: listenerHealthy, Detail: listenerDetail})
+			checks = append(checks, listenerCheck(listenerObservation{
+				targetID: target.ID, pool: pool, found: found, age: now.Sub(pool.UpdatedAt), grace: acknowledgementGrace,
+				serving: enabledMode && observed.Phase == model.PhaseReady,
+			}))
 		}
 		for _, problem := range observed.Problems {
 			checks = append(checks, DoctorCheck{Name: "problem/" + problem.Code, Healthy: false, Detail: problem.Message})
 		}
-		if desiredValid && desired.Mode == model.ModeEnabled && observed.Phase == model.PhaseResourceConstrained {
-			starved := true
-			for _, pool := range observed.Pools {
-				if pool.MaxCapacity > 0 || pool.TotalAssignedJobs > 0 {
-					starved = false
-					break
-				}
-			}
-			for _, worker := range observed.Workers {
-				if worker.State == model.WorkerBusy || worker.State == model.WorkerStarting {
-					starved = false
-					break
-				}
-			}
-			if starved {
-				checks = append(checks, DoctorCheck{
-					Name:    "capacity-starved",
-					Healthy: false,
-					Detail:  fmt.Sprintf("phase=%s; every pool advertised capacity 0 and no work is active", observed.Phase),
-				})
-			}
+		if enabledMode && observed.Phase == model.PhaseResourceConstrained && capacityStarved(observed) {
+			checks = append(checks, DoctorCheck{
+				Name:    "capacity-starved",
+				Healthy: false,
+				Detail:  fmt.Sprintf("phase=%s; every pool advertised capacity 0 and no work is active", observed.Phase),
+			})
 		}
 	}
 
@@ -204,10 +180,7 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		}
 	}
 
-	requireDocker := desiredValid && desired.Mode == model.ModeEnabled
-	if liveStatus != nil && liveStatus.Phase == model.PhasePowerSuspended {
-		requireDocker = false
-	}
+	requireDocker := enabledMode && (liveStatus == nil || liveStatus.Phase != model.PhasePowerSuspended)
 	if a.dependencies.Doctor == nil {
 		checks = append(checks, DoctorCheck{Name: "host-security-and-runtime", Healthy: false, Detail: "doctor inspector dependency is unavailable"})
 	} else {
@@ -250,6 +223,45 @@ const (
 	listenerAcknowledgementConvergenceLegs = 2
 	lowMemoryZeroSwapLimit                 = config.ByteSize(2 << 30)
 )
+
+type listenerObservation struct {
+	targetID string
+	pool     model.PoolObservation
+	found    bool
+	age      time.Duration
+	grace    time.Duration
+	serving  bool
+}
+
+func listenerCheck(observation listenerObservation) DoctorCheck {
+	name := "github-listener/" + observation.targetID
+	if !observation.found {
+		return DoctorCheck{Name: name, Healthy: false, Detail: "no current listener observation"}
+	}
+	pool, age, grace := observation.pool, observation.age, observation.grace
+	pendingWithinGrace := !pool.CapacityAcknowledged && !pool.UpdatedAt.IsZero() && age >= 0 && age <= grace
+	acknowledgedZeroStarved := observation.serving && pool.CapacityAcknowledged && pool.DesiredWorkers > 0 && pool.MaxCapacity == 0
+	return DoctorCheck{
+		Name: name,
+		Healthy: pool.ScaleSetID > 0 && pool.ListenerID != "" &&
+			(pool.CapacityAcknowledged || pendingWithinGrace) && !acknowledgedZeroStarved,
+		Detail: fmt.Sprintf("scaleSetId=%d listenerId=%s desiredWorkers=%d capacity=%d assigned=%d acknowledged=%t transitionAge=%s grace=%s", pool.ScaleSetID, displayValue(pool.ListenerID), pool.DesiredWorkers, pool.MaxCapacity, pool.TotalAssignedJobs, pool.CapacityAcknowledged, age.Round(time.Second), grace),
+	}
+}
+
+func capacityStarved(observed model.ObservedState) bool {
+	for _, pool := range observed.Pools {
+		if pool.MaxCapacity > 0 || pool.TotalAssignedJobs > 0 {
+			return false
+		}
+	}
+	for _, worker := range observed.Workers {
+		if worker.State == model.WorkerBusy || worker.State == model.WorkerStarting {
+			return false
+		}
+	}
+	return true
+}
 
 func poolMemorySwapChecks(cfg config.Config) []DoctorCheck {
 	var checks []DoctorCheck

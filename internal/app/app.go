@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/clock"
 	"github.com/melodic-software/ci-runner/internal/config"
 	"github.com/melodic-software/ci-runner/internal/control"
 	"github.com/melodic-software/ci-runner/internal/controller"
@@ -212,9 +213,7 @@ func (a *Application) status(ctx context.Context, args []string) int {
 			value.ActiveJobCount = len(value.ActiveJobs)
 		}
 		if a.dependencies.Control != nil {
-			probeContext, cancelProbe := a.localProbeContext(ctx)
-			controllerStatus, controlErr := a.dependencies.Control.Status(probeContext)
-			cancelProbe()
+			controllerStatus, controlErr := a.probeController(ctx)
 			if controlErr == nil {
 				value.ControllerAvailable = true
 				value.ActiveJobCount = controllerStatus.ActiveJobCount
@@ -229,10 +228,7 @@ func (a *Application) status(ctx context.Context, args []string) int {
 	} else {
 		a.writeHumanStatus(desired, desiredErr, observed, observedErr)
 		if a.dependencies.Control != nil {
-			probeContext, cancelProbe := a.localProbeContext(ctx)
-			_, err := a.dependencies.Control.Status(probeContext)
-			cancelProbe()
-			if err != nil {
+			if _, err := a.probeController(ctx); err != nil {
 				controlHealthy = false
 				writef(a.errOut, "Controller control plane: %v\n", err)
 			}
@@ -272,7 +268,7 @@ func (a *Application) enable(ctx context.Context, args []string) int {
 	if err := flags.Parse(args); err != nil || flags.NArg() != 0 {
 		return ExitUsage
 	}
-	return a.requestMode(ctx, model.ModeEnabled, *wait, false)
+	return a.requestMode(ctx, model.ModeEnabled, *wait)
 }
 
 func (a *Application) disable(ctx context.Context, args []string) int {
@@ -280,7 +276,7 @@ func (a *Application) disable(ctx context.Context, args []string) int {
 	if !valid {
 		return ExitUsage
 	}
-	return a.requestMode(ctx, model.ModeDisabled, wait, true)
+	return a.requestMode(ctx, model.ModeDisabled, wait)
 }
 
 func (a *Application) game(ctx context.Context, args []string) int {
@@ -304,29 +300,45 @@ func (a *Application) game(ctx context.Context, args []string) int {
 		writeln(a.out, "Gaming mode was not requested.")
 		return ExitOK
 	}
-	return a.requestMode(ctx, model.ModeGaming, wait, true)
+	return a.requestMode(ctx, model.ModeGaming, wait)
 }
 
-func (a *Application) requestMode(ctx context.Context, mode model.Mode, wait, detachOnCancel bool) int {
-	desired, err := a.dependencies.Store.LoadDesired(ctx)
-	if errors.Is(err, state.ErrNotFound) {
-		desired = model.DesiredState{SchemaVersion: 1}
-	} else if err != nil {
-		writef(a.errOut, "read desired state: %v\n", err)
-		return ExitRuntime
+func (a *Application) requestMode(ctx context.Context, mode model.Mode, wait bool) int {
+	desired, code := a.loadDesiredOrDefault(ctx)
+	if code != ExitOK {
+		return code
 	}
 	desired.SchemaVersion = 1
 	desired.Mode = mode
-	desired.UpdatedAt = a.dependencies.Now().UTC()
-	if err := a.dependencies.Store.SaveDesired(ctx, desired); err != nil {
-		writef(a.errOut, "write desired state: %v\n", err)
-		return ExitRuntime
+	if code := a.saveDesired(ctx, desired); code != ExitOK {
+		return code
 	}
 	writef(a.out, "Requested %s mode.\n", mode)
 	if !wait {
 		return ExitOK
 	}
-	return a.waitForMode(ctx, mode, detachOnCancel)
+	return a.waitForMode(ctx, mode)
+}
+
+func (a *Application) loadDesiredOrDefault(ctx context.Context) (model.DesiredState, int) {
+	desired, err := a.dependencies.Store.LoadDesired(ctx)
+	if errors.Is(err, state.ErrNotFound) {
+		return model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}, ExitOK
+	}
+	if err != nil {
+		writef(a.errOut, "read desired state: %v\n", err)
+		return model.DesiredState{}, ExitRuntime
+	}
+	return desired, ExitOK
+}
+
+func (a *Application) saveDesired(ctx context.Context, desired model.DesiredState) int {
+	desired.UpdatedAt = a.dependencies.Now().UTC()
+	if err := a.dependencies.Store.SaveDesired(ctx, desired); err != nil {
+		writef(a.errOut, "write desired state: %v\n", err)
+		return ExitRuntime
+	}
+	return ExitOK
 }
 
 func parseWaitDetach(name string, args []string, errOut io.Writer) (bool, bool) {
@@ -334,19 +346,20 @@ func parseWaitDetach(name string, args []string, errOut io.Writer) (bool, bool) 
 	flags.SetOutput(errOut)
 	wait := flags.Bool("wait", false, "wait for completion")
 	detach := flags.Bool("detach", false, "return after recording desired state")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (*wait && *detach) {
-		if *wait && *detach {
-			writeln(errOut, "--wait and --detach are mutually exclusive")
-		}
+	parseErr := flags.Parse(args)
+	if *wait && *detach {
+		writeln(errOut, "--wait and --detach are mutually exclusive")
 		return false, false
 	}
-	if !*wait && !*detach {
-		return true, true
+	if parseErr != nil || flags.NArg() != 0 {
+		return false, false
 	}
-	return *wait, true
+	return !*detach, true
 }
 
-func (a *Application) waitForMode(ctx context.Context, mode model.Mode, detachOnCancel bool) int {
+func (a *Application) waitForMode(ctx context.Context, mode model.Mode) int {
+	draining := mode != model.ModeEnabled
+	warningAfter := a.dependencies.Config.Drain.WarningAfter.Duration
 	started := a.dependencies.Now()
 	warned := false
 	for {
@@ -362,30 +375,24 @@ func (a *Application) waitForMode(ctx context.Context, mode model.Mode, detachOn
 				writef(a.out, "Host reached %s phase.\n", observed.Phase)
 				return ExitOK
 			}
-		} else if detachOnCancel && errors.Is(err, context.Canceled) {
+		} else if draining && errors.Is(err, context.Canceled) {
 			writeln(a.out, "Detached; the controller will continue the requested transition.")
 			return ExitOK
 		} else if !errors.Is(err, state.ErrNotFound) {
 			writef(a.errOut, "read observed state: %v\n", err)
 			return ExitRuntime
 		}
-		if !warned && (mode == model.ModeDisabled || mode == model.ModeGaming) && a.dependencies.Config.Drain.WarningAfter.Duration > 0 && a.dependencies.Now().Sub(started) >= a.dependencies.Config.Drain.WarningAfter.Duration {
+		if !warned && draining && warningAfter > 0 && a.dependencies.Now().Sub(started) >= warningAfter {
 			warned = true
-			writef(a.errOut, "Drain has exceeded %s; active jobs will continue and will not be terminated automatically.\n", a.dependencies.Config.Drain.WarningAfter.Duration)
+			writef(a.errOut, "Drain has exceeded %s; active jobs will continue and will not be terminated automatically.\n", warningAfter)
 		}
-		timer := time.NewTimer(a.dependencies.PollInterval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			if detachOnCancel {
+		if err := clock.Sleep(ctx, a.dependencies.PollInterval); err != nil {
+			if draining {
 				writeln(a.out, "Detached; the controller will continue the requested transition.")
 				return ExitOK
 			}
-			writef(a.errOut, "wait interrupted: %v\n", ctx.Err())
+			writef(a.errOut, "wait interrupted: %v\n", err)
 			return ExitRuntime
-		case <-timer.C:
 		}
 	}
 }
@@ -432,11 +439,7 @@ func (a *Application) runSecret(ctx context.Context, args []string) int {
 		writeln(a.errOut, "secret importer is unavailable")
 		return ExitInvalidConfig
 	}
-	configuredIDs := make(map[string]struct{})
-	for _, target := range a.dependencies.Config.GitHub.Targets {
-		configuredIDs[target.SecretID] = struct{}{}
-	}
-	ids := slices.Sorted(maps.Keys(configuredIDs))
+	ids := configuredSecretIDs(a.dependencies.Config)
 	selectedID := strings.TrimSpace(*secretID)
 	if selectedID == "" && len(ids) == 1 {
 		selectedID = ids[0]
@@ -450,7 +453,7 @@ func (a *Application) runSecret(ctx context.Context, args []string) int {
 		}
 		selectedID = selection
 	}
-	if _, configured := configuredIDs[selectedID]; !configured || selectedID == "" {
+	if selectedID == "" || !slices.Contains(ids, selectedID) {
 		writef(a.errOut, "secret ID %q is not configured for this host\n", selectedID)
 		return ExitInvalidConfig
 	}
@@ -464,6 +467,14 @@ func (a *Application) runSecret(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
+func configuredSecretIDs(cfg config.Config) []string {
+	ids := make(map[string]struct{}, len(cfg.GitHub.Targets))
+	for _, target := range cfg.GitHub.Targets {
+		ids[target.SecretID] = struct{}{}
+	}
+	return slices.Sorted(maps.Keys(ids))
+}
+
 func (a *Application) forceStop(ctx context.Context, args []string) int {
 	if len(args) != 0 {
 		return ExitUsage
@@ -472,7 +483,7 @@ func (a *Application) forceStop(ctx context.Context, args []string) int {
 		writeln(a.errOut, "force-stop runtime is unavailable")
 		return ExitInvalidConfig
 	}
-	if code := a.requestMode(ctx, model.ModeDisabled, false, false); code != ExitOK {
+	if code := a.requestMode(ctx, model.ModeDisabled, false); code != ExitOK {
 		return code
 	}
 	desired, err := a.dependencies.Store.LoadDesired(ctx)
@@ -546,15 +557,9 @@ func (a *Application) waitForZeroCapacity(ctx context.Context, requestedAt time.
 			writef(a.errOut, "read observed state: %v\n", err)
 			return ExitRuntime
 		}
-		timer := time.NewTimer(a.dependencies.PollInterval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+		if err := clock.Sleep(ctx, a.dependencies.PollInterval); err != nil {
 			writeln(a.errOut, "force-stop canceled while waiting for listeners to advertise zero capacity")
 			return ExitRuntime
-		case <-timer.C:
 		}
 	}
 }
@@ -603,6 +608,12 @@ func (a *Application) usage() {
 
 func (a *Application) localProbeContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, a.dependencies.Config.Controller.LocalProbeTimeout.Duration)
+}
+
+func (a *Application) probeController(parent context.Context) (control.Status, error) {
+	probeContext, cancelProbe := a.localProbeContext(parent)
+	defer cancelProbe()
+	return a.dependencies.Control.Status(probeContext)
 }
 
 func displayValue(value string) string {

@@ -112,9 +112,8 @@ func (l *stubListener) Close() error {
 }
 func (l *stubListener) Addr() net.Addr { return &net.TCPAddr{} }
 
-func TestRunControllerLoopHonorsStepDrainGraceOnShutdown(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{
+func loopTestConfig() config.Config {
+	return config.Config{
 		SchemaVersion: 1,
 		Host:          config.Host{ID: "host-a", RunnerNamePrefix: "host-a"},
 		Paths: config.Paths{
@@ -189,6 +188,11 @@ func TestRunControllerLoopHonorsStepDrainGraceOnShutdown(t *testing.T) {
 			Docker:                    config.DockerLogs{Driver: "local", MaxSize: 1 << 20, MaxFiles: 2},
 		},
 	}
+}
+
+func TestRunControllerLoopHonorsStepDrainGraceOnShutdown(t *testing.T) {
+	t.Parallel()
+	cfg := loopTestConfig()
 
 	wedged := &wedgedScaleSet{entered: make(chan struct{}), release: make(chan struct{})}
 	defer close(wedged.release)

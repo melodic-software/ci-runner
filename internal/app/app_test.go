@@ -898,3 +898,110 @@ func TestHostRebootForceContinuesAfterUncleanDrain(t *testing.T) {
 		t.Fatalf("unexpected error output: %s", errOut.String())
 	}
 }
+
+type cancelAfterObservedStore struct {
+	state.Store
+	cancel context.CancelFunc
+}
+
+func (s cancelAfterObservedStore) LoadObserved(ctx context.Context) (model.ObservedState, error) {
+	observed, err := s.Store.LoadObserved(ctx)
+	s.cancel()
+	return observed, err
+}
+
+func TestWaitForModeReportsInterruptionAndDrainWarning(t *testing.T) {
+	t.Parallel()
+	const detached = "Detached; the controller will continue the requested transition.\n"
+	const warning = "Drain has exceeded 1ns; active jobs will continue and will not be terminated automatically.\n"
+	for _, tc := range []struct {
+		mode        model.Mode
+		code        int
+		out, errOut string
+		reached     model.Phase
+	}{
+		{mode: model.ModeEnabled, code: ExitRuntime, errOut: "wait interrupted: context canceled\n", reached: model.PhaseReady},
+		{mode: model.ModeDisabled, code: ExitOK, out: detached, errOut: warning, reached: model.PhaseDisabled},
+		{mode: model.ModeGaming, code: ExitOK, out: detached, errOut: warning, reached: model.PhaseGaming},
+	} {
+		store := state.NewMemoryStore()
+		application, out, errOut := newTestApplication(t, "", store, nil)
+		application.dependencies.Config.Drain.WarningAfter.Duration = time.Nanosecond
+		application.dependencies.PollInterval = time.Minute
+		now := time.Now()
+		application.dependencies.Now = func() time.Time { now = now.Add(time.Second); return now }
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		application.dependencies.Store = cancelAfterObservedStore{Store: store, cancel: cancel}
+		requested := "Requested " + string(tc.mode) + " mode.\n"
+		if code := application.requestMode(ctx, tc.mode, true); code != tc.code || out.String() != requested+tc.out || errOut.String() != tc.errOut {
+			t.Errorf("%s interrupted: exit code %d, output %q / %q", tc.mode, code, out.String(), errOut.String())
+		}
+		out.Reset()
+		_ = store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, Phase: tc.reached})
+		if code := application.requestMode(context.Background(), tc.mode, true); code != ExitOK || out.String() != requested+"Host reached "+string(tc.reached)+" phase.\n" {
+			t.Errorf("%s reached: exit code %d, output %q", tc.mode, code, out.String())
+		}
+	}
+}
+
+func TestParseWaitDetachWaitsUnlessDetached(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		args        []string
+		wait, valid bool
+		errOut      string
+	}{
+		{wait: true, valid: true},
+		{args: []string{"--wait"}, wait: true, valid: true},
+		{args: []string{"--detach"}, valid: true},
+		{args: []string{"--wait", "--detach", "extra"}, errOut: "--wait and --detach are mutually exclusive\n"},
+		{args: []string{"extra"}},
+	} {
+		var errOut bytes.Buffer
+		wait, valid := parseWaitDetach("host disable", tc.args, &errOut)
+		if wait != tc.wait || valid != tc.valid || errOut.String() != tc.errOut {
+			t.Errorf("%v = %t, %t, %q", tc.args, wait, valid, errOut.String())
+		}
+	}
+}
+
+func TestForceStopReportsCancellationWhileWaitingForZeroCapacity(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := cancelAfterObservedStore{Store: state.NewMemoryStore(), cancel: cancel}
+	application, _, errOut := newTestApplication(t, "", store, &fakeForceStopper{})
+	application.dependencies.PollInterval = time.Minute
+	if code := application.Run(ctx, []string{"host", "force-stop"}); code != ExitRuntime {
+		t.Fatalf("exit code %d", code)
+	}
+	if errOut.String() != "force-stop canceled while waiting for listeners to advertise zero capacity\n" {
+		t.Fatalf("error output = %q", errOut.String())
+	}
+}
+
+func TestSecretImportSelectsOnlyConfiguredIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		targets []config.Target
+		input   string
+		args    []string
+		code    int
+		out     string
+		errOut  string
+	}{
+		{name: "prompted", targets: []config.Target{{SecretID: "b"}, {SecretID: "a"}, {SecretID: "b"}}, input: "b\n", code: ExitOK, out: "Configured credential IDs: a, b\nSecret ID: "},
+		{name: "unknown", targets: []config.Target{{SecretID: "a"}}, args: []string{"--id", "other"}, code: ExitInvalidConfig, errOut: "secret ID \"other\" is not configured for this host\n"},
+		{name: "empty ID", targets: []config.Target{{SecretID: ""}}, code: ExitInvalidConfig, errOut: "secret ID \"\" is not configured for this host\n"},
+	} {
+		application, out, errOut := newTestApplication(t, tc.input, state.NewMemoryStore(), nil)
+		application.dependencies.Secrets = &fakeSecretImporter{}
+		application.dependencies.Config.GitHub.Targets = tc.targets
+		code := application.Run(context.Background(), append([]string{"secret", "import", "--file", "key.pem"}, tc.args...))
+		if code != tc.code || !strings.HasPrefix(out.String(), tc.out) || errOut.String() != tc.errOut {
+			t.Errorf("%s: exit code %d, output = %q / %q", tc.name, code, out.String(), errOut.String())
+		}
+	}
+}
