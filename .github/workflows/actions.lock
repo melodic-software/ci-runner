@@ -14,10 +14,13 @@ workflows:
     '.github/workflows/on-pull-request-review.yml':
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/on-pull-request-unblock.yml': []
+    '.github/workflows/on-red-main-recovery.yml': []
     '.github/workflows/on-schedule-fuzz-go.yml':
         - 'actions/checkout@v7'
         - 'actions/setup-go@v7'
         - 'actions/upload-artifact@v7'
+    '.github/workflows/on-telemetry-schedule.yml': []
+    '.github/workflows/post-merge-detect-silent-revert.yml': []
     '.github/workflows/pr-automerge-dependabot-hosted.yml': []
     '.github/workflows/pr-check-contract.yml':
         - 'melodic-software/ci-workflows@main'
@@ -114,7 +117,7 @@ dependencies:
         repo_id: 288485773
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-95739f85caacfb3f8c12930156375903a73af711'
+        commit: 'sha1-f44fb65ac545c4cb6c3ecd8f97396f5f7bb83bdb'
         owner_id: 58273638
         repo_id: 1277198087
         uses:
