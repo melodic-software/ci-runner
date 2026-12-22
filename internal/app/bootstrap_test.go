@@ -57,11 +57,12 @@ func TestConfigValidationResultNamesTheUnsafePath(t *testing.T) {
 		"paths.logs":                    func(cfg *config.Config) { cfg.Paths.Logs = "relative" },
 		"paths.diagnostics":             func(cfg *config.Config) { cfg.Paths.Diagnostics = "relative" },
 	}
+	var empty configValidationResult
 	for name, mutate := range paths {
 		cfg := loopTestConfig()
 		mutate(&cfg)
 		result, err := newConfigValidationResult(cfg)
-		if err == nil || !strings.HasPrefix(err.Error(), name+": must use a local drive-letter path") || result != (configValidationResult{}) {
+		if err == nil || !strings.HasPrefix(err.Error(), name+": must use a local drive-letter path") || result != empty {
 			t.Errorf("%s: result = %#v, error = %v", name, result, err)
 		}
 	}
