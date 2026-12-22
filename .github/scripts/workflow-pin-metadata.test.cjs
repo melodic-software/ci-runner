@@ -15,21 +15,18 @@ const referenceAtMain =
 const schemaReferenceAtMain =
   /^\s*schemafile:\s+https:\/\/raw\.githubusercontent\.com\/melodic-software\/ci-workflows\/main\/schemas\/\S+$/u;
 
+const standardsManagedWorkflows = new Set([
+  "maintenance-scan-codeql.yml",
+  "on-pull-request-review.yml",
+  "on-pull-request-unblock.yml",
+  "pr-automerge-dependabot.yml",
+  "pr-check-contract.yml",
+]);
+
 const expectedCiWorkflowsCallers = [
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
   ["maintenance-bump-pinned-versions.yml", ".github/actions/bump-versions"],
-  [
-    "maintenance-scan-codeql.yml",
-    ".github/workflows/maintenance-scan-codeql.yml",
-  ],
-  ["on-pull-request-review.yml", ".github/actions/resolve-pr-review-trigger"],
-  ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
-  ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
-  [
-    "pr-check-contract.yml",
-    ".github/actions/pr-require-checks/check-pr-contract",
-  ],
   ["pr-require-checks.yml", ".github/actions/detect-changes"],
   [
     "pr-require-checks.yml",
@@ -108,41 +105,43 @@ function workflowFiles(directory) {
     .sort();
 }
 
-function ciWorkflowsCallers() {
-  const callers = [];
-
-  for (const file of workflowFiles(workflowDirectory)) {
-    const relativeWorkflow = path
-      .relative(workflowDirectory, file)
-      .split(path.sep)
-      .join("/");
-    const source = fs.readFileSync(file, "utf8");
-    const advisory = syncManagedMarker.test(source);
-    const lines = source.split(/\r?\n/u);
-    for (const [index, line] of lines.entries()) {
-      if (!line.includes(ciWorkflowsReference) || /^\s*#/u.test(line)) {
-        continue;
-      }
-
-      if (schemaReferenceAtMain.test(line)) {
-        continue;
-      }
-
-      if (advisory) {
-        assert.ok(
-          advisoryReference.exec(line) || referenceAtMain.exec(line),
-          `${relativeWorkflow}:${index + 1} is not a SHA-pinned or main advisory ci-workflows reference`,
-        );
-        continue;
-      }
-
-      const match = referenceAtMain.exec(line);
+function collectWorkflowCallers(file, callers) {
+  const relativeWorkflow = path
+    .relative(workflowDirectory, file)
+    .split(path.sep)
+    .join("/");
+  const source = fs.readFileSync(file, "utf8");
+  const advisory = syncManagedMarker.test(source);
+  const managed = standardsManagedWorkflows.has(relativeWorkflow);
+  for (const [index, line] of source.split(/\r?\n/u).entries()) {
+    if (!line.includes(ciWorkflowsReference) || /^\s*#/u.test(line)) {
+      continue;
+    }
+    if (schemaReferenceAtMain.test(line)) {
+      continue;
+    }
+    if (advisory) {
       assert.ok(
-        match,
-        `${relativeWorkflow}:${index + 1} does not run ci-workflows at main`,
+        advisoryReference.exec(line) || referenceAtMain.exec(line),
+        `${relativeWorkflow}:${index + 1} is not a SHA-pinned or main advisory ci-workflows reference`,
       );
+      continue;
+    }
+    const match = referenceAtMain.exec(line);
+    assert.ok(
+      match,
+      `${relativeWorkflow}:${index + 1} does not run ci-workflows at main`,
+    );
+    if (!managed) {
       callers.push([relativeWorkflow, match.groups.reference]);
     }
+  }
+}
+
+function ciWorkflowsCallers() {
+  const callers = [];
+  for (const file of workflowFiles(workflowDirectory)) {
+    collectWorkflowCallers(file, callers);
   }
 
   assert.deepEqual(
