@@ -51,10 +51,15 @@ type PlanInput struct {
 	// NewWorkBlocked admits no new work because an input this plan depends on
 	// could not be read. Jobs already assigned are still served.
 	NewWorkBlocked bool
-	// RetirementBlocked means idle workers cannot be retired in this step, so
-	// surplus ones stay in service instead of holding their pool at zero.
+	// RetirementBlocked means idle and unregistered workers cannot be removed in
+	// this step. Surplus idle ones stay in service instead of holding their pool
+	// at zero, and unregistered ones keep their host slot and memory.
 	RetirementBlocked bool
 	Now               time.Time
+}
+
+func (input PlanInput) occupiesHost(worker model.Worker) bool {
+	return worker.Active() || (input.RetirementBlocked && worker.State == model.WorkerUnregistered)
 }
 
 type StartDecision struct {
@@ -182,7 +187,8 @@ func BuildPlan(input PlanInput) Plan {
 	workersByPool := make(map[string][]model.Worker, len(input.Config.GitHub.Targets))
 	targetIDs := make(map[string]struct{}, len(input.Config.GitHub.Targets))
 	busyWorkers := 0
-	activeWorkers := 0
+	occupiedSlots := 0
+	unserviceableSlots := 0
 	for _, target := range input.Config.GitHub.Targets {
 		targetIDs[target.ID] = struct{}{}
 	}
@@ -191,8 +197,11 @@ func BuildPlan(input PlanInput) Plan {
 		if worker.State == model.WorkerBusy {
 			busyWorkers++
 		}
-		if worker.Active() {
-			activeWorkers++
+		if input.occupiesHost(worker) {
+			occupiedSlots++
+			if !worker.Active() {
+				unserviceableSlots++
+			}
 		}
 		if _, known := targetIDs[worker.PoolID]; !known {
 			switch worker.State {
@@ -208,13 +217,13 @@ func BuildPlan(input PlanInput) Plan {
 	if !input.Desired.Mode.Valid() {
 		plan.Phase = model.PhaseDegraded
 		plan.Problems = append(plan.Problems, problem(input.Now, "invalid-desired-mode", fmt.Sprintf("unsupported desired mode %q", input.Desired.Mode), "", false))
-		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		return plan
 	}
 
 	switch input.Desired.Mode {
 	case model.ModeDisabled:
-		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		if hasActiveWorkers(input.Workers) || outstanding || len(plan.Start) > 0 {
 			plan.Phase = model.PhaseDraining
 			plan.quiesce(model.QuiesceReasonOperatorDisabled)
@@ -224,7 +233,7 @@ func BuildPlan(input PlanInput) Plan {
 		return plan
 
 	case model.ModeGaming:
-		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		if busyWorkers > 0 || (outstanding && hasRetainedWorker(input.Workers, plan.Remove)) {
 			plan.Phase = model.PhaseDraining
 			plan.quiesce(model.QuiesceReasonGamingActiveWork)
@@ -242,7 +251,7 @@ func BuildPlan(input PlanInput) Plan {
 	}
 
 	if !powerAllowed {
-		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		plan.Phase = model.PhasePowerSuspended
 		if input.PowerUnreadable {
 			plan.Phase = model.PhaseDegraded
@@ -255,12 +264,12 @@ func BuildPlan(input PlanInput) Plan {
 		return plan
 	}
 	if input.NewWorkBlocked {
-		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		plan.Phase = model.PhaseDegraded
 		return plan
 	}
 	if !resourceHealthy {
-		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, occupiedSlots)
 		plan.Phase = model.PhaseResourceConstrained
 		return plan
 	}
@@ -286,14 +295,13 @@ func BuildPlan(input PlanInput) Plan {
 		return plan
 	}
 
-	remaining := hostLimit - busyWorkers
+	remaining := max(hostLimit-busyWorkers-unserviceableSlots, 0)
 	gate := evaluateMemoryBasis(input)
 	if gate.budgetClamped {
 		plan.Problems = append(plan.Problems, problem(input.Now, "worker-memory-budget-exceeds-engine-memory", "configured workerMemoryBudget exceeds the probed engine VM memory; the effective budget is clamped to the probe", "", false))
 	}
 	memoryRemaining := gate.remaining
-	if remaining < 0 {
-		remaining = 0
+	if busyWorkers > hostLimit {
 		plan.Problems = append(plan.Problems, problem(input.Now, "capacity-below-busy-count", "configured host capacity is below the current busy-worker count; active work is preserved and no new work is admitted", "", false))
 	}
 	busyByPool := make(map[string]int, len(targets))
@@ -333,7 +341,7 @@ func BuildPlan(input PlanInput) Plan {
 		}
 	}
 
-	projectedWorkers := activeWorkers
+	projectedWorkers := occupiedSlots
 	startNow := make(map[string]int, len(targets))
 	allocate := func(target config.Target, requested int) {
 		current := plan.DesiredWorkers[target.ID]
@@ -387,7 +395,7 @@ func BuildPlan(input PlanInput) Plan {
 
 	if reclaimSlots > 0 {
 		reserved := hostLimit - remaining
-		remaining = max(min(activeWorkers, hostLimit)-reserved-reclaimSlots, 0)
+		remaining = max(min(occupiedSlots, hostLimit)-reserved-reclaimSlots, 0)
 	}
 	var reservedHeadroom uint64
 	for _, target := range targets {
@@ -423,11 +431,21 @@ func BuildPlan(input PlanInput) Plan {
 	}
 
 	capacityDebt := busyWorkers > hostLimit
-	advertisedBudget := hostLimit
-	blockedStarts := projectedWorkers > max(activeWorkers, hostLimit)
-	fundedLimit := min(hostLimit, gate.advertisementLimit(input.Config.Resources.Worker.Memory, activeWorkers))
+	serviceableSlots := max(hostLimit-unserviceableSlots, 0)
+	advertisedBudget := serviceableSlots
+	blockedStarts := projectedWorkers > max(occupiedSlots, hostLimit)
+	fundedLimit := min(serviceableSlots, gate.advertisementLimit(input.Config.Resources.Worker.Memory, occupiedSlots-unserviceableSlots))
 	canDeferShrink := !waitingForWorkers && projectedWorkers <= fundedLimit && !gate.floorBlocked && !gate.overBudget
+	keepSurplus := input.RetirementBlocked && !capacityDebt && fundedLimit > 0 && !gate.floorBlocked && !gate.overBudget
 	advertisable := make(map[string]bool, len(targets))
+	deferShrink := func(poolID string, desired, surplus int) {
+		if plan.deferredShrink == nil {
+			plan.deferredShrink = make(map[string]int)
+		}
+		plan.deferredShrink[poolID] = surplus
+		plan.AdvertisedCapacity[poolID] = desired
+		advertisable[poolID] = true
+	}
 	type burstCandidate struct {
 		poolID      string
 		maxCapacity int
@@ -464,24 +482,20 @@ func BuildPlan(input PlanInput) Plan {
 			excess := active - desired
 			pool := poolByID[target.ID]
 			hasWork := (pool.TotalAssignedJobs > 0 && !pool.AssignmentsUnconfirmed) || busyByPool[target.ID] > 0
-			if excess > 1 && canDeferShrink && (hasWork || input.RetirementBlocked) && pool.Ready && pool.TotalAssignedJobs >= 0 &&
+			if excess > 1 && canDeferShrink && hasWork && pool.Ready && pool.TotalAssignedJobs >= 0 &&
 				!assignmentOverCap[target.ID] && active <= target.MaxCapacity {
-				if plan.deferredShrink == nil {
-					plan.deferredShrink = make(map[string]int)
-				}
-				plan.deferredShrink[target.ID] = excess
-				plan.AdvertisedCapacity[target.ID] = desired
-				advertisable[target.ID] = true
-				advertisedBudget = fundedLimit
+				deferShrink(target.ID, desired, excess)
 				continue
 			}
-			canKeepBurst := !waitingForWorkers && (desired == 0 || !blockedStarts)
+			canKeepBurst := !waitingForWorkers && ((desired == 0 && !keepSurplus) || !blockedStarts)
 			if excess == 1 && canKeepBurst && hostLimit > 0 && target.MaxCapacity > 0 && !capacityDebt && ready[target.ID] && !assignmentOverCap[target.ID] {
 				plan.AdvertisedCapacity[target.ID] = desired
 				advertisable[target.ID] = true
 				burstCandidates = append(burstCandidates, burstCandidate{
 					poolID: target.ID, maxCapacity: target.MaxCapacity, removable: removable,
 				})
+			} else if keepSurplus && ready[target.ID] && !assignmentOverCap[target.ID] && desired <= target.MaxCapacity {
+				deferShrink(target.ID, desired, min(excess, target.MaxCapacity-desired))
 			} else {
 				plan.quiesce(model.QuiesceReasonExcessWorkers)
 				for _, worker := range removable {
@@ -498,6 +512,9 @@ func BuildPlan(input PlanInput) Plan {
 		}
 	}
 
+	if len(plan.deferredShrink) > 0 {
+		advertisedBudget = fundedLimit
+	}
 	for _, capacity := range plan.AdvertisedCapacity {
 		advertisedBudget -= capacity
 	}
@@ -579,7 +596,7 @@ func BuildPlan(input PlanInput) Plan {
 	return plan
 }
 
-func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[string][]model.Worker, known map[string]struct{}, activeWorkers int) bool {
+func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[string][]model.Worker, known map[string]struct{}, occupiedSlots int) bool {
 	poolByID := make(map[string]PoolSnapshot, len(input.Pools))
 	reservations := make(map[string]int, len(input.Pools))
 	outstanding := false
@@ -601,7 +618,7 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 	}
 	appendSafeRemovals(plan, workersByPool, known, reservations)
 
-	remaining := max(hostWorkerLimit(input)-activeWorkers, 0)
+	remaining := max(hostWorkerLimit(input)-occupiedSlots, 0)
 	gate := evaluateMemoryBasis(input)
 	memoryRemaining := gate.remaining
 	memoryObservationValid := gate.budget > 0 ||
@@ -799,7 +816,7 @@ func evaluateMemoryBasis(input PlanInput) memoryBasis {
 		budget = input.EngineMemoryTotalBytes
 		basis.budgetClamped = true
 	}
-	reservations := activeWorkerReservations(input.Config, input.Workers)
+	reservations := workerReservations(input)
 	basis.budget = budget
 	basis.overBudget = reservations > budget
 	if reservations < budget {
@@ -809,14 +826,15 @@ func evaluateMemoryBasis(input PlanInput) memoryBasis {
 	return basis
 }
 
-func activeWorkerReservations(cfg config.Config, workers []model.Worker) uint64 {
+func workerReservations(input PlanInput) uint64 {
+	cfg := input.Config
 	memoryByPool := make(map[string]config.ByteSize, len(cfg.GitHub.Targets))
 	for _, target := range cfg.GitHub.Targets {
 		memoryByPool[target.ID] = target.EffectiveWorker(cfg.Resources.Worker).Memory
 	}
 	var total uint64
-	for _, worker := range workers {
-		if !worker.Active() {
+	for _, worker := range input.Workers {
+		if !input.occupiesHost(worker) {
 			continue
 		}
 		if worker.MemoryLimitBytes > 0 {

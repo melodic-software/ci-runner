@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -688,6 +689,117 @@ func TestRetirementBlockedPlanKeepsSurplusIdleWorkersInService(t *testing.T) {
 	plan := BuildPlan(input)
 	if plan.AdvertisedCapacity["org"] != 3 || plan.QuiesceReason != "" || len(plan.Remove) != 0 {
 		t.Fatalf("capacity=%v quiesce=%q removals=%d, want all three workers offered", plan.AdvertisedCapacity, plan.QuiesceReason, len(plan.Remove))
+	}
+}
+
+func TestRetirementBlockedPlanOffersIdleWorkersUpToTheHostLimit(t *testing.T) {
+	t.Parallel()
+	withPeer := func(in *PlanInput, peer PoolSnapshot, warmIdle int) {
+		peer.TargetID, peer.Ready = "peer", true
+		in.Config.GitHub.Targets = append(in.Config.GitHub.Targets, config.Target{ID: "peer", MaxCapacity: 3, WarmIdle: warmIdle, Priority: 1})
+		in.Pools = append(in.Pools, peer)
+	}
+	busy := func(count int) []model.Worker {
+		workers := idleWorkers("org", count)
+		for index := range workers {
+			workers[index].ID = fmt.Sprintf("busy-%d", index)
+			workers[index].State = model.WorkerBusy
+		}
+		return workers
+	}
+	limitTo := func(in *PlanInput, limit int) { in.Desired.TemporaryCapacityOverride = &limit }
+	tests := []struct {
+		name string
+		edit func(*PlanInput)
+		want map[string]int
+	}{
+		{name: "limit below the idle count", want: map[string]int{"org": 2}, edit: func(in *PlanInput) {
+			limitTo(in, 2)
+			in.Workers = idleWorkers("org", 3)
+		}},
+		{name: "pool maximum below the idle count", want: map[string]int{"org": 2}, edit: func(in *PlanInput) {
+			in.Config.GitHub.Targets[0].MaxCapacity = 2
+			in.Workers = idleWorkers("org", 3)
+		}},
+		{name: "peer wants a warm worker", want: map[string]int{"org": 2, "peer": 0}, edit: func(in *PlanInput) {
+			limitTo(in, 2)
+			withPeer(in, PoolSnapshot{}, 1)
+			in.Workers = idleWorkers("org", 2)
+		}},
+		{name: "peer wants the only slot for a warm worker", want: map[string]int{"org": 1, "peer": 0}, edit: func(in *PlanInput) {
+			limitTo(in, 1)
+			in.Config.GitHub.Targets[0].WarmIdle = 0
+			withPeer(in, PoolSnapshot{}, 1)
+			in.Workers = idleWorkers("org", 1)
+		}},
+		{name: "peer job waits for a slot", want: map[string]int{"org": 3, "peer": 0}, edit: func(in *PlanInput) {
+			withPeer(in, PoolSnapshot{TotalAssignedJobs: 1, DrainServiceCapacity: 1}, 0)
+			in.Workers = idleWorkers("org", 3)
+		}},
+		{name: "two pools share the limit", want: map[string]int{"org": 1, "peer": 1}, edit: func(in *PlanInput) {
+			limitTo(in, 2)
+			withPeer(in, PoolSnapshot{}, 1)
+			in.Workers = append(idleWorkers("org", 3), idleWorkers("peer", 3)...)
+		}},
+		{name: "busy workers fill the limit", want: map[string]int{"org": 2}, edit: func(in *PlanInput) {
+			limitTo(in, 2)
+			in.Workers = append(busy(2), idleWorkers("org", 3)...)
+		}},
+		{name: "busy workers exceed the limit", want: map[string]int{"org": 0}, edit: func(in *PlanInput) {
+			limitTo(in, 1)
+			in.Workers = append(busy(2), idleWorkers("org", 1)...)
+		}},
+		{name: "host memory at its floor", want: map[string]int{"org": 0}, edit: func(in *PlanInput) {
+			in.Config.Resources.WorkerMemoryBudget = 24 << 30
+			in.Resources.AvailableMemoryBytes = 1 << 30
+			in.Workers = idleWorkers("org", 3)
+		}},
+		{name: "unregistered worker holds a slot", want: map[string]int{"org": 2}, edit: func(in *PlanInput) {
+			in.Workers = idleWorkers("org", 3)
+			in.Workers[0].State = model.WorkerUnregistered
+		}},
+		{name: "unregistered worker holds its memory", want: map[string]int{"org": 1}, edit: func(in *PlanInput) {
+			in.Config.Resources.WorkerMemoryBudget = 16 << 30
+			in.Workers = idleWorkers("org", 1)
+			in.Workers[0].State = model.WorkerUnregistered
+			in.Pools[0].TotalAssignedJobs = 1
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			input := healthyInput()
+			input.RetirementBlocked = true
+			test.edit(&input)
+
+			plan := BuildPlan(input)
+			if !maps.Equal(plan.AdvertisedCapacity, test.want) {
+				t.Errorf("capacity = %v, want %v", plan.AdvertisedCapacity, test.want)
+			}
+		})
+	}
+}
+
+func TestRetirementBlockedPlanCountsUnregisteredWorkersAsRunning(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []model.Mode{model.ModeEnabled, model.ModeDisabled} {
+		for dead, wantStarts := range []int{3, 2, 1, 0} {
+			t.Run(fmt.Sprintf("%s %d dead", mode, dead), func(t *testing.T) {
+				t.Parallel()
+				input := healthyInput()
+				input.RetirementBlocked = true
+				input.Desired.Mode = mode
+				input.Pools[0].TotalAssignedJobs, input.Pools[0].DrainServiceCapacity = 3, 3
+				input.Workers = idleWorkers("org", dead)
+				for index := range input.Workers {
+					input.Workers[index].State = model.WorkerUnregistered
+				}
+
+				if starts := totalStarts(BuildPlan(input).Start); starts != wantStarts {
+					t.Errorf("starts = %d, want %d within the host limit of 3", starts, wantStarts)
+				}
+			})
+		}
 	}
 }
 

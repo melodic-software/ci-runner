@@ -81,13 +81,14 @@ type Reconciler struct {
 	shuttingDown      bool
 	pendingCapacity   map[string]int
 
-	engineMemoryTotal     uint64
-	inputIdle             *time.Duration
-	finalAdmissionAttempt bool
-	lastResourceGate      model.ResourceGateState
-	lastPowerGate         model.PowerGateState
-	observedStateSeen     bool
-	savedGatesUnread      bool
+	engineMemoryTotal           uint64
+	inputIdle                   *time.Duration
+	finalAdmissionAttempt       bool
+	lastResourceGate            model.ResourceGateState
+	lastPowerGate               model.PowerGateState
+	observedStateSeen           bool
+	savedGatesUnread            bool
+	unregisteredAwaitingRemoval map[string]struct{}
 
 	registrationCheckCursor uint64
 
@@ -154,9 +155,10 @@ func NewReconciler(cfg config.Config, version string, deps Dependencies) (*Recon
 			Multiplier: cfg.GitHub.Retry.Multiplier, JitterRatio: cfg.GitHub.Retry.JitterRatio,
 			MaxAttempts: cfg.GitHub.Retry.MaxAttempts, Jitter: cryptoJitter,
 		},
-		watchInterval:   watchInterval,
-		drainCapacity:   make(map[string]drainLimit),
-		pendingCapacity: make(map[string]int),
+		watchInterval:               watchInterval,
+		drainCapacity:               make(map[string]drainLimit),
+		pendingCapacity:             make(map[string]int),
+		unregisteredAwaitingRemoval: make(map[string]struct{}),
 	}, nil
 }
 
@@ -446,6 +448,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			record("worker-bookkeeping-error", "worker artifact bookkeeping failed; capacity is kept, and artifact cleanup and automatic retirement wait", "", true, listErr)
 		}
 	}
+	if !bookkeepingFailed {
+		clear(r.unregisteredAwaitingRemoval)
+	}
 	if enriched, lookupErr := r.enrichWorkerJobs(ctx, workers); lookupErr == nil {
 		workers = enriched
 	} else if jobStateKnown {
@@ -559,13 +564,14 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 				starts:     starts,
 				identities: identities,
 				baseline: startAdmissionBaseline{
-					pools:          pools,
-					previous:       previous,
-					desired:        desired,
-					power:          power,
-					resources:      resources,
-					desktop:        desktop,
-					newWorkBlocked: observationFailed,
+					pools:             pools,
+					previous:          previous,
+					desired:           desired,
+					power:             power,
+					resources:         resources,
+					desktop:           desktop,
+					newWorkBlocked:    observationFailed,
+					retirementBlocked: bookkeepingFailed,
 				},
 				latestResources: &resources,
 				now:             now,
@@ -633,23 +639,24 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			pollWatchDone <- r.watchPollCadence(pollWatchContext, cancel, cadenceState)
 		}()
 	}
+	hostInput := PlanInput{
+		Config: r.config, Desired: desired, Workers: workers, Resources: resources,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, RetirementBlocked: bookkeepingFailed,
+	}
 	activeByPool := make(map[string]int, len(pools))
-	activeWorkers := 0
+	occupiedSlots := 0
 	for _, worker := range workers {
 		if worker.Active() {
 			activeByPool[worker.PoolID]++
-			activeWorkers++
+		}
+		if hostInput.occupiesHost(worker) {
+			occupiedSlots++
 		}
 	}
 	canPreemptPool := make(map[string]bool, len(pools))
 	if !recoveryOnly && desired.Mode == model.ModeEnabled && !r.ShuttingDown() {
-		hostLimit := hostWorkerLimit(PlanInput{
-			Config: r.config, Desired: desired, Workers: workers, InputIdle: r.inputIdle,
-		})
-		if activeWorkers < hostLimit {
-			memoryGate := evaluateMemoryBasis(PlanInput{
-				Config: r.config, Workers: workers, Resources: resources, EngineMemoryTotalBytes: r.engineMemoryTotal,
-			})
+		if occupiedSlots < hostWorkerLimit(hostInput) {
+			memoryGate := evaluateMemoryBasis(hostInput)
 			if !memoryGate.floorBlocked {
 				for _, target := range r.config.GitHub.Targets {
 					workerMemory := target.EffectiveWorker(r.config.Resources.Worker).Memory
@@ -912,6 +919,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 				}
 				if !registered {
 					worker.State = model.WorkerUnregistered
+					if bookkeepingFailed {
+						r.unregisteredAwaitingRemoval[worker.ID] = struct{}{}
+					}
 					r.writeLog(ctx, LogEvent{At: now, Code: "runner-registration-missing", Message: "idle worker registration no longer exists and will be retired", PoolID: worker.PoolID, WorkerID: worker.ID})
 				}
 			}
@@ -1049,13 +1059,14 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		starts:     plan.Start,
 		identities: identities,
 		baseline: startAdmissionBaseline{
-			pools:          pools,
-			previous:       previous,
-			desired:        desired,
-			power:          power,
-			resources:      resources,
-			desktop:        desktop,
-			newWorkBlocked: observationFailed,
+			pools:             pools,
+			previous:          previous,
+			desired:           desired,
+			power:             power,
+			resources:         resources,
+			desktop:           desktop,
+			newWorkBlocked:    observationFailed,
+			retirementBlocked: bookkeepingFailed,
 		},
 		now:             now,
 		record:          record,
@@ -1492,13 +1503,14 @@ func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObse
 }
 
 type startAdmissionBaseline struct {
-	pools          []PoolSnapshot
-	previous       model.ObservedState
-	desired        model.DesiredState
-	power          model.PowerSnapshot
-	resources      model.ResourceSnapshot
-	desktop        model.DesktopStatus
-	newWorkBlocked bool
+	pools             []PoolSnapshot
+	previous          model.ObservedState
+	desired           model.DesiredState
+	power             model.PowerSnapshot
+	resources         model.ResourceSnapshot
+	desktop           model.DesktopStatus
+	newWorkBlocked    bool
+	retirementBlocked bool
 }
 
 type plannedStartsExecution struct {
@@ -1695,7 +1707,7 @@ func (r *Reconciler) freshStartAllowed(
 	input := PlanInput{
 		Config: r.config, Desired: desired, Previous: check.baseline.previous, Pools: check.baseline.pools,
 		Workers: check.batch.workers, Resources: resources, Power: power, Desktop: check.batch.desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: check.baseline.newWorkBlocked, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: check.baseline.newWorkBlocked, RetirementBlocked: check.baseline.retirementBlocked, Now: now,
 	}
 	if plansStart(BuildPlan(input), check.poolID) {
 		return true, false, nil
@@ -1965,6 +1977,9 @@ func (r *Reconciler) enrichWorkerJobs(ctx context.Context, workers []model.Worke
 		if jobID, found := catalog.ActiveJob(result[index].PoolID, result[index].Name); found {
 			result[index].JobID = jobID
 			result[index].State = model.WorkerBusy
+		}
+		if _, unregistered := r.unregisteredAwaitingRemoval[result[index].ID]; unregistered && result[index].State == model.WorkerIdle {
+			result[index].State = model.WorkerUnregistered
 		}
 	}
 	return result, nil
