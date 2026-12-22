@@ -1,0 +1,4 @@
+rules:
+  dangerous-triggers:
+    ignore:
+      - on-pull-request-unblock.yml
