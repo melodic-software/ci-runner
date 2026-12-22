@@ -101,6 +101,8 @@ type Reconciler struct {
 }
 
 const (
+	jobIndexUnreadableMessage = "durable job lifecycle state could not be read; new work and automatic retirement are blocked"
+
 	handshakeStaleCycleLimit = 3
 	peerPollPreemptGrace     = 5 * time.Millisecond
 )
@@ -417,24 +419,35 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		resources = model.ResourceSnapshot{}
 		record("resource-monitor-error", "resource observation failed; new work is blocked", "", true, resourceErr)
 	}
+	jobStateKnown := true
+	bookkeepingFailed := false
 	workers := []model.Worker(nil)
 	if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
 		latest, listErr := r.deps.Workers.List(ctx)
-		if listErr != nil {
+		bookkeepingErr, inventoryKnown := errors.AsType[*WorkerBookkeepingError](listErr)
+		switch {
+		case listErr == nil:
+			workers = latest
+		case !inventoryKnown:
 			observationFailed = true
 			record("worker-inventory-error", "managed-worker inventory failed; new work is blocked", "", true, listErr)
-		} else {
+		case bookkeepingErr.JobIndexUnreadable:
 			workers = latest
+			jobStateKnown = false
+			record("job-index-error", jobIndexUnreadableMessage, "", true, listErr)
+		default:
+			workers = latest
+			bookkeepingFailed = true
+			record("worker-bookkeeping-error", "worker artifact bookkeeping failed; capacity is kept, and artifact cleanup and automatic retirement wait", "", true, listErr)
 		}
 	}
-	jobStateKnown := true
-	if enriched, lookupErr := r.enrichWorkerJobs(ctx, workers); lookupErr != nil {
-		jobStateKnown = false
-		observationFailed = true
-		record("job-index-error", "durable job lifecycle state could not be read; new work and automatic retirement are blocked", "", true, lookupErr)
-	} else {
+	if enriched, lookupErr := r.enrichWorkerJobs(ctx, workers); lookupErr == nil {
 		workers = enriched
+	} else if jobStateKnown {
+		jobStateKnown = false
+		record("job-index-error", jobIndexUnreadableMessage, "", true, lookupErr)
 	}
+	observationFailed = observationFailed || !jobStateKnown
 
 	previousPools := make(map[string]model.PoolObservation, len(previous.Pools))
 	for _, pool := range previous.Pools {
@@ -510,7 +523,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	provisional := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: beforePoll, CapacityHysteresis: pending, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	r.noteResourceGate(ctx, provisional.ResourceGate, resources, now)
 	pollPlan := provisional
@@ -608,6 +621,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			advertised: pollPlan.AdvertisedCapacity, operationProblems: operationProblems,
 			engineMemoryTotal: r.engineMemoryTotal,
 			forcedZero:        recoveryOnly || desiredLoadErr != nil || observationFailed || r.ShuttingDown() || desired.Mode != model.ModeEnabled,
+			retirementBlocked: bookkeepingFailed,
 			checkpointErr:     checkpointErr,
 		}
 		go func() {
@@ -903,7 +917,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	plan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	alignAdvertisedCapacity(plan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if recoveryOnly {
@@ -942,6 +956,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		seenRemoval[worker.ID] = struct{}{}
 		if worker.State == model.WorkerBusy {
 			record("busy-worker-removal-refused", "controller policy refused to remove a busy worker", worker.PoolID, false, nil)
+			continue
+		}
+		if bookkeepingFailed && worker.State != model.WorkerExited {
+			note("worker-retirement-bookkeeping-unavailable", "worker removal was deferred until artifact bookkeeping succeeds", worker.PoolID)
 			continue
 		}
 		if worker.State == model.WorkerUnregistered {
@@ -1103,7 +1121,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	postPlan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, RetirementBlocked: bookkeepingFailed, Now: now,
 	})
 	alignAdvertisedCapacity(postPlan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if superseded(ctx) {

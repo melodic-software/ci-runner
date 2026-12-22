@@ -679,6 +679,18 @@ func TestNewWorkBlockedPlanStillStartsAStoppedDesktop(t *testing.T) {
 	}
 }
 
+func TestRetirementBlockedPlanKeepsSurplusIdleWorkersInService(t *testing.T) {
+	t.Parallel()
+	input := healthyInput()
+	input.RetirementBlocked = true
+	input.Workers = idleWorkers("org", 3)
+
+	plan := BuildPlan(input)
+	if plan.AdvertisedCapacity["org"] != 3 || plan.QuiesceReason != "" || len(plan.Remove) != 0 {
+		t.Fatalf("capacity=%v quiesce=%q removals=%d, want all three workers offered", plan.AdvertisedCapacity, plan.QuiesceReason, len(plan.Remove))
+	}
+}
+
 func TestResourceGateStateLegacyJSONBackwardCompatibility(t *testing.T) {
 	t.Parallel()
 	var state model.ResourceGateState

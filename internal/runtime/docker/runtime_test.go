@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"net"
@@ -832,6 +833,99 @@ func TestListReportsArtifactCleanupErrorsThroughOnError(t *testing.T) {
 	}
 }
 
+func TestListReturnsEveryWorkerWhenABookkeepingWriteFails(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeErr := errors.New("jobs.json is open in another process")
+	store := &writeFailingJobStore{Store: newTestJobStore(t, filepath.Join(root, "state")), err: writeErr}
+	engine := newFakeEngine()
+	engine.addContainer("idle", "idle", "running")
+	engine.addContainer("busy", "busy", "running")
+	runtime := newTestRuntime(t, engine, newArtifactSinkForTest(t, root, store, defaultArtifactPolicy()))
+	defer closeRuntime(t, runtime)
+
+	workers, err := runtime.List(context.Background())
+	bookkeeping, typed := errors.AsType[*controller.WorkerBookkeepingError](err)
+	if !typed || bookkeeping.JobIndexUnreadable || !errors.Is(err, writeErr) {
+		t.Fatalf("List error = %#v, want a bookkeeping write failure with a readable job index", err)
+	}
+	if len(workers) != 2 {
+		t.Fatalf("workers = %#v, want both containers", workers)
+	}
+
+	store.setErr(nil)
+	if _, err := runtime.List(context.Background()); err != nil {
+		t.Fatalf("List after the write recovered = %v", err)
+	}
+}
+
+func TestListMarksAnUnreadableJobIndex(t *testing.T) {
+	t.Parallel()
+	for _, containers := range []int{0, 1} {
+		t.Run(fmt.Sprintf("%d containers", containers), func(t *testing.T) {
+			t.Parallel()
+			engine := newFakeEngine()
+			for index := range containers {
+				engine.addContainer(fmt.Sprintf("worker-%d", index), "idle", "running")
+			}
+			runtime := newTestRuntime(t, engine, newArtifactSinkForTest(t, t.TempDir(), failingJobStore{}, defaultArtifactPolicy()))
+			defer closeRuntime(t, runtime)
+
+			workers, err := runtime.List(context.Background())
+			bookkeeping, typed := errors.AsType[*controller.WorkerBookkeepingError](err)
+			if !typed || !bookkeeping.JobIndexUnreadable {
+				t.Fatalf("List error = %#v, want an unreadable job index", err)
+			}
+			if len(workers) != containers {
+				t.Fatalf("workers = %#v, want %d", workers, containers)
+			}
+		})
+	}
+}
+
+func TestListFailureToReadDockerIsNotABookkeepingError(t *testing.T) {
+	t.Parallel()
+	engine := newFakeEngine()
+	engine.addContainer("idle", "idle", "running")
+	engine.listErr = errors.New("docker is unavailable")
+	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
+	defer closeRuntime(t, runtime)
+
+	workers, err := runtime.List(context.Background())
+	if _, typed := errors.AsType[*controller.WorkerBookkeepingError](err); typed || !errors.Is(err, engine.listErr) {
+		t.Fatalf("List error = %#v, want the Docker failure alone", err)
+	}
+	if workers != nil {
+		t.Fatalf("workers = %#v, want none from an unknown inventory", workers)
+	}
+}
+
+func TestListStillFinalizesExitedWorkersAfterABookkeepingFailure(t *testing.T) {
+	t.Parallel()
+	engine := newFakeEngine()
+	engine.setLogFrames(fakeLogFrame{stream: 1, payload: resourceEvidenceLogMarker + compactResourceEvidence(t, completeResourceEvidence) + "\n"})
+	engine.addContainer("exited-worker", "completed", "exited")
+	runtime := newTestRuntime(t, engine, &memoryArtifacts{adoptErr: errors.New("jobs.json is open in another process")})
+	defer closeRuntime(t, runtime)
+
+	if _, err := runtime.List(context.Background()); err == nil {
+		t.Fatal("the bookkeeping failure was not reported")
+	}
+	watch := runtime.watchForTest("exited-worker")
+	if watch == nil {
+		t.Fatal("the exited worker was not picked up for finalization")
+	}
+	engine.signalExit("exited-worker")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := waitForWatch(ctx, watch); err != nil {
+		t.Fatal(err)
+	}
+	if engine.hasContainer("exited-worker") {
+		t.Fatal("the finalized container was not removed")
+	}
+}
+
 func TestListReconstructsStateFromOfficialHookFile(t *testing.T) {
 	t.Parallel()
 	engine := newFakeEngine()
@@ -1471,6 +1565,7 @@ type fakeLogFrame struct {
 }
 
 type fakeEngine struct {
+	listErr             error
 	mu                  sync.Mutex
 	imagePresent        bool
 	pulls               int
@@ -1532,6 +1627,9 @@ func (e *fakeEngine) Info(context.Context, client.InfoOptions) (client.SystemInf
 func (e *fakeEngine) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.listErr != nil {
+		return client.ContainerListResult{}, e.listErr
+	}
 	items := make([]containertypes.Summary, 0, len(e.containers))
 	for _, container := range e.containers {
 		items = append(items, containertypes.Summary{ID: container.id, Labels: cloneLabels(container.labels), State: containertypes.ContainerState(container.state), Created: container.created})

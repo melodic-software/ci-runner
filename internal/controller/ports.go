@@ -44,7 +44,21 @@ func RunnerStartMayBeActive(err error) bool {
 	return !ok || typed.RunnerMayBeActive
 }
 
+// WorkerBookkeepingError reports that List read the complete worker inventory
+// but could not finish its artifact bookkeeping.
+type WorkerBookkeepingError struct {
+	Err error
+	// JobIndexUnreadable is set when the job index could not be read, so which
+	// workers hold a running job is unknown.
+	JobIndexUnreadable bool
+}
+
+func (e *WorkerBookkeepingError) Error() string { return e.Err.Error() }
+func (e *WorkerBookkeepingError) Unwrap() error { return e.Err }
+
 type WorkerRuntime interface {
+	// List returns the complete worker list with a *WorkerBookkeepingError.
+	// Any other error means the inventory is unknown.
 	List(context.Context) ([]model.Worker, error)
 	Start(context.Context, StartWorkerRequest) (model.Worker, error)
 	// RemoveIfIdle must re-check the worker at the point of removal and return

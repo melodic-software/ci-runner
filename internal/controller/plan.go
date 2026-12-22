@@ -48,7 +48,10 @@ type PlanInput struct {
 	// NewWorkBlocked admits no new work because an input this plan depends on
 	// could not be read. Jobs already assigned are still served.
 	NewWorkBlocked bool
-	Now            time.Time
+	// RetirementBlocked means idle workers cannot be retired in this step, so
+	// surplus ones stay in service instead of holding their pool at zero.
+	RetirementBlocked bool
+	Now               time.Time
 }
 
 type StartDecision struct {
@@ -452,7 +455,7 @@ func BuildPlan(input PlanInput) Plan {
 			excess := active - desired
 			pool := poolByID[target.ID]
 			hasWork := (pool.TotalAssignedJobs > 0 && !pool.AssignmentsUnconfirmed) || busyByPool[target.ID] > 0
-			if excess > 1 && canDeferShrink && hasWork && pool.Ready && pool.TotalAssignedJobs >= 0 &&
+			if excess > 1 && canDeferShrink && (hasWork || input.RetirementBlocked) && pool.Ready && pool.TotalAssignedJobs >= 0 &&
 				!assignmentOverCap[target.ID] && active <= target.MaxCapacity {
 				if plan.deferredShrink == nil {
 					plan.deferredShrink = make(map[string]int)

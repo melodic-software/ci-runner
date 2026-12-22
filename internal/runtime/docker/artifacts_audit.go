@@ -91,12 +91,7 @@ func (s *FileArtifactSink) Audit(ctx context.Context, adopted []ArtifactMetadata
 }
 
 func (s *FileArtifactSink) PurgeUnreferencedNow(ctx context.Context, adopted []ArtifactMetadata, dryRun bool) (ArtifactPurgeResult, error) {
-	adoptedIDs, snapshot, err := s.indexAdopted(ctx, adopted)
-	if err != nil {
-		return ArtifactPurgeResult{DryRun: dryRun}, err
-	}
-	now := time.Now().UTC()
-	if err := s.reconcileStaleOpen(ctx, snapshot, adoptedIDs, now); err != nil {
+	if err := s.recordInventory(ctx, adopted, s.currentTime()); err != nil {
 		return ArtifactPurgeResult{DryRun: dryRun}, err
 	}
 	catalog, err := s.loadCatalogStrict(ctx)
@@ -220,7 +215,10 @@ func (s *FileArtifactSink) loadCatalogStrict(ctx context.Context) (jobindex.Cata
 	if errors.Is(err, jobindex.ErrNotFound) {
 		return jobindex.Catalog{}, nil
 	}
-	return catalog, err
+	if err != nil {
+		return jobindex.Catalog{}, fmt.Errorf("%w: %w", errJobIndexUnreadable, err)
+	}
+	return catalog, nil
 }
 
 func (s *FileArtifactSink) loadCatalogSoft(ctx context.Context) (jobindex.Catalog, bool, string) {

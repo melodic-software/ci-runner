@@ -21,6 +21,7 @@ type pollCadenceState struct {
 	advertised        map[string]int
 	operationProblems []model.Problem
 	forcedZero        bool
+	retirementBlocked bool
 	checkpointErr     error
 	engineMemoryTotal uint64
 }
@@ -211,7 +212,7 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 				input := PlanInput{
 					Config: r.config, Desired: state.desired, Previous: checkpoint, CapacityHysteresis: state.advertised, Pools: state.pools,
 					Workers: workers, Resources: resources, Power: power, Desktop: state.desktop,
-					EngineMemoryTotalBytes: state.engineMemoryTotal, InputIdle: r.readInputIdle(), Now: now,
+					EngineMemoryTotalBytes: state.engineMemoryTotal, InputIdle: r.readInputIdle(), RetirementBlocked: state.retirementBlocked, Now: now,
 				}
 				r.noteInteractiveCap(ctx, input, now)
 				plan := BuildPlan(input)

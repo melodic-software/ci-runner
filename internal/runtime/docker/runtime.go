@@ -296,17 +296,19 @@ func (r *Runtime) List(ctx context.Context) ([]model.Worker, error) {
 	if err != nil {
 		return nil, err
 	}
+	var listErr error
 	if err := r.opts.Artifacts.AdoptAndCleanup(ctx, adopted); err != nil {
 		err = fmt.Errorf("adopt workers before artifact cleanup: %w", err)
-		if ctx.Err() == nil {
-			r.opts.OnError(err)
+		if ctx.Err() != nil {
+			return nil, err
 		}
-		return nil, err
+		r.opts.OnError(err)
+		listErr = &controller.WorkerBookkeepingError{Err: err, JobIndexUnreadable: errors.Is(err, errJobIndexUnreadable)}
 	}
 	for _, metadata := range adopted {
 		r.ensureWatch(metadata.ContainerID, nil)
 	}
-	return workers, nil
+	return workers, listErr
 }
 
 func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerRequest) (worker model.Worker, resultErr error) {

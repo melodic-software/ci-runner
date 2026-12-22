@@ -19,7 +19,10 @@ import (
 	statefs "github.com/melodic-software/ci-runner/internal/state/fs"
 )
 
-var ErrArtifactTooLarge = errors.New("worker artifact exceeds configured size limit")
+var (
+	ErrArtifactTooLarge   = errors.New("worker artifact exceeds configured size limit")
+	errJobIndexUnreadable = errors.New("read job index")
+)
 
 const (
 	truncationMarker        = "\n[ci-runner: worker output truncated at configured diagnostics.maxFileSize]\n"
@@ -340,12 +343,8 @@ func isContextTermination(ctx context.Context, err error) bool {
 }
 
 func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []ArtifactMetadata) error {
-	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
-	if err != nil {
-		return err
-	}
 	now := s.currentTime()
-	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
+	if err := s.recordInventory(ctx, adopted, now); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -354,7 +353,7 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 	if !due {
 		return nil
 	}
-	err = s.cleanup(ctx, adopted, now)
+	err := s.cleanup(ctx, adopted, now)
 	s.recordCleanupAttempt(ctx, now, err)
 	return err
 }
@@ -363,12 +362,8 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 // provide a fresh fixed-endpoint Docker inventory; all listed containers are
 // durably marked open and excluded before cleanup begins.
 func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMetadata) error {
-	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
-	if err != nil {
-		return err
-	}
 	now := s.currentTime()
-	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
+	if err := s.recordInventory(ctx, adopted, now); err != nil {
 		return err
 	}
 	if err := s.cleanup(ctx, adopted, now); err != nil {
@@ -378,61 +373,49 @@ func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMet
 	return nil
 }
 
-func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactMetadata) (map[string]struct{}, jobindex.Catalog, error) {
-	catalog, err := s.jobs.Load(ctx)
-	if err != nil && !errors.Is(err, jobindex.ErrNotFound) {
-		return nil, jobindex.Catalog{}, err
+func (s *FileArtifactSink) recordInventory(ctx context.Context, adopted []ArtifactMetadata, now time.Time) error {
+	catalog, err := s.loadCatalogStrict(ctx)
+	if err != nil {
+		return err
 	}
 	indexes := make(map[string]int, len(catalog.Records))
 	for index, record := range catalog.Records {
 		indexes[record.PoolID+"\x00"+record.RunnerName] = index
 	}
-	now := s.currentTime()
+	open, closed := true, false
 	adoptedIDs := make(map[string]struct{}, len(adopted))
+	var patches []jobindex.Patch
 	for _, metadata := range adopted {
 		adoptedIDs[metadata.ContainerID] = struct{}{}
-		open := true
 		patch := jobindex.Patch{
 			PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
 			ArtifactStartedAt: metadata.StartedAt, Open: &open,
 		}
-		key := patch.PoolID + "\x00" + patch.RunnerName
-		index, found := indexes[key]
-		if found {
+		if index, found := indexes[patch.PoolID+"\x00"+patch.RunnerName]; found {
 			current := catalog.Records[index]
 			if merged, err := jobindex.Merge(current, patch, now); err == nil && merged == current {
 				continue
 			}
 		}
-		record, err := s.jobs.Upsert(ctx, patch)
-		if err != nil {
-			return nil, jobindex.Catalog{}, fmt.Errorf("adopt worker artifact record: %w", err)
-		}
-		if found {
-			catalog.Records[index] = record
-		} else {
-			indexes[key] = len(catalog.Records)
-			catalog.Records = append(catalog.Records, record)
-		}
+		patches = append(patches, patch)
 	}
-	return adoptedIDs, catalog, nil
-}
-
-func (s *FileArtifactSink) reconcileStaleOpen(ctx context.Context, catalog jobindex.Catalog, adopted map[string]struct{}, now time.Time) error {
-	closed := false
 	for _, record := range catalog.Records {
 		if !record.Open || record.ContainerID == "" || record.TombstonedAt != nil {
 			continue
 		}
-		if _, active := adopted[record.ContainerID]; active {
+		if _, active := adoptedIDs[record.ContainerID]; active {
 			continue
 		}
-		if _, err := s.jobs.Upsert(ctx, jobindex.Patch{
+		patches = append(patches, jobindex.Patch{
 			PoolID: record.PoolID, RunnerName: record.RunnerName, ContainerID: record.ContainerID,
 			FinalizedAt: now, Open: &closed,
-		}); err != nil {
-			return fmt.Errorf("close stale worker artifact record: %w", err)
-		}
+		})
+	}
+	if len(patches) == 0 {
+		return nil
+	}
+	if _, err := s.jobs.UpsertMany(ctx, patches); err != nil {
+		return fmt.Errorf("record worker inventory: %w", err)
 	}
 	return nil
 }
@@ -477,7 +460,7 @@ func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetada
 		return s.runArtifactSweeps(ctx, referenced, nil, now)
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errJobIndexUnreadable, err)
 	}
 
 	referenced, _ := buildReferencedFromCatalog(s.logDirectory, s.diagnosticDirectory, catalog)

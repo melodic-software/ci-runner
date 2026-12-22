@@ -734,6 +734,74 @@ func TestAdoptAndCleanupLoadsTheCatalogOnceIndependentOfContainerCount(t *testin
 	}
 }
 
+func TestFailedAdoptionWriteIsTriedOnceAndDefersCleanup(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	base := newTestJobStore(t, filepath.Join(root, "state"))
+	expiredPath := filepath.Join(root, "logs", "expired.log")
+	writeErr := errors.New("jobs.json is open in another process")
+	store := &writeFailingJobStore{Store: base, err: writeErr}
+	sink := newArtifactSinkForTest(t, root, store, defaultArtifactPolicy())
+	if err := os.WriteFile(expiredPath, []byte("expired"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open, closed := true, false
+	for _, patch := range []jobindex.Patch{
+		{PoolID: "org", RunnerName: "expired", ContainerID: "container-expired", LogPath: expiredPath, FinalizedAt: time.Now().Add(-48 * time.Hour), Open: &closed},
+		{PoolID: "org", RunnerName: "gone", ContainerID: "container-gone", Open: &open},
+	} {
+		if _, err := base.Upsert(context.Background(), patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	adopted := []ArtifactMetadata{testArtifactMetadata("container-1", "runner-1"), testArtifactMetadata("container-2", "runner-2")}
+
+	if err := sink.AdoptAndCleanup(context.Background(), adopted); !errors.Is(err, writeErr) {
+		t.Fatalf("adoption error = %v, want the write failure", err)
+	}
+	if store.writes != 1 {
+		t.Fatalf("write attempts = %d, want 1 because every blocked write waits out its own retries", store.writes)
+	}
+	if _, err := os.Stat(expiredPath); err != nil {
+		t.Fatalf("cleanup ran although the inventory was not recorded: %v", err)
+	}
+
+	store.setErr(nil)
+	if err := sink.AdoptAndCleanup(context.Background(), adopted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(expiredPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deferred cleanup did not run after the write recovered: %v", err)
+	}
+	if record, err := base.FindByRunner(context.Background(), "org", "gone"); err != nil || record.Open {
+		t.Fatalf("record of a missing container = %#v, %v; want closed", record, err)
+	}
+}
+
+func TestOneConflictingRecordDoesNotBlockAdoptingOthers(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := newTestJobStore(t, filepath.Join(root, "state"))
+	sink := newArtifactSinkForTest(t, root, store, defaultArtifactPolicy())
+	open := true
+	if _, err := store.Upsert(context.Background(), jobindex.Patch{
+		PoolID: "org", RunnerName: "conflict", ContainerID: "container-original", Open: &open,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err := sink.AdoptAndCleanup(context.Background(), []ArtifactMetadata{
+		testArtifactMetadata("container-other", "conflict"),
+		testArtifactMetadata("container-healthy", "healthy"),
+	})
+	if !errors.Is(err, jobindex.ErrConflict) {
+		t.Fatalf("adoption error = %v, want the conflict reported", err)
+	}
+	if record, err := store.FindByRunner(context.Background(), "org", "healthy"); err != nil || !record.Open || record.ContainerID != "container-healthy" {
+		t.Fatalf("healthy worker record = %#v, %v; want it adopted", record, err)
+	}
+}
+
 func TestRetentionSweepDirectoryScansDoNotScaleWithRecordCount(t *testing.T) {
 	scans := 0
 	t.Cleanup(func() { readArtifactDirectory = os.ReadDir })
@@ -814,6 +882,40 @@ func (s *countingJobStore) Upsert(ctx context.Context, patch jobindex.Patch) (jo
 
 func (s *countingJobStore) UpsertMany(ctx context.Context, patches []jobindex.Patch) ([]jobindex.Record, error) {
 	s.upserts++
+	return s.Store.UpsertMany(ctx, patches)
+}
+
+type writeFailingJobStore struct {
+	jobindex.Store
+	mu     sync.Mutex
+	err    error
+	writes int
+}
+
+func (s *writeFailingJobStore) setErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err = err
+}
+
+func (s *writeFailingJobStore) attempt() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writes++
+	return s.err
+}
+
+func (s *writeFailingJobStore) Upsert(ctx context.Context, patch jobindex.Patch) (jobindex.Record, error) {
+	if err := s.attempt(); err != nil {
+		return jobindex.Record{}, err
+	}
+	return s.Store.Upsert(ctx, patch)
+}
+
+func (s *writeFailingJobStore) UpsertMany(ctx context.Context, patches []jobindex.Patch) ([]jobindex.Record, error) {
+	if err := s.attempt(); err != nil {
+		return nil, err
+	}
 	return s.Store.UpsertMany(ctx, patches)
 }
 
