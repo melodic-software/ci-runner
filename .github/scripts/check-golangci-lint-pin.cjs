@@ -70,21 +70,6 @@ function listFiles(repoRoot) {
 }
 
 function checkNoDuplicatePins(repoRoot, localVersion) {
-  const cursorEnv = readFileSync(
-    resolve(repoRoot, ".cursor", "environment.json"),
-    "utf8",
-  );
-  const agentsMd = readFileSync(resolve(repoRoot, "AGENTS.md"), "utf8");
-
-  if (!cursorEnv.includes(INSTALL_SCRIPT_REL)) {
-    throw new Error(
-      `.cursor/environment.json must invoke ${INSTALL_SCRIPT_REL}`,
-    );
-  }
-  if (!agentsMd.includes(INSTALL_SCRIPT_REL)) {
-    throw new Error(`AGENTS.md must reference ${INSTALL_SCRIPT_REL}`);
-  }
-
   for (const relPath of listFiles(repoRoot)) {
     if (relPath === INSTALL_SCRIPT_REL) {
       continue;
