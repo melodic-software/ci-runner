@@ -558,27 +558,79 @@ func TestLegacyBlockedGateMigratesToCPUAndRequiresResumeHysteresis(t *testing.T)
 	}
 }
 
-func TestInvalidObservationReasonRecoversOnlyAfterHealthyHysteresis(t *testing.T) {
+func TestInvalidObservationGateReopensOnFirstValidReading(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
 	input.Resources.TotalMemoryBytes = 0
 
 	plan := BuildPlan(input)
-	if plan.Phase != model.PhaseResourceConstrained || plan.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
-		t.Fatalf("invalid observation gate = %#v", plan.ResourceGate)
+	if plan.Phase != model.PhaseResourceConstrained || plan.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation || plan.AdvertisedCapacity["org"] != 0 {
+		t.Fatalf("invalid observation gate = %#v capacity=%v", plan.ResourceGate, plan.AdvertisedCapacity)
 	}
 
 	input.Previous.ResourceGate = plan.ResourceGate
 	input.Resources = healthyInput().Resources
+	input.Now = input.Now.Add(time.Second)
 	plan = BuildPlan(input)
-	if plan.Phase != model.PhaseResourceConstrained || plan.ResourceGate.HealthySince == nil || plan.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
-		t.Fatalf("invalid-observation gate recovered without hysteresis: %#v", plan.ResourceGate)
+	if plan.Phase != model.PhaseReady || plan.ResourceGate != (model.ResourceGateState{}) || plan.AdvertisedCapacity["org"] != 3 {
+		t.Fatalf("first valid reading did not reopen the gate: %#v capacity=%v", plan.ResourceGate, plan.AdvertisedCapacity)
+	}
+}
+
+func TestInvalidReadingsDoNotShortenCPUClosure(t *testing.T) {
+	t.Parallel()
+	for _, invalidReadings := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d invalid", invalidReadings), func(t *testing.T) {
+			t.Parallel()
+			input := healthyInput()
+			healthySince := input.Now.Add(-59 * time.Second)
+			input.Previous.ResourceGate = model.ResourceGateState{
+				Blocked: true, Reason: model.ResourceGateReasonCPU, HealthySince: &healthySince,
+			}
+			valid := input.Resources
+			advance := func(resources model.ResourceSnapshot, elapsed time.Duration) Plan {
+				input.Resources = resources
+				input.Now = input.Now.Add(elapsed)
+				plan := BuildPlan(input)
+				input.Previous.ResourceGate = plan.ResourceGate
+				return plan
+			}
+
+			for range invalidReadings {
+				if plan := advance(model.ResourceSnapshot{}, time.Second); plan.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
+					t.Fatalf("reason during an invalid reading = %q, want invalid-observation", plan.ResourceGate.Reason)
+				}
+			}
+			for _, elapsed := range []time.Duration{time.Second, 59 * time.Second} {
+				plan := advance(valid, elapsed)
+				if plan.Phase != model.PhaseResourceConstrained || plan.ResourceGate.Reason != model.ResourceGateReasonCPU || plan.AdvertisedCapacity["org"] != 0 {
+					t.Fatalf("CPU closure ended before its full recovery window: phase=%s gate=%#v", plan.Phase, plan.ResourceGate)
+				}
+			}
+			if plan := advance(valid, time.Second); plan.Phase != model.PhaseReady || plan.ResourceGate != (model.ResourceGateState{}) {
+				t.Fatalf("CPU closure outlived its recovery window: phase=%s gate=%#v", plan.Phase, plan.ResourceGate)
+			}
+		})
+	}
+}
+
+func TestHighCPUAfterInvalidReadingUsesObservationWindow(t *testing.T) {
+	t.Parallel()
+	input := healthyInput()
+	input.Resources = model.ResourceSnapshot{}
+	input.Previous.ResourceGate = BuildPlan(input).ResourceGate
+	input.Resources = healthyInput().Resources
+	input.Resources.CPUUtilizationPercent = 90
+
+	plan := BuildPlan(input)
+	if plan.Phase != model.PhaseReady || plan.ResourceGate.Blocked {
+		t.Fatalf("one high CPU sample after an invalid reading closed the gate: %#v", plan.ResourceGate)
 	}
 	input.Previous.ResourceGate = plan.ResourceGate
 	input.Now = input.Now.Add(60 * time.Second)
 	plan = BuildPlan(input)
-	if plan.Phase != model.PhaseReady || plan.ResourceGate != (model.ResourceGateState{}) {
-		t.Fatalf("invalid-observation gate did not clear after healthy hysteresis: %#v", plan.ResourceGate)
+	if plan.Phase != model.PhaseResourceConstrained || plan.ResourceGate.Reason != model.ResourceGateReasonCPU {
+		t.Fatalf("sustained high CPU did not close the gate: %#v", plan.ResourceGate)
 	}
 }
 

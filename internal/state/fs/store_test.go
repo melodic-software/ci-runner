@@ -366,6 +366,33 @@ func TestStoreRoundTripsUnregisteredWorkerState(t *testing.T) {
 	}
 }
 
+func TestObservedGateKeepsPendingCPUClosureAcrossRestart(t *testing.T) {
+	t.Parallel()
+	store, directory := newTestStore(t)
+	want := model.ResourceGateState{
+		Blocked: true, Reason: model.ResourceGateReasonInvalidObservation, CPUClosurePending: true,
+	}
+	if err := store.SaveObserved(context.Background(), model.ObservedState{
+		SchemaVersion: 1, Phase: model.PhaseResourceConstrained,
+		HeartbeatAt: time.Date(2026, 7, 9, 1, 2, 3, 0, time.UTC), ResourceGate: want,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.LoadObserved(context.Background())
+	if err != nil || loaded.ResourceGate != want {
+		t.Fatalf("restarted gate = %#v, %v; want %#v", loaded.ResourceGate, err, want)
+	}
+
+	withoutField := `{"schemaVersion":1,"phase":"resource-constrained","heartbeatAt":"2026-07-09T01:02:03Z","resourceGate":{"blocked":true,"reason":"invalid-observation"}}`
+	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(withoutField), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = store.LoadObserved(context.Background())
+	if err != nil || !loaded.ResourceGate.Blocked || loaded.ResourceGate.CPUClosurePending {
+		t.Fatalf("gate from a file without the field = %#v, %v", loaded.ResourceGate, err)
+	}
+}
+
 func TestStoreRejectsUnknownFieldsAndMultipleValues(t *testing.T) {
 	store, directory := newTestStore(t)
 	if err := os.MkdirAll(directory, 0o700); err != nil {

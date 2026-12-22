@@ -170,6 +170,9 @@ type ResourceGateState struct {
 	Reason       ResourceGateReason `json:"reason,omitempty"`
 	HighCPUSince *time.Time         `json:"highCpuSince,omitempty"`
 	HealthySince *time.Time         `json:"healthySince,omitempty"`
+	// CPUClosurePending marks an invalid-observation gate that replaced a CPU
+	// closure, which still owes its full recovery window.
+	CPUClosurePending bool `json:"cpuClosurePending,omitempty"`
 }
 
 // PowerGateState persists stable-AC recovery state across a restart.

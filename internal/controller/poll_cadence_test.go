@@ -59,6 +59,38 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 	})
 }
 
+func TestInvalidObservationRecoveryRestartsZeroCapacityPollAtNextTick(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		harness := newHarness(t, model.ModeEnabled)
+		interval := harness.controller.config.Controller.ReconcileInterval.Duration
+		valid := model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}
+		resources := &mutableResources{snapshot: model.ResourceSnapshot{}}
+		harness.controller.deps.Resources = resources
+		blocking := newFirstBlockingScaleSet(harness.scaleSets)
+		harness.controller.deps.ScaleSets = blocking
+		started := time.Now()
+		done := make(chan ReconcileResult, 1)
+		go func() {
+			result, _ := harness.controller.Step(context.Background())
+			done <- result
+		}()
+		synctest.Wait()
+		resources.set(valid)
+
+		result := <-done
+		if elapsed := time.Since(started); elapsed != interval {
+			t.Fatalf("capacity returned after %s, want one %s cadence tick", elapsed, interval)
+		}
+		if result.Observed.Phase != model.PhaseReady || result.Observed.ResourceGate.Blocked {
+			t.Fatalf("gate did not reopen on the first valid reading: %#v", result.Observed)
+		}
+		if got := blocking.capacitiesSnapshot(); fmt.Sprint(got) != "[0 3]" {
+			t.Fatalf("advertised capacities = %v, want [0 3]", got)
+		}
+	})
+}
+
 func TestReturningUserWithdrawsCapacityFromOpenLongPoll(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)

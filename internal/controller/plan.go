@@ -701,11 +701,21 @@ func hasActiveWorkers(workers []model.Worker) bool {
 func evaluateResourceGate(previous model.ResourceGateState, snapshot model.ResourceSnapshot, policy config.Resources, now time.Time) (model.ResourceGateState, bool, string) {
 	state := previous
 	if snapshot.TotalMemoryBytes == 0 || snapshot.AvailableMemoryBytes > snapshot.TotalMemoryBytes || math.IsNaN(snapshot.CPUUtilizationPercent) || math.IsInf(snapshot.CPUUtilizationPercent, 0) || snapshot.CPUUtilizationPercent < 0 || snapshot.CPUUtilizationPercent > 100 {
+		if state.Blocked && state.Reason == model.ResourceGateReasonCPU {
+			state.CPUClosurePending = true
+		}
 		state.Blocked = true
 		state.Reason = model.ResourceGateReasonInvalidObservation
 		state.HighCPUSince = nil
 		state.HealthySince = nil
 		return state, false, "resource monitor returned an out-of-range CPU or physical-memory observation"
+	}
+	if state.Blocked && state.Reason == model.ResourceGateReasonInvalidObservation {
+		if state.CPUClosurePending {
+			state = model.ResourceGateState{Blocked: true, Reason: model.ResourceGateReasonCPU}
+		} else {
+			state = model.ResourceGateState{}
+		}
 	}
 	if state.Blocked && state.Reason == "" {
 		state.HighCPUSince = nil
