@@ -1,4 +1,0 @@
-{
-  "name": "ci-runner",
-  "install": "set -e; go mod download; go build ./...; bash ./scripts/install-golangci-lint.sh; grep -qxF 'export PATH=$(go env GOPATH)/bin:$PATH' $HOME/.bashrc || echo 'export PATH=$(go env GOPATH)/bin:$PATH' >> $HOME/.bashrc"
-}
