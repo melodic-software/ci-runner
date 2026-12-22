@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -93,12 +91,7 @@ func (i *LocalDoctorInspector) Inspect(ctx context.Context, request DoctorInspec
 		checks = append(checks, DoctorCheck{Name: "acl/" + root.name, Healthy: err == nil, Detail: detail})
 	}
 
-	secretIDs := make(map[string]struct{}, len(i.Config.GitHub.Targets))
-	for _, target := range i.Config.GitHub.Targets {
-		secretIDs[target.SecretID] = struct{}{}
-	}
-	orderedSecretIDs := slices.Sorted(maps.Keys(secretIDs))
-	for _, id := range orderedSecretIDs {
+	for _, id := range configuredSecretIDs(i.Config) {
 		path := filepath.Join(i.Config.Paths.Secrets, id+".dpapi")
 		if i.ACL == nil {
 			checks = append(checks, DoctorCheck{Name: "credential-acl/" + id, Healthy: false, Detail: "ACL verifier is unavailable"})

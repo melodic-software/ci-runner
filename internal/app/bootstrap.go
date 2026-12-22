@@ -32,28 +32,9 @@ func RunMain(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		writeln(errOut, err)
 		return ExitUsage
 	}
-	file, err := os.Open(configPath)
+	cfg, err := loadConfiguration(configPath)
 	if err != nil {
-		return reportConfigLoadFailure(configLoadFailure{
-			out:           out,
-			errOut:        errOut,
-			jsonRequested: requestsJSONConfigValidation(commandArgs),
-			action:        "open",
-			configPath:    configPath,
-			err:           err,
-		})
-	}
-	cfg, loadErr := config.Load(file)
-	closeErr := file.Close()
-	if err := errors.Join(loadErr, closeErr); err != nil {
-		return reportConfigLoadFailure(configLoadFailure{
-			out:           out,
-			errOut:        errOut,
-			jsonRequested: requestsJSONConfigValidation(commandArgs),
-			action:        "load",
-			configPath:    configPath,
-			err:           err,
-		})
+		return reportConfigLoadFailure(out, errOut, requestsJSONConfigValidation(commandArgs), err)
 	}
 	for _, warning := range cfg.Warnings {
 		writef(errOut, "warning: %s\n", warning)
@@ -107,8 +88,8 @@ func RunMain(ctx context.Context, args []string, in io.Reader, out, errOut io.Wr
 		Secrets:   secretImporter,
 		ForceStop: ControlForceStopper{Client: controlClient},
 		Logs: &FileLogs{
-			ControllerDirectory: filepath.Join(cfg.Paths.Logs, "controller"),
-			WorkerLogDirectory:  filepath.Join(cfg.Paths.Logs, "workers"),
+			ControllerDirectory: controllerLogDirectory(cfg),
+			WorkerLogDirectory:  workerLogDirectory(cfg),
 			DiagnosticDirectory: cfg.Paths.Diagnostics,
 			Jobs:                jobs,
 			Cleaner:             newWorkerArtifactMaintenance(cfg, acl, jobs),
@@ -178,63 +159,40 @@ type configValidationPaths struct {
 }
 
 func newConfigValidationResult(cfg config.Config) (configValidationResult, error) {
-	canonical := func(name, value string) (string, error) {
-		normalized, err := config.CanonicalWindowsLocalPath(value)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", name, err)
-		}
-		return normalized, nil
-	}
-	manifest, err := canonical("release.compatibilityManifest", cfg.Release.CompatibilityManifest)
-	if err != nil {
-		return configValidationResult{}, err
-	}
-	secrets, err := canonical("paths.secrets", cfg.Paths.Secrets)
-	if err != nil {
-		return configValidationResult{}, err
-	}
-	statePath, err := canonical("paths.state", cfg.Paths.State)
-	if err != nil {
-		return configValidationResult{}, err
-	}
-	logs, err := canonical("paths.logs", cfg.Paths.Logs)
-	if err != nil {
-		return configValidationResult{}, err
-	}
-	diagnostics, err := canonical("paths.diagnostics", cfg.Paths.Diagnostics)
-	if err != nil {
-		return configValidationResult{}, err
-	}
-	return configValidationResult{
+	result := configValidationResult{
 		SchemaVersion: 1,
 		Valid:         true,
 		HostID:        cfg.Host.ID,
 		TargetCount:   len(cfg.GitHub.Targets),
-		Release:       configValidationRelease{CompatibilityManifest: manifest},
-		Paths: configValidationPaths{
-			Secrets: secrets, State: statePath, Logs: logs, Diagnostics: diagnostics,
-		},
-	}, nil
+	}
+	for _, path := range []struct {
+		name, value string
+		canonical   *string
+	}{
+		{name: "release.compatibilityManifest", value: cfg.Release.CompatibilityManifest, canonical: &result.Release.CompatibilityManifest},
+		{name: "paths.secrets", value: cfg.Paths.Secrets, canonical: &result.Paths.Secrets},
+		{name: "paths.state", value: cfg.Paths.State, canonical: &result.Paths.State},
+		{name: "paths.logs", value: cfg.Paths.Logs, canonical: &result.Paths.Logs},
+		{name: "paths.diagnostics", value: cfg.Paths.Diagnostics, canonical: &result.Paths.Diagnostics},
+	} {
+		canonical, err := config.CanonicalWindowsLocalPath(path.value)
+		if err != nil {
+			return configValidationResult{}, fmt.Errorf("%s: %w", path.name, err)
+		}
+		*path.canonical = canonical
+	}
+	return result, nil
 }
 
-type configLoadFailure struct {
-	out           io.Writer
-	errOut        io.Writer
-	jsonRequested bool
-	action        string
-	configPath    string
-	err           error
-}
-
-func reportConfigLoadFailure(failure configLoadFailure) int {
-	if failure.jsonRequested {
-		_ = json.NewEncoder(failure.out).Encode(struct {
+func reportConfigLoadFailure(out, errOut io.Writer, jsonRequested bool, err error) int {
+	if jsonRequested {
+		_ = json.NewEncoder(out).Encode(struct {
 			SchemaVersion int    `json:"schemaVersion"`
 			Valid         bool   `json:"valid"`
 			Error         string `json:"error"`
-		}{SchemaVersion: 1, Valid: false, Error: failure.err.Error()})
+		}{SchemaVersion: 1, Valid: false, Error: errors.Unwrap(err).Error()})
 	} else {
-		writef(failure.errOut, "%s configuration %q: %v\n", failure.action, failure.configPath, failure.err)
+		writeln(errOut, err)
 	}
 	return ExitInvalidConfig
 }

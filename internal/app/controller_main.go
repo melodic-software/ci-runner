@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/buildinfo"
@@ -50,8 +49,7 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		return err
 	}
 	acl := secret.NewAccessController()
-	controllerLogDirectory := filepath.Join(cfg.Paths.Logs, "controller")
-	for _, directory := range []string{cfg.Paths.State, controllerLogDirectory, filepath.Join(cfg.Paths.Logs, "workers"), cfg.Paths.Diagnostics} {
+	for _, directory := range []string{cfg.Paths.State, controllerLogDirectory(cfg), workerLogDirectory(cfg), cfg.Paths.Diagnostics} {
 		if err := preparePrivateRuntimeDirectory(directory, acl); err != nil {
 			return err
 		}
@@ -62,7 +60,7 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 	if err := acl.Verify(cfg.Paths.Secrets); err != nil {
 		return fmt.Errorf("verify secret directory ACL: %w", err)
 	}
-	logs, err := host.NewJSONLogSink(controllerLogDirectory, cfg.Logs.Controller, cfg.Logs.CleanupEvery.Duration, acl)
+	logs, err := host.NewJSONLogSink(controllerLogDirectory(cfg), cfg.Logs.Controller, cfg.Logs.CleanupEvery.Duration, acl)
 	if err != nil {
 		return err
 	}
@@ -70,7 +68,7 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		_ = logs.Close()
 	}()
 	logEvent := func(code, message string) {
-		_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: code, Message: message})
+		writeControllerLog(logs, code, message)
 	}
 	for _, warning := range cfg.Warnings {
 		logEvent("config-warning", warning)
@@ -173,6 +171,11 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		_ = scaleSets.Close(context.Background())
 		return fail("docker-runtime-error", err)
 	}
+	failRuntime := func(code string, err error) error {
+		_ = workers.Close()
+		_ = scaleSets.Close(context.Background())
+		return fail(code, err)
+	}
 	reconciler, err := controller.NewReconciler(cfg, buildinfo.Version, controller.Dependencies{
 		ScaleSets:    scaleSets,
 		Workers:      workers,
@@ -188,22 +191,16 @@ func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) err
 		ACL:          acl,
 	})
 	if err != nil {
-		_ = workers.Close()
-		_ = scaleSets.Close(context.Background())
-		return fail("controller-construction-error", err)
+		return failRuntime("controller-construction-error", err)
 	}
 	processID := uint32(os.Getpid())
 	handler, err := controller.NewControlHandler(reconciler, processID)
 	if err != nil {
-		_ = workers.Close()
-		_ = scaleSets.Close(context.Background())
-		return fail("control-handler-error", err)
+		return failRuntime("control-handler-error", err)
 	}
 	server, err := control.NewCurrentUserServer(handler)
 	if err != nil {
-		_ = workers.Close()
-		_ = scaleSets.Close(context.Background())
-		return fail("control-server-error", err)
+		return failRuntime("control-server-error", err)
 	}
 	logEvent("controller-started", fmt.Sprintf("version=%s host=%s worker=%s", buildinfo.Version, cfg.Host.ID, manifest.WorkerReference()))
 	err = runControllerLoop(ctx, controllerLoopDeps{
@@ -371,54 +368,58 @@ type controllerLoopDeps struct {
 	stepDrainGraceOverride time.Duration
 }
 
+const controlServerExitedReason = "control server exited unexpectedly"
+
+func writeControllerLog(logs controller.LogSink, code, message string) {
+	_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: code, Message: message})
+}
+
 func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 	cfg := deps.cfg
 	reconciler := deps.reconciler
 	handler := deps.handler
 	server := deps.server
-	logs := deps.logs
-	restartReceipts := deps.restartReceipts
-	processID := deps.processID
-	version := deps.version
 	serverContext, stopServer := context.WithCancel(context.Background())
 	defer stopServer()
 	serverErrors := make(chan error, 1)
 	go func() { serverErrors <- server.Serve(serverContext) }()
 	go reconciler.WatchHeartbeat(serverContext)
 
+	logEvent := func(code, message string) { writeControllerLog(deps.logs, code, message) }
 	shutdown := func(signal controller.ShutdownSignal, awaitServer bool) error {
-		_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "controller-draining", Message: signal.Reason})
+		logEvent("controller-draining", signal.Reason)
 		shutdownErr := reconciler.Shutdown(context.Background())
-		closeErr := server.Close()
+		result := errors.Join(shutdownErr, server.Close())
 		stopServer()
-		if !awaitServer {
-			return completeControllerShutdown(context.Background(), controllerShutdownCompletion{
-				shutdownErr:     errors.Join(shutdownErr, closeErr),
-				signal:          signal,
-				restartReceipts: restartReceipts,
-				processID:       processID,
-				version:         version,
-			})
-		}
-		var result error
-		select {
-		case serveErr := <-serverErrors:
-			result = errors.Join(shutdownErr, closeErr, serveErr)
-		case <-time.After(cfg.Controller.ShutdownPollInterval.Duration):
-			result = errors.Join(shutdownErr, closeErr, errors.New("control server did not stop after listener close"))
+		if awaitServer {
+			select {
+			case serveErr := <-serverErrors:
+				result = errors.Join(result, serveErr)
+			case <-time.After(cfg.Controller.ShutdownPollInterval.Duration):
+				result = errors.Join(result, errors.New("control server did not stop after listener close"))
+			}
 		}
 		return completeControllerShutdown(context.Background(), controllerShutdownCompletion{
 			shutdownErr:     result,
 			signal:          signal,
-			restartReceipts: restartReceipts,
-			processID:       processID,
-			version:         version,
+			restartReceipts: deps.restartReceipts,
+			processID:       deps.processID,
+			version:         deps.version,
 		})
+	}
+	shutdownOnInterrupt := func() error {
+		return shutdown(controller.ShutdownSignal{Reason: "process interrupt"}, true)
+	}
+	shutdownOnServerExit := func(serveErr error) error {
+		return errors.Join(serveErr, shutdown(controller.ShutdownSignal{Reason: controlServerExitedReason}, false))
 	}
 
 	stepDrainGrace := reconcileStepDrainGrace(cfg)
 	if deps.stepDrainGraceOverride > 0 {
 		stepDrainGrace = deps.stepDrainGraceOverride
+	}
+	logStepStuck := func() {
+		logEvent("reconcile-watchdog-stuck", fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace))
 	}
 	waitForStepDrain := func(stepDone <-chan stepOutcome) error {
 		timer := time.NewTimer(stepDrainGrace)
@@ -427,22 +428,24 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 		case <-stepDone:
 			return nil
 		case <-timer.C:
-			_ = logs.Write(context.Background(), controller.LogEvent{
-				At:      time.Now().UTC(),
-				Code:    "reconcile-watchdog-stuck",
-				Message: fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace),
-			})
+			logStepStuck()
 			_ = server.Close()
 			stopServer()
 			return errReconcileStepAbandoned
 		}
 	}
+	logStepError := func(outcome stepOutcome) {
+		if outcome.err != nil {
+			logEvent("reconcile-error", outcome.err.Error())
+		}
+	}
 	var failureStreak reconcileFailureStreak
 	noteStepOutcome := func(outcome stepOutcome) error {
+		logStepError(outcome)
 		if !failureStreak.observe(outcome) {
 			return nil
 		}
-		_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-persistent-failure", Message: fmt.Sprintf("%d consecutive reconcile steps completed with an error while all new work was blocked; exiting so the scheduled task restarts the controller", failureStreak.count)})
+		logEvent("reconcile-persistent-failure", fmt.Sprintf("%d consecutive reconcile steps completed with an error while all new work was blocked; exiting so the scheduled task restarts the controller", failureStreak.count))
 		return errReconcilePersistentlyFailing
 	}
 	for {
@@ -465,99 +468,67 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 			if err := waitForStepDrain(stepDone); err != nil {
 				return err
 			}
-			return shutdown(controller.ShutdownSignal{Reason: "process interrupt"}, true)
+			return shutdownOnInterrupt()
 		case serveErr := <-serverErrors:
 			cancelStep()
-			if serveErr == nil {
-				serveErr = errors.New("control server exited unexpectedly")
-			}
+			serveErr = controlServerExitError(serveErr)
 			if err := waitForStepDrain(stepDone); err != nil {
 				return errors.Join(serveErr, err)
 			}
-			return errors.Join(serveErr, shutdown(controller.ShutdownSignal{Reason: "control server exited unexpectedly"}, false))
+			return shutdownOnServerExit(serveErr)
 		case <-stepContext.Done():
 			cancelStep()
-			_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-watchdog-timeout", Message: fmt.Sprintf("reconcile step exceeded its %s watchdog deadline and was cancelled", stepTimeout)})
-			var (
-				pendingSignal      controller.ShutdownSignal
-				pendingAwaitServer bool
-				pendingJoinErr     error
-				haveSignal         bool
-			)
+			logEvent("reconcile-watchdog-timeout", fmt.Sprintf("reconcile step exceeded its %s watchdog deadline and was cancelled", stepTimeout))
+			var finish func() error
 			select {
 			case signal := <-handler.ShutdownRequests():
-				pendingSignal, pendingAwaitServer, haveSignal = signal, true, true
+				finish = func() error { return shutdown(signal, true) }
 			case <-ctx.Done():
-				pendingSignal = controller.ShutdownSignal{Reason: "process interrupt"}
-				pendingAwaitServer = true
-				haveSignal = true
+				finish = shutdownOnInterrupt
 			case serveErr := <-serverErrors:
-				if serveErr == nil {
-					serveErr = errors.New("control server exited unexpectedly")
-				}
-				pendingSignal = controller.ShutdownSignal{Reason: "control server exited unexpectedly"}
-				pendingAwaitServer = false
-				pendingJoinErr = serveErr
-				haveSignal = true
+				finish = func() error { return shutdownOnServerExit(controlServerExitError(serveErr)) }
 			case outcome := <-stepDone:
-				if outcome.err != nil {
-					_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-error", Message: outcome.err.Error()})
-				}
 				if escalate := noteStepOutcome(outcome); escalate != nil {
 					return escalate
 				}
 			case <-time.After(stepDrainGrace):
-				_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-watchdog-stuck", Message: fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace)})
+				logStepStuck()
 				return errReconcileStepAbandoned
 			}
-			if haveSignal {
+			if finish != nil {
 				select {
 				case outcome := <-stepDone:
-					if outcome.err != nil {
-						_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-error", Message: outcome.err.Error()})
-					}
-					if pendingJoinErr != nil {
-						return errors.Join(pendingJoinErr, shutdown(pendingSignal, pendingAwaitServer))
-					}
-					return shutdown(pendingSignal, pendingAwaitServer)
+					logStepError(outcome)
+					return finish()
 				case <-time.After(stepDrainGrace):
-					_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-watchdog-stuck", Message: fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace)})
+					logStepStuck()
 					return errReconcileStepAbandoned
 				}
 			}
 		case outcome := <-stepDone:
 			cancelStep()
-			if outcome.err != nil {
-				_ = logs.Write(context.Background(), controller.LogEvent{At: time.Now().UTC(), Code: "reconcile-error", Message: outcome.err.Error()})
-			}
 			if escalate := noteStepOutcome(outcome); escalate != nil {
 				return escalate
 			}
 		}
 
-		timer := time.NewTimer(cfg.Controller.ReconcileInterval.Duration)
 		select {
 		case signal := <-handler.ShutdownRequests():
-			if !timer.Stop() {
-				<-timer.C
-			}
 			return shutdown(signal, true)
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return shutdown(controller.ShutdownSignal{Reason: "process interrupt"}, true)
+			return shutdownOnInterrupt()
 		case serveErr := <-serverErrors:
-			if !timer.Stop() {
-				<-timer.C
-			}
-			if serveErr == nil {
-				serveErr = errors.New("control server exited unexpectedly")
-			}
-			return errors.Join(serveErr, shutdown(controller.ShutdownSignal{Reason: "control server exited unexpectedly"}, false))
-		case <-timer.C:
+			return shutdownOnServerExit(controlServerExitError(serveErr))
+		case <-time.After(cfg.Controller.ReconcileInterval.Duration):
 		}
 	}
+}
+
+func controlServerExitError(serveErr error) error {
+	if serveErr == nil {
+		return errors.New(controlServerExitedReason)
+	}
+	return serveErr
 }
 
 type controllerShutdownCompletion struct {
@@ -569,10 +540,10 @@ type controllerShutdownCompletion struct {
 }
 
 func completeControllerShutdown(ctx context.Context, completion controllerShutdownCompletion) error {
-	if completion.shutdownErr != nil && (!completion.signal.Restart || !errors.Is(completion.shutdownErr, controller.ErrShutdownDegraded)) {
+	if !completion.signal.Restart {
 		return completion.shutdownErr
 	}
-	if !completion.signal.Restart {
+	if completion.shutdownErr != nil && !errors.Is(completion.shutdownErr, controller.ErrShutdownDegraded) {
 		return completion.shutdownErr
 	}
 	if completion.restartReceipts == nil || completion.signal.RequestID == "" || completion.processID == 0 || completion.version == "" {

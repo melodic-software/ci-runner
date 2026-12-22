@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -58,9 +57,6 @@ func validateReleaseCandidate(manifestPath, requestedVersion, compiledVersion st
 	manifest, err := LoadCompatibilityManifest(manifestPath, compiledVersion)
 	if err != nil {
 		return result, err
-	}
-	if manifest.Controller.Version == "" {
-		return result, errors.New("validated manifest did not contain a controller version")
 	}
 	result.Valid = true
 	result.ControllerVersion = manifest.Controller.Version

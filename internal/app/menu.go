@@ -3,9 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-
-	"github.com/melodic-software/ci-runner/internal/model"
-	"github.com/melodic-software/ci-runner/internal/state"
 )
 
 func (a *Application) menu(ctx context.Context) int {
@@ -56,12 +53,9 @@ ci-runner host
 }
 
 func (a *Application) temporaryCapacity(ctx context.Context) int {
-	desired, err := a.dependencies.Store.LoadDesired(ctx)
-	if errors.Is(err, state.ErrNotFound) {
-		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}
-	} else if err != nil {
-		writef(a.errOut, "read desired state: %v\n", err)
-		return ExitRuntime
+	desired, code := a.loadDesiredOrDefault(ctx)
+	if code != ExitOK {
+		return code
 	}
 	if desired.TemporaryCapacityOverride == nil {
 		writeln(a.out, "Temporary capacity currently uses the checked-in configuration.")
@@ -80,10 +74,8 @@ func (a *Application) temporaryCapacity(ctx context.Context) int {
 		return ExitUsage
 	}
 	desired.TemporaryCapacityOverride = capacity
-	desired.UpdatedAt = a.dependencies.Now().UTC()
-	if err := a.dependencies.Store.SaveDesired(ctx, desired); err != nil {
-		writef(a.errOut, "write desired state: %v\n", err)
-		return ExitRuntime
+	if code := a.saveDesired(ctx, desired); code != ExitOK {
+		return code
 	}
 	if capacity == nil {
 		writeln(a.out, "Temporary capacity reset to the checked-in value.")

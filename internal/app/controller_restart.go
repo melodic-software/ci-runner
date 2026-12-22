@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/buildinfo"
+	"github.com/melodic-software/ci-runner/internal/clock"
 	"github.com/melodic-software/ci-runner/internal/control"
 	"github.com/melodic-software/ci-runner/internal/state"
 )
@@ -38,9 +39,7 @@ func (a *Application) stopController(ctx context.Context, restart bool) int {
 		return ExitInvalidConfig
 	}
 
-	probeContext, cancelProbe := a.localProbeContext(ctx)
-	status, err := a.dependencies.Control.Status(probeContext)
-	cancelProbe()
+	status, err := a.probeController(ctx)
 	if errors.Is(err, control.ErrUnavailable) {
 		writeln(a.errOut, "controller is unavailable; an authenticated capacity-zero drain and exact process exit cannot be proven; scheduled task was not started")
 		return ExitDegraded
@@ -174,9 +173,7 @@ func (a *Application) startControllerTaskAndWait(ctx context.Context, expectedVe
 	startAttempts := 0
 	var nextStartAt time.Time
 	for {
-		probeContext, cancelProbe := a.localProbeContext(waitContext)
-		status, err := a.dependencies.Control.Status(probeContext)
-		cancelProbe()
+		status, err := a.probeController(waitContext)
 		if err == nil {
 			if status.ProcessID == 0 {
 				writeln(a.errOut, "replacement controller returned an invalid process ID")
@@ -215,22 +212,16 @@ func (a *Application) startControllerTaskAndWait(ctx context.Context, expectedVe
 			}
 			nextStartAt = now.Add(backoff)
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-waitContext.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			if errors.Is(waitContext.Err(), context.DeadlineExceeded) {
+		if err := clock.Sleep(waitContext, interval); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
 				if lastStartErr != nil {
 					writef(a.errOut, "last canonical task start attempt failed: %v\n", lastStartErr)
 				}
 				writef(a.errOut, "controller did not start as version %s within %s after %d of at most %d canonical task start attempt(s)\n", expectedVersion, timeout, startAttempts, maxControllerTaskStartAttempts)
 				return ExitOperationTimedOut
 			}
-			writef(a.errOut, "controller restart wait interrupted: %v\n", waitContext.Err())
+			writef(a.errOut, "controller restart wait interrupted: %v\n", err)
 			return ExitRuntime
-		case <-timer.C:
 		}
 	}
 }
