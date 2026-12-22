@@ -12,7 +12,7 @@ workflows:
         - 'actions/checkout@v7'
     '.github/workflows/maintenance-scan-codeql.yml': []
     '.github/workflows/on-pull-request-review.yml':
-        - 'actions/checkout@v7'
+        - 'melodic-software/ci-workflows@main'
     '.github/workflows/on-schedule-fuzz-go.yml':
         - 'actions/checkout@v7'
         - 'actions/setup-go@v7'
@@ -113,7 +113,7 @@ dependencies:
         repo_id: 288485773
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-42bb9006378682d10b652311f0594dec7ebba2a1'
+        commit: 'sha1-fdf7cda8f0d8e161b12c8196f946ddf0233a0ae5'
         owner_id: 58273638
         repo_id: 1277198087
         uses:

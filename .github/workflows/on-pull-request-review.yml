@@ -42,61 +42,42 @@ jobs:
     with:
       runner: ubuntu-24.04
 
-  resolve-dispatch:
-    name: Resolve Dispatch
+  resolve-review-trigger:
+    name: Resolve Review Trigger
     needs: [verify-trigger]
-    if: >-
-      ${{ !cancelled()
-      && github.event_name == 'workflow_dispatch'
-      && needs.verify-trigger.outputs.proceed == 'true' }}
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      proceed: ${{ steps.head.outputs.proceed }}
-      pr-number: ${{ steps.head.outputs['pr-number'] }}
-      head-sha: ${{ steps.head.outputs['head-sha'] }}
-      options-json: ${{ steps.head.outputs['options-json'] }}
-    steps:
-      - name: Check out trusted scripts
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref }}
-          sparse-checkout: .github/scripts
-          persist-credentials: false
-      - name: Resolve PR review trigger and head SHA
-        id: head
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
-          VERIFY_PROCEED: ${{ needs.verify-trigger.outputs.proceed }}
-          PR_NUMBER: ${{ inputs['pr-number'] }}
-          INPUT_HEAD_SHA: ${{ inputs['head-sha'] }}
-          INPUT_STAGE: ${{ inputs.stage }}
-          REPO: ${{ github.repository }}
-          REPO_ID: ${{ github.repository_id }}
-        run: bash .github/scripts/resolve-review-dispatch.sh
-
-  review-pull-request:
-    name: Review Pull Request
-    needs: [verify-trigger, resolve-dispatch]
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number || inputs['pr-number'] || github.run_id }}-${{ inputs.stage || 'all' }}
-      cancel-in-progress: true
     if: >-
       ${{ !cancelled()
       && vars.AUTOMATION_LANES_ENABLED == 'true'
       && vars.AUTOMATION_LANES_REPO_ENABLED == 'true'
-      && (needs.resolve-dispatch.outputs.proceed == 'true'
-        || format('{0}:{1}:{2}:{3}:{4}',
-             github.event.pull_request.head.repo.full_name == github.repository,
-             !github.event.pull_request.draft,
-             !contains(github.event.pull_request.labels.*.name, 'do-not-merge'),
-             !contains(',unlabeled:false,', format(',{0}:{1},', github.event.action, github.event.label.name == 'do-not-merge')),
-             !contains(',49699333,337859524,', format(',{0},', github.event.sender.id))) == 'true:true:true:true:true') }}
+      && (github.event_name == 'pull_request'
+        || needs.verify-trigger.outputs.proceed == 'true') }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.resolve.outputs.proceed }}
+      pr-number: ${{ steps.resolve.outputs.pr-number }}
+      head-sha: ${{ steps.resolve.outputs.head-sha }}
+    steps:
+      - name: Evaluate review trigger and resolve head SHA
+        id: resolve
+        uses: melodic-software/ci-workflows/.github/actions/resolve-pr-review-trigger@main
+        with:
+          event-name: ${{ github.event_name }}
+          verify-proceed: ${{ needs.verify-trigger.outputs.proceed }}
+          pr-number: ${{ inputs['pr-number'] }}
+          head-sha: ${{ inputs['head-sha'] }}
+          token: ${{ github.token }}
+
+  review-pull-request:
+    name: Review Pull Request
+    needs: [verify-trigger, resolve-review-trigger]
+    concurrency:
+      group: ${{ github.workflow }}-${{ needs.resolve-review-trigger.outputs.pr-number || github.event.pull_request.number || github.run_id }}-${{ inputs.stage || 'all' }}
+      cancel-in-progress: true
+    if: ${{ !cancelled() && needs.resolve-review-trigger.outputs.proceed == 'true' }}
     cache-mode: none
     permissions:
       contents: read
@@ -107,11 +88,11 @@ jobs:
     with:
       agent-runner: ubuntu-24.04
       control-runner: ubuntu-slim
-      pr-number: ${{ needs.resolve-dispatch.outputs['pr-number'] || github.event.pull_request.number }}
-      head-sha: ${{ needs.resolve-dispatch.outputs['head-sha'] || github.event.pull_request.head.sha }}
+      pr-number: ${{ needs.resolve-review-trigger.outputs.pr-number }}
+      head-sha: ${{ needs.resolve-review-trigger.outputs.head-sha }}
       broker-url: ${{ vars.LANES_BROKER_URL }}
       broker-audience: ${{ vars.LANES_BROKER_AUDIENCE }}
-      options-json: ${{ needs.resolve-dispatch.outputs['options-json'] || '{"stage":"all","role":"reviews","config-path":"automation.json"}' }}
+      options-json: ${{ format('{{"stage":{0},"role":"reviews","config-path":"automation.json"}}', toJSON(inputs.stage || 'all')) }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.REVIEWS_CLAUDE_CODE_OAUTH_TOKEN }}
       FALLBACK_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.FALLBACK_CLAUDE_CODE_OAUTH_TOKEN }}

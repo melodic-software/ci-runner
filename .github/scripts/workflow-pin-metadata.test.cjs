@@ -1,7 +1,5 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
@@ -25,6 +23,7 @@ const expectedCiWorkflowsCallers = [
     "maintenance-scan-codeql.yml",
     ".github/workflows/maintenance-scan-codeql.yml",
   ],
+  ["on-pull-request-review.yml", ".github/actions/resolve-pr-review-trigger"],
   ["on-pull-request-review.yml", ".github/workflows/review-pull-request.yml"],
   ["on-pull-request-review.yml", ".github/workflows/verify-trigger.yml"],
   [
@@ -295,58 +294,48 @@ test("ci-status uses read-only pure lane aggregation via report-ci-status", () =
   );
 });
 
-test("on-pull-request-review resolves and verifies same-repo head-sha for workflow_dispatch triggers", () => {
+test("on-pull-request-review routes triggers through resolve-pr-review-trigger", () => {
   const source = workflowSource("on-pull-request-review.yml");
   assert.equal((source.match(/^ {4}branches:\s*\[main\]$/gmu) ?? []).length, 1);
   assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
 
-  const resolveBlock = jobBlock(source, "resolve-dispatch");
+  const resolveBlock = jobBlock(source, "resolve-review-trigger");
   assert.ok(
     resolveBlock.includes("    needs: [verify-trigger]"),
-    "resolve-dispatch must depend on verify-trigger",
+    "resolve-review-trigger must depend on verify-trigger",
   );
   const resolveText = resolveBlock.join("\n");
   assert.match(
     resolveText,
     /^ {4}runs-on: ubuntu-slim$/mu,
-    "resolve-dispatch must run on ubuntu-slim",
+    "resolve-review-trigger must run on ubuntu-slim",
   );
   assert.doesNotMatch(
     resolveText,
     /^ {4}concurrency:/mu,
-    "resolve-dispatch must not declare a dead run_id concurrency block",
+    "resolve-review-trigger must not declare a dead run_id concurrency block",
   );
   assert.match(
     resolveText,
-    /github\.event_name == 'workflow_dispatch'/u,
-    "resolve-dispatch must be gated to workflow_dispatch",
+    /uses:\s+melodic-software\/ci-workflows\/\.github\/actions\/resolve-pr-review-trigger@main/u,
+    "resolve-review-trigger must delegate to resolve-pr-review-trigger@main",
   );
-  assert.match(
-    resolveText,
-    /bash \.github\/scripts\/resolve-review-dispatch\.sh/u,
-  );
-  const resolveScript = fs.readFileSync(
-    path.join(
-      repositoryRoot,
-      ".github",
-      "scripts",
-      "resolve-review-dispatch.sh",
-    ),
-    "utf8",
-  );
-  assert.match(resolveScript, /head_repo.*!=.*"\$REPO"/u);
-  assert.match(resolveScript, /head_repo_id.*!=.*"\$REPO_ID"/u);
-  assert.match(resolveScript, /INPUT_HEAD_SHA.*!=.*"\$resolved_sha"/u);
 
   const reviewBlock = jobBlock(source, "review-pull-request");
   assert.ok(
-    reviewBlock.includes("    needs: [verify-trigger, resolve-dispatch]"),
-    "review-pull-request must depend on verify-trigger and resolve-dispatch",
+    reviewBlock.includes("    needs: [verify-trigger, resolve-review-trigger]"),
+    "review-pull-request must depend on verify-trigger and resolve-review-trigger",
+  );
+  const reviewText = reviewBlock.join("\n");
+  assert.match(
+    reviewText,
+    /if: \$\{\{ !cancelled\(\) && needs\.resolve-review-trigger\.outputs\.proceed == 'true' \}\}/u,
+    "review-pull-request must gate solely on resolve-review-trigger proceed output",
   );
   const inputs = nestedMapping(reviewBlock, "with");
   assert.match(
     inputs["head-sha"],
-    /needs\.resolve-dispatch\.outputs\['head-sha'\]/u,
+    /needs\.resolve-review-trigger\.outputs\.head-sha/u,
   );
   assert.match(inputs["broker-url"], /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u);
   assert.match(
@@ -399,150 +388,6 @@ test("run-checks explicitly enables repo hygiene checks and uploads bound retent
       `${workflow} must declare retention-days: ${expectedDays} on upload-artifact`,
     );
   }
-});
-
-test("resolve-review-dispatch.sh gates pull_request events and validates workflow_dispatch", () => {
-  const scriptPath = path.join(
-    repositoryRoot,
-    ".github",
-    "scripts",
-    "resolve-review-dispatch.sh",
-  );
-  const headSha = "a".repeat(40);
-  const runScript = (env, payload) => {
-    const dir = fs.mkdtempSync(
-      path.join(os.tmpdir(), "resolve-review-dispatch-"),
-    );
-    try {
-      const outputFile = path.join(dir, "github-output.txt");
-      fs.writeFileSync(outputFile, "");
-      const eventFile = path.join(dir, "event.json");
-      if (payload !== undefined) {
-        fs.writeFileSync(eventFile, JSON.stringify(payload));
-      }
-      const res = spawnSync("bash", [scriptPath], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GITHUB_OUTPUT: outputFile,
-          GITHUB_EVENT_PATH: payload !== undefined ? eventFile : "",
-          REPO: "melodic-software/ci-runner",
-          REPO_ID: "12345",
-          ...env,
-        },
-      });
-      const outputs = Object.fromEntries(
-        fs
-          .readFileSync(outputFile, "utf8")
-          .split(/\r?\n/u)
-          .filter(Boolean)
-          .map((line) => {
-            const idx = line.indexOf("=");
-            return [line.slice(0, idx), line.slice(idx + 1)];
-          }),
-      );
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        stdout: res.stdout,
-        outputs,
-      };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  };
-
-  const basePr = {
-    action: "opened",
-    sender: { id: 999 },
-    pull_request: {
-      number: 42,
-      draft: false,
-      user: { login: "kyle-sexton", id: 999 },
-      labels: [],
-      head: {
-        sha: headSha,
-        ref: "feat/demo",
-        repo: { full_name: "melodic-software/ci-runner", id: 12345 },
-      },
-    },
-  };
-
-  const ok = runScript({ EVENT_NAME: "pull_request" }, basePr);
-  assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(ok.outputs.proceed, "true");
-  assert.equal(ok.outputs["pr-number"], "42");
-  assert.equal(ok.outputs["head-sha"], headSha);
-  assert.deepEqual(JSON.parse(ok.outputs["options-json"]), {
-    stage: "all",
-    role: "reviews",
-    "config-path": "automation.json",
-  });
-
-  for (const [label, mutate] of [
-    [
-      "draft PR",
-      (p) => {
-        p.pull_request.draft = true;
-      },
-    ],
-    [
-      "fork PR",
-      (p) => {
-        p.pull_request.head.repo.full_name = "other/ci-runner";
-      },
-    ],
-    [
-      "hold label",
-      (p) => {
-        p.pull_request.labels = [{ name: "do-not-merge" }];
-      },
-    ],
-    [
-      "unrelated unlabel",
-      (p) => {
-        p.action = "unlabeled";
-        p.label = { name: "docs" };
-      },
-    ],
-    [
-      "dependabot sender",
-      (p) => {
-        p.sender.id = 49699333;
-      },
-    ],
-    [
-      "release bot PR",
-      (p) => {
-        p.sender.id = 337859524;
-        p.pull_request.user = { login: "melodic-release[bot]", id: 337859524 };
-        p.pull_request.head.ref = "release/v1.0.0";
-      },
-    ],
-  ]) {
-    const mutated = structuredClone(basePr);
-    mutate(mutated);
-    const res = runScript({ EVENT_NAME: "pull_request" }, mutated);
-    assert.equal(res.status, 0, `${label}: ${res.stderr}`);
-    assert.equal(res.outputs.proceed, "false", `${label} must not proceed`);
-  }
-
-  const unlabelHold = structuredClone(basePr);
-  unlabelHold.action = "unlabeled";
-  unlabelHold.label = { name: "do-not-merge" };
-  assert.equal(
-    runScript({ EVENT_NAME: "pull_request" }, unlabelHold).outputs.proceed,
-    "true",
-  );
-
-  const unverifiedDispatch = runScript({
-    EVENT_NAME: "workflow_dispatch",
-    GITHUB_REF: "refs/heads/main",
-    VERIFY_PROCEED: "false",
-    PR_NUMBER: "42",
-  });
-  assert.equal(unverifiedDispatch.status, 0);
-  assert.equal(unverifiedDispatch.outputs.proceed, "false");
 });
 
 test("PR and scheduled workflows restrict Actions cache writes to main non-PR runs", () => {
