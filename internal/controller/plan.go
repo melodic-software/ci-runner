@@ -45,7 +45,10 @@ type PlanInput struct {
 	// InputIdle is the age of the last keyboard or mouse input on the
 	// controller's session, or nil when the host cannot report it.
 	InputIdle *time.Duration
-	Now       time.Time
+	// NewWorkBlocked admits no new work because an input this plan depends on
+	// could not be read. Jobs already assigned are still served.
+	NewWorkBlocked bool
+	Now            time.Time
 }
 
 type StartDecision struct {
@@ -237,6 +240,11 @@ func BuildPlan(input PlanInput) Plan {
 	if !input.Desktop.DesktopRunning || !input.Desktop.EngineReachable {
 		plan.StartDesktop = true
 		plan.Phase = model.PhaseStarting
+		return plan
+	}
+	if input.NewWorkBlocked {
+		applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
+		plan.Phase = model.PhaseDegraded
 		return plan
 	}
 	if !resourceHealthy {

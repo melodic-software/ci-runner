@@ -634,6 +634,51 @@ func TestHighCPUAfterInvalidReadingUsesObservationWindow(t *testing.T) {
 	}
 }
 
+func TestNewWorkBlockedPlanServesOnlyAssignedJobs(t *testing.T) {
+	t.Parallel()
+	for assigned, wantStarts := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("%d assigned", assigned), func(t *testing.T) {
+			t.Parallel()
+			input := healthyInput()
+			input.NewWorkBlocked = true
+			input.Pools[0].TotalAssignedJobs = assigned
+			input.Pools[0].DrainServiceCapacity = 3
+
+			plan := BuildPlan(input)
+			if plan.AdvertisedCapacity["org"] != 0 || totalStarts(plan.Start) != wantStarts {
+				t.Fatalf("capacity=%v starts=%#v, want zero capacity and %d starts", plan.AdvertisedCapacity, plan.Start, wantStarts)
+			}
+			if plan.Phase != model.PhaseDegraded || plan.ResourceGate.Blocked {
+				t.Fatalf("phase=%s gate=%#v, want degraded with an open resource gate", plan.Phase, plan.ResourceGate)
+			}
+		})
+	}
+}
+
+func TestNewWorkBlockedPlanKeepsCPUHistoryAdvancing(t *testing.T) {
+	t.Parallel()
+	input := healthyInput()
+	input.NewWorkBlocked = true
+	input.Resources.CPUUtilizationPercent = 90
+	input.Previous.ResourceGate = BuildPlan(input).ResourceGate
+	input.Now = input.Now.Add(60 * time.Second)
+
+	if gate := BuildPlan(input).ResourceGate; !gate.Blocked || gate.Reason != model.ResourceGateReasonCPU {
+		t.Fatalf("sustained high CPU while new work was blocked = %#v, want a CPU closure", gate)
+	}
+}
+
+func TestNewWorkBlockedPlanStillStartsAStoppedDesktop(t *testing.T) {
+	t.Parallel()
+	input := healthyInput()
+	input.NewWorkBlocked = true
+	input.Desktop = model.DesktopStatus{}
+
+	if plan := BuildPlan(input); !plan.StartDesktop {
+		t.Fatalf("plan = %#v, want Docker Desktop started", plan)
+	}
+}
+
 func TestResourceGateStateLegacyJSONBackwardCompatibility(t *testing.T) {
 	t.Parallel()
 	var state model.ResourceGateState

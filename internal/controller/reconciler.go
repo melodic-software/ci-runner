@@ -84,6 +84,8 @@ type Reconciler struct {
 	engineMemoryTotal     uint64
 	inputIdle             *time.Duration
 	finalAdmissionAttempt bool
+	lastResourceGate      model.ResourceGateState
+	lastPowerGate         model.PowerGateState
 
 	registrationCheckCursor uint64
 
@@ -325,9 +327,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		} else {
 			observedLoadErr = fmt.Errorf("load observed state: %w", err)
 			observedTransientLoadErr = true
-			previous = model.ObservedState{}
+			previous = model.ObservedState{ResourceGate: r.lastResourceGate, PowerGate: r.lastPowerGate}
 		}
 	}
+	r.lastResourceGate, r.lastPowerGate = previous.ResourceGate, previous.PowerGate
 
 	var operationErrors []error
 	var operationProblems []model.Problem
@@ -411,6 +414,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	resources, resourceErr := r.deps.Resources.Snapshot(ctx)
 	if resourceErr != nil {
 		observationFailed = true
+		resources = model.ResourceSnapshot{}
 		record("resource-monitor-error", "resource observation failed; new work is blocked", "", true, resourceErr)
 	}
 	workers := []model.Worker(nil)
@@ -423,15 +427,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			workers = latest
 		}
 	}
-	desktopKnownDown := desktopStatusKnown && !desktop.DesktopRunning && !desktop.EngineReachable
-	if observationFailed && !desktopKnownDown {
-		resources = model.ResourceSnapshot{}
-	}
 	jobStateKnown := true
 	if enriched, lookupErr := r.enrichWorkerJobs(ctx, workers); lookupErr != nil {
 		jobStateKnown = false
 		observationFailed = true
-		resources = model.ResourceSnapshot{}
 		record("job-index-error", "durable job lifecycle state could not be read; new work and automatic retirement are blocked", "", true, lookupErr)
 	} else {
 		workers = enriched
@@ -511,7 +510,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	provisional := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: beforePoll, CapacityHysteresis: pending, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
 	})
 	r.noteResourceGate(ctx, provisional.ResourceGate, resources, now)
 	pollPlan := provisional
@@ -542,12 +541,13 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 				starts:     starts,
 				identities: identities,
 				baseline: startAdmissionBaseline{
-					pools:     pools,
-					previous:  previous,
-					desired:   desired,
-					power:     power,
-					resources: resources,
-					desktop:   desktop,
+					pools:          pools,
+					previous:       previous,
+					desired:        desired,
+					power:          power,
+					resources:      resources,
+					desktop:        desktop,
+					newWorkBlocked: observationFailed,
 				},
 				latestResources: &resources,
 				now:             now,
@@ -562,13 +562,11 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 					jobStateKnown = false
 					observationFailed = true
 					prePollRefreshFailed = true
-					resources = model.ResourceSnapshot{}
 					record("worker-pre-poll-refresh-error", "managed-worker refresh failed before the listener poll; new work is blocked", "", true, listErr)
 				} else if enriched, lookupErr := r.enrichWorkerJobs(ctx, latest); lookupErr != nil {
 					jobStateKnown = false
 					observationFailed = true
 					prePollRefreshFailed = true
-					resources = model.ResourceSnapshot{}
 					record("job-index-pre-poll-refresh-error", "durable job lifecycle state could not be refreshed before the listener poll; new work is blocked", "", true, lookupErr)
 				} else {
 					workers = enriched
@@ -855,12 +853,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		if latest, listErr := r.listWorkerSnapshot(ctx); listErr != nil {
 			jobStateKnown = false
 			observationFailed = true
-			resources = model.ResourceSnapshot{}
 			record("worker-refresh-error", "managed-worker refresh failed after capacity update; new work is blocked", "", true, listErr)
 		} else if enriched, lookupErr := r.enrichWorkerJobs(ctx, latest); lookupErr != nil {
 			jobStateKnown = false
 			observationFailed = true
-			resources = model.ResourceSnapshot{}
 			record("job-index-refresh-error", "durable job lifecycle state could not be refreshed after the capacity update; automatic retirement is blocked", "", true, lookupErr)
 		} else {
 			workers = enriched
@@ -907,7 +903,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	plan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
 	})
 	alignAdvertisedCapacity(plan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if recoveryOnly {
@@ -1030,12 +1026,13 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		starts:     plan.Start,
 		identities: identities,
 		baseline: startAdmissionBaseline{
-			pools:     pools,
-			previous:  previous,
-			desired:   desired,
-			power:     power,
-			resources: resources,
-			desktop:   desktop,
+			pools:          pools,
+			previous:       previous,
+			desired:        desired,
+			power:          power,
+			resources:      resources,
+			desktop:        desktop,
+			newWorkBlocked: observationFailed,
 		},
 		now:             now,
 		record:          record,
@@ -1106,7 +1103,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	postPlan := BuildPlan(PlanInput{
 		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
 		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: observationFailed, Now: now,
 	})
 	alignAdvertisedCapacity(postPlan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
 	if superseded(ctx) {
@@ -1472,12 +1469,13 @@ func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObse
 }
 
 type startAdmissionBaseline struct {
-	pools     []PoolSnapshot
-	previous  model.ObservedState
-	desired   model.DesiredState
-	power     model.PowerSnapshot
-	resources model.ResourceSnapshot
-	desktop   model.DesktopStatus
+	pools          []PoolSnapshot
+	previous       model.ObservedState
+	desired        model.DesiredState
+	power          model.PowerSnapshot
+	resources      model.ResourceSnapshot
+	desktop        model.DesktopStatus
+	newWorkBlocked bool
 }
 
 type plannedStartsExecution struct {
@@ -1505,7 +1503,7 @@ type startAdmissionCheck struct {
 	latestResources *model.ResourceSnapshot
 }
 
-func (r *Reconciler) probeStartBatch(ctx context.Context) (startBatchSnapshot, error) {
+func (r *Reconciler) probeStartBatch(ctx context.Context, newWorkBlocked bool) (startBatchSnapshot, error) {
 	desktop, err := r.deps.Desktop.Status(ctx)
 	if err != nil {
 		return startBatchSnapshot{}, err
@@ -1516,19 +1514,30 @@ func (r *Reconciler) probeStartBatch(ctx context.Context) (startBatchSnapshot, e
 	}
 	enriched, err := r.enrichWorkerJobs(ctx, workers)
 	if err != nil {
-		return startBatchSnapshot{}, err
+		if !newWorkBlocked {
+			return startBatchSnapshot{}, err
+		}
+		enriched = workers
 	}
 	return startBatchSnapshot{desktop: desktop, workers: enriched}, nil
+}
+
+func startAdmissionFailed(exec plannedStartsExecution, err error) error {
+	if err != nil && exec.baseline.newWorkBlocked {
+		exec.record("assigned-worker-start-deferred", "a worker for an assigned job was not started because the host state could not be read", "", true, err)
+		return nil
+	}
+	exec.cancel(errReconcileInputsChanged)
+	return errReconcileInputsChanged
 }
 
 func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStartsExecution) error {
 	if len(exec.starts) == 0 {
 		return nil
 	}
-	batch, batchErr := r.probeStartBatch(ctx)
+	batch, batchErr := r.probeStartBatch(ctx, exec.baseline.newWorkBlocked)
 	if batchErr != nil {
-		exec.cancel(errReconcileInputsChanged)
-		return errReconcileInputsChanged
+		return startAdmissionFailed(exec, batchErr)
 	}
 	for _, decision := range exec.starts {
 		identity, ok := exec.identities[decision.PoolID]
@@ -1553,8 +1562,7 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				latestResources: exec.latestResources,
 			})
 			if admissionErr != nil || safetyChanged {
-				exec.cancel(errReconcileInputsChanged)
-				return errReconcileInputsChanged
+				return startAdmissionFailed(exec, admissionErr)
 			}
 			if !allowed {
 				break
@@ -1585,8 +1593,7 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 					r.writeLog(ctx, LogEvent{At: time.Now().UTC(), Code: "unused-jit-runner-cleanup-error", Message: safeScaleSetMessage("deregister unused JIT runner", cleanupErr), PoolID: decision.PoolID})
 				}
 				if admissionErr != nil || safetyChanged {
-					exec.cancel(errReconcileInputsChanged)
-					return errReconcileInputsChanged
+					return startAdmissionFailed(exec, admissionErr)
 				}
 				break
 			}
@@ -1631,7 +1638,10 @@ func (r *Reconciler) loadFreshSafetyInputs(ctx context.Context, baseline startAd
 	}
 	power, err := r.deps.Power.Snapshot(ctx)
 	if err != nil {
-		return model.DesiredState{}, model.PowerSnapshot{}, true, err
+		if !baseline.newWorkBlocked {
+			return model.DesiredState{}, model.PowerSnapshot{}, true, err
+		}
+		power = model.PowerSnapshot{}
 	}
 	if r.config.Power.Policy == config.PowerACOnly && power.ACConnected != baseline.power.ACConnected {
 		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
@@ -1662,7 +1672,7 @@ func (r *Reconciler) freshStartAllowed(
 	input := PlanInput{
 		Config: r.config, Desired: desired, Previous: check.baseline.previous, Pools: check.baseline.pools,
 		Workers: check.batch.workers, Resources: resources, Power: power, Desktop: check.batch.desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
+		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, NewWorkBlocked: check.baseline.newWorkBlocked, Now: now,
 	}
 	if plansStart(BuildPlan(input), check.poolID) {
 		return true, false, nil
@@ -1728,6 +1738,7 @@ func (r *Reconciler) persistObserved(ctx context.Context, observed model.Observe
 }
 
 func (r *Reconciler) saveObservation(ctx context.Context, observed model.ObservedState, closing bool) error {
+	r.lastResourceGate, r.lastPowerGate = observed.ResourceGate, observed.PowerGate
 	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), ObservedPersistTimeout)
 	defer cancel()
 	err := r.deps.State.SaveObserved(persistContext, observed)

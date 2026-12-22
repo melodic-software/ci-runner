@@ -2826,6 +2826,7 @@ type testJobLookup struct {
 	mu     sync.Mutex
 	active map[string]string
 	err    error
+	errAt  int
 	loads  int
 }
 
@@ -2833,7 +2834,7 @@ func (l *testJobLookup) Load(context.Context) (jobindex.Catalog, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.loads++
-	if l.err != nil {
+	if l.err != nil && (l.errAt == 0 || l.loads == l.errAt) {
 		return jobindex.Catalog{}, l.err
 	}
 	catalog := jobindex.Catalog{SchemaVersion: jobindex.SchemaVersion}
