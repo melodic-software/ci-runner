@@ -67,7 +67,8 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     "verify-worker-image.sh",
     "GOOS: windows",
     "bash .github/scripts/release-verify-ancestry.sh",
-    "bash .github/scripts/release-resolve-zizmor-config.sh",
+    "uses: melodic-software/ci-workflows/.github/actions/resolve-zizmor-config@main",
+    "toJSON(steps.zizmor-config.outputs.config)",
   ]) {
     assert.ok(
       verifyText.includes(required),
@@ -82,17 +83,6 @@ test("release workflow enforces least-privilege per-job permissions and stage or
   assert.ok(
     verifyAncestryScript.includes("skip-checks:"),
     "verify ancestry script missing skip-checks guard",
-  );
-  const resolveZizmorScript = readRepoFile(
-    ".github",
-    "scripts",
-    "release-resolve-zizmor-config.sh",
-  );
-  assert.ok(
-    resolveZizmorScript.includes(
-      "for candidate in .github/zizmor.yaml .github/zizmor.yml; do",
-    ),
-    "resolve zizmor script missing standards zizmor config lookup",
   );
 
   const publish = jobBlock(source, "publish-evidence");
