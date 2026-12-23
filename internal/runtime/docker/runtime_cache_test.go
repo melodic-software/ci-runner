@@ -56,33 +56,11 @@ func TestListContainersCachesImmutableMemoryLimitAndMonotonicBusyState(t *testin
 
 	base.mu.Lock()
 	delete(base.containers, started.ID)
-	base.containers["adopted-busy"] = &fakeContainer{
-		id:          "adopted-busy",
-		state:       "running",
-		hookState:   "busy",
-		memoryLimit: 8 << 30,
-		labels: map[string]string{
-			managedLabel:    "true",
-			hostLabel:       "melo-desk-001",
-			poolLabel:       "org",
-			workerNameLabel: "runner-busy",
-			runnerIDLabel:   "101",
-		},
-	}
-	base.containers["adopted-idle"] = &fakeContainer{
-		id:          "adopted-idle",
-		state:       "running",
-		hookState:   "idle",
-		memoryLimit: 4 << 30,
-		labels: map[string]string{
-			managedLabel:    "true",
-			hostLabel:       "melo-desk-001",
-			poolLabel:       "org",
-			workerNameLabel: "runner-adopted",
-			runnerIDLabel:   "102",
-		},
-	}
 	base.mu.Unlock()
+	base.addContainer("adopted-busy", "busy", "running")
+	base.setMemoryLimit("adopted-busy", 8<<30)
+	base.addContainer("adopted-idle", "idle", "running")
+	base.setMemoryLimit("adopted-idle", 4<<30)
 
 	if err := runtime.Close(); err != nil {
 		t.Fatal(err)
@@ -91,7 +69,6 @@ func TestListContainersCachesImmutableMemoryLimitAndMonotonicBusyState(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = runtime.Close() }()
 
 	engine.inspectCalls.Store(0)
 	engine.copyCalls.Store(0)

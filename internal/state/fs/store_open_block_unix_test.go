@@ -5,8 +5,12 @@ package statefs
 import "os"
 
 func blockObservedOpen(path string) (func(), error) {
-	if err := os.Chmod(path, 0o000); err != nil {
+	target := path + ".blocked"
+	if err := os.Rename(path, target); err != nil {
 		return nil, err
 	}
-	return func() { _ = os.Chmod(path, 0o600) }, nil
+	if err := os.Symlink(path, path); err != nil {
+		return nil, err
+	}
+	return func() { _ = os.Rename(target, path) }, nil
 }

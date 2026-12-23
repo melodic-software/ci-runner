@@ -260,7 +260,7 @@ func (s Store) path(secretID string) (string, error) {
 	return filepath.Join(s.Directory, secretID+".dpapi"), nil
 }
 
-func (s Store) LoadPrivateKey(path string) (*rsa.PrivateKey, ImportResult, error) {
+func (s Store) LoadPrivateKey(path string) (loaded *rsa.PrivateKey, result ImportResult, resultErr error) {
 	if s.Protector == nil {
 		return nil, ImportResult{}, errors.New("secret protector is required")
 	}
@@ -297,6 +297,11 @@ func (s Store) LoadPrivateKey(path string) (*rsa.PrivateKey, ImportResult, error
 	if !ok {
 		return nil, ImportResult{}, errors.New("protected key is not RSA")
 	}
+	defer func() {
+		if resultErr != nil {
+			clearRSAPrivateKey(key)
+		}
+	}()
 	if err := key.Validate(); err != nil {
 		return nil, ImportResult{}, fmt.Errorf("validate protected RSA key: %w", err)
 	}
@@ -322,6 +327,11 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	if block == nil {
 		return nil, errors.New("private key must be PEM encoded")
 	}
+	return parseRSAPrivateKeyBlock(block, rest)
+}
+
+func parseRSAPrivateKeyBlock(block *pem.Block, rest []byte) (_ *rsa.PrivateKey, resultErr error) {
+	defer zero(block.Bytes)
 	if len(bytes.TrimSpace(rest)) != 0 {
 		return nil, errors.New("private key file contains trailing data")
 	}
@@ -331,6 +341,11 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	}
 
 	var key *rsa.PrivateKey
+	defer func() {
+		if resultErr != nil {
+			clearRSAPrivateKey(key)
+		}
+	}()
 	var err error
 	switch block.Type {
 	case "RSA PRIVATE KEY":

@@ -412,6 +412,21 @@ func TestParseRSAPrivateKeyRejectsTrailingData(t *testing.T) {
 	}
 }
 
+func TestParseRSAPrivateKeyBlockClearsDecodedKeyAndReturnsUsableKey(t *testing.T) {
+	key := testKey(t)
+	block := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}
+	parsed, err := parseRSAPrivateKeyBlock(block, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(block.Bytes, make([]byte, len(block.Bytes))) {
+		t.Fatal("decoded private key bytes remain after parsing")
+	}
+	if !parsed.Equal(key) {
+		t.Fatal("parsed private key changed when decoded bytes were cleared")
+	}
+}
+
 func TestPublicKeyFingerprintMatchesGitHubVerificationFormat(t *testing.T) {
 	// spellchecker:off -- deterministic PEM fixture is opaque Base64.
 	const publicKeyPEM = `-----BEGIN PUBLIC KEY-----
