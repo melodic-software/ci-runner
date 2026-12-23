@@ -67,10 +67,10 @@ function Get-RunnerDeprecationErrorDetail {
         $retryAfter = if ($null -ne $responseHeaders) {
             Get-HttpHeaderValue -Headers $responseHeaders -Name 'Retry-After'
         }
-        $errorDetailText = if ($null -ne $ErrorRecord.ErrorDetails) {
-            [string]$ErrorRecord.ErrorDetails.Message
-        } else {
+        $errorDetailText = if ($null -eq $ErrorRecord.ErrorDetails) {
             ''
+        } else {
+            [string]$ErrorRecord.ErrorDetails.Message
         }
         $mentionsRateLimit = ($exception.Message -match '(?i)rate limit') -or ($errorDetailText -match '(?i)rate limit')
         $isRateLimit = ($statusCode -eq 429) -or (
@@ -203,7 +203,7 @@ function Resolve-RunnerDeprecationStatus {
         [int] $LeadDays = 14
     )
 
-    $source = if ($null -ne $Deprecation.PSObject.Properties['source']) { [string]$Deprecation.source } else { $null }
+    $source = if ($null -eq $Deprecation.PSObject.Properties['source']) { $null } else { [string]$Deprecation.source }
     $result = [pscustomobject]@{
         version = $PinnedVersion
         status = 'active'
@@ -248,12 +248,12 @@ function Resolve-RunnerDeprecationStatus {
             $earliest = $registrationAt
             $kind = 'registration/runtime'
         }
-    } elseif ($null -ne $registrationAt) {
-        $earliest = $registrationAt
-        $kind = 'registration'
-    } else {
+    } elseif ($null -eq $registrationAt) {
         $earliest = $runtimeAt
         $kind = 'runtime'
+    } else {
+        $earliest = $registrationAt
+        $kind = 'registration'
     }
 
     $earliestIso = $earliest.ToUniversalTime().ToString('o')

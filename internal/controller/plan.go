@@ -544,10 +544,10 @@ func BuildPlan(input PlanInput) Plan {
 	}
 	if len(plan.Problems) > 0 {
 		plan.Phase = model.PhaseDegraded
-	} else if plan.QuiesceReason != "" {
-		plan.Phase = model.PhaseDraining
-	} else {
+	} else if plan.QuiesceReason == "" {
 		plan.Phase = model.PhaseReady
+	} else {
+		plan.Phase = model.PhaseDraining
 	}
 	return plan
 }

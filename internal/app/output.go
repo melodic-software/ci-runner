@@ -28,10 +28,10 @@ func (a *Application) writeHumanStatus(desired model.DesiredState, desiredErr er
 		writeln(a.out, "Desired mode: not initialized (safe default: no capacity)")
 	} else {
 		writef(a.out, "Desired mode: %s\n", desired.Mode)
-		if desired.TemporaryCapacityOverride != nil {
-			writef(a.out, "Temporary capacity: %d\n", *desired.TemporaryCapacityOverride)
-		} else {
+		if desired.TemporaryCapacityOverride == nil {
 			writeln(a.out, "Temporary capacity: configured value")
+		} else {
+			writef(a.out, "Temporary capacity: %d\n", *desired.TemporaryCapacityOverride)
 		}
 	}
 	if errors.Is(observedErr, state.ErrNotFound) {

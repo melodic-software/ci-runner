@@ -7,10 +7,10 @@ param(
     [int] $RunnerMajorCooldownDays = 7,
     [int] $RunnerDeprecationLeadDays = 14,
     [string] $Repository = $(
-        if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) {
-            $env:GITHUB_REPOSITORY
-        } else {
+        if ([string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) {
             'melodic-software/ci-runner'
+        } else {
+            $env:GITHUB_REPOSITORY
         }
     )
 )
