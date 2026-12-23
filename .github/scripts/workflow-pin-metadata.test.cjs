@@ -208,7 +208,6 @@ test("automation.json does not weaken the required check settings", () => {
 
 test("uploaded artifacts expire after a bounded number of days", () => {
   for (const [workflow, expectedDays] of [
-    ["maintenance-bump-pinned-versions.yml", "30"],
     ["on-schedule-fuzz-go.yml", "7"],
     ["release-publish-image.yml", "30"],
   ]) {

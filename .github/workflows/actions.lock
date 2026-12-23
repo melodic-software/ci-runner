@@ -6,7 +6,6 @@ workflows:
     '.github/workflows/maintenance-bump-pinned-versions.yml':
         - 'actions/checkout@v7'
         - 'actions/create-github-app-token@v3'
-        - 'actions/upload-artifact@v7'
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/maintenance-check-dependency-freshness.yml':
         - 'actions/checkout@v7'
@@ -20,7 +19,6 @@ workflows:
         - 'actions/setup-go@v7'
         - 'actions/upload-artifact@v7'
     '.github/workflows/on-telemetry-schedule.yml': []
-    '.github/workflows/post-merge-detect-silent-revert.yml': []
     '.github/workflows/pr-automerge-dependabot-hosted.yml': []
     '.github/workflows/pr-check-contract.yml':
         - 'melodic-software/ci-workflows@main'
@@ -122,7 +120,7 @@ dependencies:
         repo_id: 288485773
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-f7a5bc3214c10fd492b554cde94df335cd2f3ab3'
+        commit: 'sha1-f0de0f312d291b69650401dae5e20301fc149b7d'
         owner_id: 58273638
         repo_id: 1277198087
         uses:
