@@ -40,17 +40,11 @@ func (m *workerArtifactMaintenance) Audit(ctx context.Context) (dockerruntime.Ar
 	if err != nil {
 		return dockerruntime.ArtifactAuditReport{}, err
 	}
-	adopted, invErr := dockerruntime.InventoryLocalArtifacts(ctx, buildinfo.Version, m.cfg.Host.ID)
-	inventoryAvailable := invErr == nil
-	inventoryError := ""
-	if invErr != nil {
-		inventoryError = invErr.Error()
+	inventory, err := dockerruntime.InventoryLocalArtifacts(ctx, buildinfo.Version, m.cfg.Host.ID)
+	if err != nil {
+		return artifacts.Audit(ctx, nil, false, err.Error())
 	}
-	var inventory []dockerruntime.ArtifactMetadata
-	if inventoryAvailable {
-		inventory = adopted
-	}
-	return artifacts.Audit(ctx, inventory, inventoryAvailable, inventoryError)
+	return artifacts.Audit(ctx, inventory, true, "")
 }
 
 func (m *workerArtifactMaintenance) Purge(ctx context.Context, dryRun bool) (dockerruntime.ArtifactPurgeResult, error) {
@@ -70,7 +64,7 @@ type artifactMaintainer interface {
 	Purge(context.Context, bool) (dockerruntime.ArtifactPurgeResult, error)
 }
 
-func writeArtifactAudit(destination io.Writer, report dockerruntime.ArtifactAuditReport) error {
+func writeArtifactAudit(destination io.Writer, report dockerruntime.ArtifactAuditReport) {
 	writef(destination, "Worker artifact audit\n")
 	writef(destination, "Retention cutoff: %s\n", report.RetentionCutoff.Format(time.RFC3339))
 	writeCatalogAvailability(destination, report.CatalogAvailable, report.CatalogError)
@@ -116,10 +110,9 @@ func writeArtifactAudit(destination io.Writer, report dockerruntime.ArtifactAudi
 	} else if !report.DropJournalAvailable && report.DropJournalError != "" {
 		writef(destination, "\nDrop journal: unavailable (%s)\n", report.DropJournalError)
 	}
-	return nil
 }
 
-func writeArtifactPurge(destination io.Writer, result dockerruntime.ArtifactPurgeResult) error {
+func writeArtifactPurge(destination io.Writer, result dockerruntime.ArtifactPurgeResult) {
 	if result.DryRun {
 		writef(destination, "Reference-based purge dry run\n")
 	} else {
@@ -135,7 +128,6 @@ func writeArtifactPurge(destination io.Writer, result dockerruntime.ArtifactPurg
 			writef(destination, "  skip %s\n", file.Path)
 		}
 	}
-	return nil
 }
 
 func writeCatalogAvailability(destination io.Writer, available bool, detail string) {

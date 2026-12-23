@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/jobindex"
@@ -82,6 +83,52 @@ func TestLogsCleanupIsExplicitAndMutuallyExclusive(t *testing.T) {
 	if purgeCode != ExitUsage {
 		t.Fatalf("mutually exclusive audit/purge exit=%d", purgeCode)
 	}
+}
+
+func TestLogsReportsExclusiveModesEvenWhenParsingFails(t *testing.T) {
+	t.Parallel()
+	const exclusive = "--follow, --job, --cleanup, --audit, and --purge are mutually exclusive\n"
+	for arguments, want := range map[string]string{
+		"--follow --cleanup":       exclusive,
+		"--follow --cleanup extra": exclusive,
+		"--job 12 --audit --bogus": "flag provided but not defined: -bogus\n",
+		"--follow extra":           "",
+	} {
+		application, _, errOut := newTestApplication(t, "", state.NewMemoryStore(), nil)
+		code := application.logs(context.Background(), strings.Fields(arguments))
+		got := errOut.String()
+		if code != ExitUsage || !strings.HasPrefix(got, want) || strings.HasSuffix(got, exclusive) != (arguments != "--follow extra") {
+			t.Errorf("%s: exit code %d, error output %q", arguments, code, got)
+		}
+	}
+}
+
+func TestFollowPrintsAppendedLinesUntilCancelled(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	path := filepath.Join(directory, "controller.jsonl")
+	if err := os.WriteFile(path, []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var output bytes.Buffer
+		done := make(chan error, 1)
+		go func() {
+			done <- FileLogs{ControllerDirectory: directory, PollInterval: time.Second}.Write(ctx, &output, true, "")
+		}()
+		synctest.Wait()
+		if err := os.WriteFile(path, []byte("one\ntwo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil || output.String() != "one\ntwo\n" {
+			t.Fatalf("followed output = %q, error = %v", output.String(), err)
+		}
+	})
 }
 
 type staticJobStore struct{ records map[string]jobindex.Record }

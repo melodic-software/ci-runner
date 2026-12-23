@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
@@ -129,6 +130,43 @@ test("verifyPin fails on a deliberately wrong pin", async () => {
           }),
         /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pins 9\.99\.0/u,
       );
+    },
+  );
+});
+
+test("command line maps every option and rejects unknown or incomplete ones", () => {
+  const run = (...args) => {
+    const result = spawnSync(
+      process.execPath,
+      [join(__dirname, "check-golangci-lint-pin.cjs"), ...args],
+      { encoding: "utf8" },
+    );
+    return [result.status, result.stdout + result.stderr];
+  };
+  withTempRepo(
+    {
+      "repo/README.md": "No pin here.\n",
+      "install.sh": 'GOLANGCI_LINT_VERSION="9.99.0"\n',
+      "workflow.yml": "      GOLANGCI_LINT_VERSION: 9.99.0\n",
+    },
+    (dir) => {
+      const local = ["--repo-root", join(dir, "repo"), "--script", join(dir, "install.sh")];
+      assert.deepEqual(run(...local, "--ci-workflow", join(dir, "workflow.yml")), [
+        0,
+        "golangci-lint pin matches ci-workflows main (9.99.0).\n",
+      ]);
+      const [urlStatus, urlOutput] = run(
+        ...local,
+        "--ci-workflow-url",
+        "data:text/plain,GOLANGCI_LINT_VERSION:%209.98.0",
+      );
+      assert.equal(urlStatus, 1);
+      assert.match(urlOutput, /pins 9\.99\.0, but .* pins 9\.98\.0/u);
+      for (const args of [["--script"], ["--other", "value"]]) {
+        const [status, output] = run(...args);
+        assert.equal(status, 1);
+        assert.match(output, new RegExp(`Unknown argument: ${args[0]}\\n`, "u"));
+      }
     },
   );
 });

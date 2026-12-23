@@ -210,15 +210,7 @@ func NewClient(dial func(context.Context) (net.Conn, error)) (*Client, error) {
 }
 
 func (c *Client) Status(ctx context.Context) (Status, error) {
-	requestID, err := newRequestID()
-	if err != nil {
-		return Status{}, err
-	}
-	response, err := c.roundTrip(ctx, Request{
-		SchemaVersion: SchemaVersion,
-		RequestID:     requestID,
-		Operation:     OperationStatus,
-	})
+	response, err := c.call(ctx, Request{Operation: OperationStatus})
 	if err != nil {
 		return Status{}, err
 	}
@@ -286,11 +278,7 @@ func legacyShutdownFieldRejection(err error, expectedVersion string) bool {
 }
 
 func (c *Client) ForceStopPreview(ctx context.Context) ([]ForceStopTarget, error) {
-	requestID, err := newRequestID()
-	if err != nil {
-		return nil, err
-	}
-	response, err := c.roundTrip(ctx, Request{SchemaVersion: SchemaVersion, RequestID: requestID, Operation: OperationForceStopPreview})
+	response, err := c.call(ctx, Request{Operation: OperationForceStopPreview})
 	if err != nil {
 		return nil, err
 	}
@@ -298,12 +286,8 @@ func (c *Client) ForceStopPreview(ctx context.Context) ([]ForceStopTarget, error
 }
 
 func (c *Client) ForceStopExecute(ctx context.Context, expected []ForceStopTarget) ([]ForceStopTarget, error) {
-	requestID, err := newRequestID()
-	if err != nil {
-		return nil, err
-	}
-	response, err := c.roundTrip(ctx, Request{
-		SchemaVersion: SchemaVersion, RequestID: requestID, Operation: OperationForceStopExecute,
+	response, err := c.call(ctx, Request{
+		Operation: OperationForceStopExecute,
 		ForceStop: &ForceStopRequest{Expected: append([]ForceStopTarget(nil), expected...)},
 	})
 	if err != nil {
@@ -315,15 +299,21 @@ func (c *Client) ForceStopExecute(ctx context.Context, expected []ForceStopTarge
 // GoroutineDump asks the controller to write its goroutine stacks under its
 // diagnostics directory and returns the written path.
 func (c *Client) GoroutineDump(ctx context.Context) (string, error) {
-	requestID, err := newRequestID()
-	if err != nil {
-		return "", err
-	}
-	response, err := c.roundTrip(ctx, Request{SchemaVersion: SchemaVersion, RequestID: requestID, Operation: OperationGoroutineDump})
+	response, err := c.call(ctx, Request{Operation: OperationGoroutineDump})
 	if err != nil {
 		return "", err
 	}
 	return response.GoroutineDump, nil
+}
+
+func (c *Client) call(ctx context.Context, request Request) (Response, error) {
+	requestID, err := newRequestID()
+	if err != nil {
+		return Response{}, err
+	}
+	request.SchemaVersion = SchemaVersion
+	request.RequestID = requestID
+	return c.roundTrip(ctx, request)
 }
 
 func (c *Client) roundTrip(ctx context.Context, request Request) (Response, error) {
