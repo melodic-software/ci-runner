@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/jobindex"
@@ -82,6 +84,100 @@ func TestLogsCleanupIsExplicitAndMutuallyExclusive(t *testing.T) {
 	if purgeCode != ExitUsage {
 		t.Fatalf("mutually exclusive audit/purge exit=%d", purgeCode)
 	}
+}
+
+func TestLogsReportsExclusiveModesEvenWhenParsingFails(t *testing.T) {
+	t.Parallel()
+	const exclusive = "--follow, --job, --cleanup, --audit, and --purge are mutually exclusive\n"
+	for arguments, want := range map[string]string{
+		"--follow --cleanup":       exclusive,
+		"--follow --cleanup extra": exclusive,
+		"--job 12 --audit --bogus": "flag provided but not defined: -bogus\n",
+		"--follow extra":           "",
+	} {
+		application, _, errOut := newTestApplication(t, "", state.NewMemoryStore(), nil)
+		code := application.logs(context.Background(), strings.Fields(arguments))
+		got := errOut.String()
+		if code != ExitUsage || !strings.HasPrefix(got, want) || strings.HasSuffix(got, exclusive) != (arguments != "--follow extra") {
+			t.Errorf("%s: exit code %d, error output %q", arguments, code, got)
+		}
+	}
+}
+
+func writeControllerLogFile(t *testing.T, path, contents string, modified time.Time) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(contents)
+	if err := errors.Join(writeErr, file.Close(), os.Chtimes(path, modified, modified)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFollowCopiesEveryLineAcrossRotations(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	start := time.Date(2026, 7, 9, 1, 0, 0, 0, time.UTC)
+	log := func(name string) string { return filepath.Join(directory, name+".jsonl") }
+	writeControllerLogFile(t, log("0"), "history\n", start)
+	writeControllerLogFile(t, log("1"), "one\n", start.Add(time.Minute))
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var output lockedBuffer
+		done := make(chan error, 1)
+		go func() {
+			done <- FileLogs{ControllerDirectory: directory, PollInterval: time.Second}.Write(ctx, &output, true, "")
+		}()
+		time.Sleep(500 * time.Millisecond)
+		expect := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			if got := output.String(); got != want {
+				t.Fatalf("followed output = %q, want %q", got, want)
+			}
+		}
+		expect("one\n")
+
+		writeControllerLogFile(t, log("1"), "two\n", start.Add(2*time.Minute))
+		writeControllerLogFile(t, log("2"), "three\n", start.Add(3*time.Minute))
+		writeControllerLogFile(t, log("3"), "four\n", start.Add(4*time.Minute))
+		time.Sleep(time.Second)
+		expect("one\ntwo\nthree\nfour\n")
+
+		if err := os.Remove(log("2")); err != nil {
+			t.Fatal(err)
+		}
+		writeControllerLogFile(t, log("0"), "", start.Add(5*time.Minute))
+		writeControllerLogFile(t, log("3"), "five\n", start.Add(4*time.Minute))
+		time.Sleep(time.Second)
+		expect("one\ntwo\nthree\nfour\nfive\n")
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("follow error = %v", err)
+		}
+	})
+}
+
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 type staticJobStore struct{ records map[string]jobindex.Record }

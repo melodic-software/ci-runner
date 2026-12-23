@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -84,5 +85,14 @@ func TestRetryAfterCannotExceedConfiguredMaximum(t *testing.T) {
 	delay := policy.delay(1, &scaleset.Error{Kind: scaleset.ErrorRateLimited, RetryAfterSeconds: int(^uint(0) >> 1)})
 	if delay != policy.Maximum {
 		t.Fatalf("delay = %s, want configured maximum %s", delay, policy.Maximum)
+	}
+}
+
+func TestCryptoJitterSaturatesForHugeBase(t *testing.T) {
+	t.Parallel()
+	for range 64 {
+		if got := cryptoJitter(math.MaxInt64, 0.5); got < math.MaxInt64/4 {
+			t.Fatalf("jittered delay = %s, want at least half the base", got)
+		}
 	}
 }

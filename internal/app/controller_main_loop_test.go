@@ -221,3 +221,30 @@ func TestRunControllerLoopAbandonsStuckStep(t *testing.T) {
 		})
 	}
 }
+
+func TestRunControllerLoopReportsServerExitWhenStepStaysStuckAfterWatchdog(t *testing.T) {
+	t.Parallel()
+	harness := startLoop(t, watchdogTestConfig(), time.Second)
+	t.Cleanup(func() { close(harness.wedged.release) })
+	harness.logs.await(t, "reconcile-watchdog-timeout")
+	_ = harness.listener.Close()
+	harness.logs.await(t, "reconcile-watchdog-stuck")
+	err := harness.result(t)
+	if want := testServerExitReason + "\n" + errReconcileStepAbandoned.Error(); err == nil || err.Error() != want {
+		t.Fatalf("stuck error = %v, want %q", err, want)
+	}
+}
+
+func TestRunControllerLoopClosesServerBeforeAbandoningStep(t *testing.T) {
+	t.Parallel()
+	harness := startLoop(t, watchdogTestConfig(), time.Millisecond)
+	t.Cleanup(func() { close(harness.wedged.release) })
+	if err := harness.result(t); !errors.Is(err, errReconcileStepAbandoned) {
+		t.Fatalf("stuck error = %v, want %v", err, errReconcileStepAbandoned)
+	}
+	select {
+	case <-harness.listener.closed:
+	default:
+		t.Fatal("control listener was still open when the loop returned")
+	}
+}

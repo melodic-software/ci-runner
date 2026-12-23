@@ -582,3 +582,18 @@ func TestErrReconcilePersistentlyFailingDoesNotClaimRestartExitCode(t *testing.T
 		t.Fatal("errReconcilePersistentlyFailing must not match ErrControllerRestartRequested: a persistent-failure exit has not completed an authenticated drain and must not claim the dedicated restart exit code")
 	}
 }
+
+func TestReconcileStepTimeoutSaturatesForHugeRetryMaximum(t *testing.T) {
+	t.Parallel()
+	for _, ratio := range []float64{0, 0.2, 1} {
+		cfg := loopTestConfig()
+		cfg.GitHub.Retry.Maximum.Duration = math.MaxInt64
+		cfg.GitHub.Retry.JitterRatio = ratio
+		if got := maxJitteredBackoff(cfg); got != math.MaxInt64 {
+			t.Errorf("ratio %g: maxJitteredBackoff = %s, want the largest duration", ratio, got)
+		}
+		if got := reconcileStepTimeout(cfg, 1); got != math.MaxInt64 {
+			t.Errorf("ratio %g: reconcileStepTimeout = %s, want the largest duration", ratio, got)
+		}
+	}
+}

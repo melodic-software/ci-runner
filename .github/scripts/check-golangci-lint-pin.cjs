@@ -107,8 +107,7 @@ async function verifyPin({
   ciWorkflowUrl,
 } = {}) {
   const root = repoRoot ?? resolve(__dirname, "..", "..");
-  const installScript =
-    scriptPath ?? resolve(root, "scripts", "install-golangci-lint.sh");
+  const installScript = scriptPath ?? resolve(root, INSTALL_SCRIPT_REL);
   const localVersion = parseLocalPin(readFileSync(installScript, "utf8"));
   checkNoDuplicatePins(root, localVersion);
 
@@ -125,20 +124,21 @@ async function verifyPin({
   return { localVersion, ciVersion };
 }
 
+const OPTION_BY_FLAG = new Map([
+  ["--script", "scriptPath"],
+  ["--ci-workflow", "ciWorkflowPath"],
+  ["--ci-workflow-url", "ciWorkflowUrl"],
+  ["--repo-root", "repoRoot"],
+]);
+
 function parseArgs(argv) {
   const options = {};
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--script" && i + 1 < argv.length) {
-      options.scriptPath = argv[++i];
-    } else if (argv[i] === "--ci-workflow" && i + 1 < argv.length) {
-      options.ciWorkflowPath = argv[++i];
-    } else if (argv[i] === "--ci-workflow-url" && i + 1 < argv.length) {
-      options.ciWorkflowUrl = argv[++i];
-    } else if (argv[i] === "--repo-root" && i + 1 < argv.length) {
-      options.repoRoot = argv[++i];
-    } else {
+  for (let i = 0; i < argv.length; i += 2) {
+    const option = OPTION_BY_FLAG.get(argv[i]);
+    if (option === undefined || i + 1 >= argv.length) {
       throw new Error(`Unknown argument: ${argv[i]}`);
     }
+    options[option] = argv[i + 1];
   }
   return options;
 }

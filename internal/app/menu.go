@@ -74,7 +74,7 @@ func (a *Application) temporaryCapacity(ctx context.Context) int {
 		return ExitUsage
 	}
 	desired.TemporaryCapacityOverride = capacity
-	if code := a.saveDesired(ctx, desired); code != ExitOK {
+	if _, code := a.saveDesired(ctx, desired); code != ExitOK {
 		return code
 	}
 	if capacity == nil {

@@ -75,11 +75,11 @@ func cryptoJitter(base time.Duration, ratio float64) time.Duration {
 	}
 	unit := (float64(n.Int64()) / float64(buckets-1) * 2) - 1
 	factor := 1 + unit*ratio
-	result := time.Duration(float64(base) * factor)
-	if result <= 0 {
-		return time.Nanosecond
+	scaled := float64(base) * factor
+	if scaled >= math.MaxInt64 {
+		return math.MaxInt64
 	}
-	return result
+	return max(time.Duration(scaled), time.Nanosecond)
 }
 
 // RetryValue executes operation once plus bounded retry attempts. It only

@@ -70,7 +70,7 @@ func (h *ControlHandler) Handle(ctx context.Context, request control.Request) co
 		if err != nil {
 			return control.ErrorResponse(request.RequestID, "force-stop-preview-error", err)
 		}
-		response.ForceStopTargets = toControlForceStopTargets(targets)
+		response.ForceStopTargets = targets
 		return response
 	case control.OperationForceStopExecute:
 		if err := h.forceStopAllowed(ctx); err != nil {
@@ -80,16 +80,16 @@ func (h *ControlHandler) Handle(ctx context.Context, request control.Request) co
 		if !ok {
 			return control.ErrorResponse(request.RequestID, "force-stop-unavailable", errors.New("controller worker runtime does not expose explicit force-stop"))
 		}
-		actual, err := ExecuteForceStop(ctx, runtime, fromControlForceStopTargets(request.ForceStop.Expected))
+		actual, err := ExecuteForceStop(ctx, runtime, request.ForceStop.Expected)
 		if errors.Is(err, ErrForceStopStateChanged) {
 			result := control.ErrorResponse(request.RequestID, "force-stop-state-changed", err)
-			result.ForceStopTargets = toControlForceStopTargets(actual)
+			result.ForceStopTargets = actual
 			return result
 		}
 		if err != nil {
 			return control.ErrorResponse(request.RequestID, "force-stop-error", err)
 		}
-		response.ForceStopTargets = toControlForceStopTargets(actual)
+		response.ForceStopTargets = actual
 		return response
 	case control.OperationShutdown:
 	}
@@ -150,26 +150,6 @@ func (h *ControlHandler) forceStopAllowed(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func toControlForceStopTargets(targets []ForceStopTarget) []control.ForceStopTarget {
-	result := make([]control.ForceStopTarget, 0, len(targets))
-	for _, target := range targets {
-		result = append(result, control.ForceStopTarget{
-			WorkerID: target.WorkerID, PoolID: target.PoolID, Name: target.Name, State: target.State, JobID: target.JobID,
-		})
-	}
-	return result
-}
-
-func fromControlForceStopTargets(targets []control.ForceStopTarget) []ForceStopTarget {
-	result := make([]ForceStopTarget, 0, len(targets))
-	for _, target := range targets {
-		result = append(result, ForceStopTarget{
-			WorkerID: target.WorkerID, PoolID: target.PoolID, Name: target.Name, State: target.State, JobID: target.JobID,
-		})
-	}
-	return result
 }
 
 func (h *ControlHandler) CommitShutdown(requestID string) {

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -9,10 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/clock"
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 	dockerruntime "github.com/melodic-software/ci-runner/internal/runtime/docker"
 )
@@ -29,8 +31,10 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 	purge := flags.Bool("purge", false, "remove unreferenced worker artifacts")
 	confirm := flags.Bool("confirm", false, "apply reference-based purge deletions")
 	jsonOutput := flags.Bool("json", false, "write machine-readable audit or purge output")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1 {
-		if modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1 {
+	parseErr := flags.Parse(args)
+	conflicting := modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1
+	if parseErr != nil || flags.NArg() != 0 || conflicting {
+		if conflicting {
 			writeln(a.errOut, "--follow, --job, --cleanup, --audit, and --purge are mutually exclusive")
 		}
 		return ExitUsage
@@ -68,10 +72,7 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 			}
 			return ExitOK
 		}
-		if err := writeArtifactAudit(a.out, report); err != nil {
-			writef(a.errOut, "write audit report: %v\n", err)
-			return ExitRuntime
-		}
+		writeArtifactAudit(a.out, report)
 		return ExitOK
 	}
 	if *purge {
@@ -87,10 +88,7 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 			}
 			return ExitOK
 		}
-		if err := writeArtifactPurge(a.out, result); err != nil {
-			writef(a.errOut, "write purge result: %v\n", err)
-			return ExitRuntime
-		}
+		writeArtifactPurge(a.out, result)
 		return ExitOK
 	}
 	if err := a.dependencies.Logs.Write(ctx, a.out, *follow, *jobID); err != nil {
@@ -135,44 +133,66 @@ func (f FileLogs) Write(ctx context.Context, destination io.Writer, follow bool,
 	if interval <= 0 {
 		interval = time.Second
 	}
-	var lastPath string
-	var offset int64
+	reader := controllerLogReader{directory: f.ControllerDirectory}
 	for {
-		path, err := newestRegularFile(f.ControllerDirectory)
-		if err != nil {
+		if err := reader.copyNew(destination); err != nil {
 			return err
 		}
-		if path != lastPath {
-			lastPath = path
-			offset = 0
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		if _, err := file.Seek(offset, io.SeekStart); err != nil {
-			_ = file.Close()
-			return err
-		}
-		written, copyErr := io.Copy(destination, file)
-		offset += written
-		closeErr := file.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return err
-		}
-		if !follow {
+		if !follow || clock.Sleep(ctx, interval) != nil {
 			return nil
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return nil
-		case <-timer.C:
 		}
 	}
+}
+
+type controllerLogReader struct {
+	directory string
+	current   string
+	offset    int64
+	finished  map[string]bool
+}
+
+func (r *controllerLogReader) copyNew(destination io.Writer) error {
+	paths, err := regularFilesByAge(r.directory)
+	if err != nil {
+		return err
+	}
+	if r.current == "" {
+		r.current = paths[len(paths)-1]
+		r.finished = make(map[string]bool, len(paths))
+		for _, older := range paths[:len(paths)-1] {
+			r.finished[older] = true
+		}
+	}
+	if slices.Contains(paths, r.current) {
+		if err := r.copyCurrent(destination); err != nil {
+			return err
+		}
+	}
+	for _, path := range paths {
+		if path == r.current || r.finished[path] {
+			continue
+		}
+		r.finished[r.current] = true
+		r.current, r.offset = path, 0
+		if err := r.copyCurrent(destination); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *controllerLogReader) copyCurrent(destination io.Writer) error {
+	file, err := os.Open(r.current)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Seek(r.offset, io.SeekStart); err != nil {
+		_ = file.Close()
+		return err
+	}
+	written, copyErr := io.Copy(destination, file)
+	r.offset += written
+	return errors.Join(copyErr, file.Close())
 }
 
 func (f FileLogs) Cleanup(ctx context.Context) error {
@@ -276,34 +296,31 @@ func validateArtifactReadPath(root, path string) error {
 	return nil
 }
 
-func newestRegularFile(directory string) (string, error) {
+func regularFilesByAge(directory string) ([]string, error) {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	type candidate struct {
-		path string
-		at   time.Time
-	}
-	var files []candidate
+	var files []os.FileInfo
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		files = append(files, candidate{path: filepath.Join(directory, entry.Name()), at: info.ModTime()})
+		files = append(files, info)
 	}
 	if len(files) == 0 {
-		return "", fmt.Errorf("no controller log files in %q", directory)
+		return nil, fmt.Errorf("no controller log files in %q", directory)
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].at.Equal(files[j].at) {
-			return files[i].path < files[j].path
-		}
-		return files[i].at.Before(files[j].at)
+	slices.SortFunc(files, func(left, right os.FileInfo) int {
+		return cmp.Or(left.ModTime().Compare(right.ModTime()), strings.Compare(left.Name(), right.Name()))
 	})
-	return files[len(files)-1].path, nil
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, filepath.Join(directory, file.Name()))
+	}
+	return paths, nil
 }

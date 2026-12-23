@@ -425,7 +425,7 @@ func validateObserved(value model.ObservedState) error {
 	if value.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported schemaVersion %d", value.SchemaVersion)
 	}
-	if !validPhase(value.Phase) {
+	if !value.Phase.Valid() {
 		return fmt.Errorf("unsupported phase %q", value.Phase)
 	}
 	if value.HeartbeatAt.IsZero() {
@@ -479,17 +479,6 @@ func validateRestartReceipt(value model.RestartReceipt) error {
 		return errors.New("completedAt is required")
 	}
 	return nil
-}
-
-func validPhase(value model.Phase) bool {
-	switch value {
-	case model.PhaseStarting, model.PhaseReady, model.PhaseResourceConstrained,
-		model.PhasePowerSuspended, model.PhaseDraining, model.PhaseDisabled,
-		model.PhaseGaming, model.PhaseDegraded:
-		return true
-	default:
-		return false
-	}
 }
 
 var _ state.Store = (*Store)(nil)

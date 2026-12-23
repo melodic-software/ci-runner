@@ -1,10 +1,13 @@
 package config
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestResourcesSchemaVersionClassificationCoversAllFields(t *testing.T) {
@@ -725,5 +728,53 @@ func TestTargetURLRejectsInvalidEnterpriseAndUntrustedHosts(t *testing.T) {
 				t.Fatalf("validateTargetURL(%s, %q) = nil, want rejection", tc.scope, tc.raw)
 			}
 		})
+	}
+}
+
+func TestTargetLookupsUseTheMatchingTarget(t *testing.T) {
+	t.Parallel()
+	cpus := 4.0
+	cfg := Config{
+		GitHub: GitHub{Targets: []Target{
+			{ID: "plain"},
+			{ID: "custom", SeccompProfile: "userns", Resources: TargetResources{Worker: &WorkerOverrides{CPUs: &cpus}}},
+		}},
+		Resources: Resources{Worker: Worker{CPUs: 2, PIDs: 512}},
+	}
+	for id, want := range map[string]struct {
+		profile string
+		worker  Worker
+		found   bool
+	}{
+		"plain":   {worker: Worker{CPUs: 2, PIDs: 512}, found: true},
+		"custom":  {profile: "userns", worker: Worker{CPUs: 4, PIDs: 512}, found: true},
+		"missing": {},
+	} {
+		worker, found := cfg.WorkerForTarget(id)
+		if profile := cfg.SeccompProfileForTarget(id); profile != want.profile || worker != want.worker || found != want.found {
+			t.Errorf("%s = %q, %#v, %t", id, profile, worker, found)
+		}
+	}
+}
+
+func TestSyntaxChecksResolveAliases(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		"none: &none null\ngithub: {targets: [{seccompProfile: *none}]}":                              "github.targets[0].seccompProfile: must not be null or blank",
+		"none: &none null\ngithub: {targets: [{resources: *none}]}":                                   "github.targets[0].resources: must not be null or blank",
+		"none: &none null\ngithub: {targets: [{resources: {worker: *none}}]}":                         "github.targets[0].resources.worker: must not be null or blank",
+		"none: &none null\nall: &all [{resources: {worker: {pids: *none}}}]\ngithub: {targets: *all}": "github.targets[0].resources.worker.pids: must not be null or blank",
+		"two: &two 2\nschemaVersion: *two\nresources: {}":                                             "resources.memoryCapacityIncreaseMarginPercent is required by schemaVersion 2",
+		"one: &one 1\nall: &all {workerMemoryBudget: 1GiB}\nschemaVersion: *one\nresources: *all":     "resources.workerMemoryBudget is not defined by schemaVersion 1",
+		"none: &none null\nschemaVersion: 2\nresources: {worker: *none}":                              "resources.worker: must not be null or blank",
+	} {
+		var document yaml.Node
+		if err := yaml.Unmarshal([]byte(input), &document); err != nil {
+			t.Fatal(err)
+		}
+		err := errors.Join(validateTargetResourceSyntax(&document), validateResourceSchemaSyntax(&document))
+		if err == nil || err.Error() != want {
+			t.Errorf("%s: error = %v, want %q", input, err, want)
+		}
 	}
 }
