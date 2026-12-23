@@ -8,11 +8,7 @@ const test = require("node:test");
 
 const repoRoot = resolve(__dirname, "..", "..");
 const deprecationScript = join(repoRoot, "scripts", "RunnerDeprecation.ps1");
-const freshnessScript = join(
-  repoRoot,
-  "scripts",
-  "Test-DependencyFreshness.ps1",
-);
+const freshnessScript = join(repoRoot, "scripts", "Test-DependencyFreshness.ps1");
 const nowIso = "2026-12-21T12:00:00Z";
 const apiVersion = "2026-03-10";
 const apiToken = "test-token-value";
@@ -22,19 +18,15 @@ function deprecationUrl(version) {
 }
 
 function runPwsh(command, env = {}) {
-  return spawnSync(
-    "pwsh",
-    ["-NoProfile", "-NonInteractive", "-Command", command],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        DEPRECATION_SCRIPT: deprecationScript,
-        NOW_ISO: nowIso,
-        ...env,
-      },
+  return spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      DEPRECATION_SCRIPT: deprecationScript,
+      NOW_ISO: nowIso,
+      ...env,
     },
-  );
+  });
 }
 
 function runDeprecationStatus(mockBody, options = {}) {
@@ -166,38 +158,18 @@ test("already-deprecated runner version emits critical hardFail drift with elaps
   assert.equal(result.driftEntry.ageDays, 10);
   assert.equal(result.daysRemaining, -10);
   assert.equal(result.driftEntry.pinned, "2.335.0");
-  assert.equal(
-    result.driftEntry.latest,
-    "runtime deprecated 2026-12-11T12:00:00Z",
-  );
+  assert.equal(result.driftEntry.latest, "runtime deprecated 2026-12-11T12:00:00Z");
 });
 
 test("transient 5xx, rate-limit, and permission errors degrade gracefully while 404 fails closed", () => {
   for (const [statusName, message, headers, expectedPattern] of [
     ["ServiceUnavailable", "503 Service Unavailable", {}, /503/u],
-    [
-      "TooManyRequests",
-      "429 Too Many Requests",
-      { "Retry-After": "30" },
-      /429/u,
-    ],
-    [
-      "Forbidden",
-      "API rate limit exceeded",
-      { "X-RateLimit-Remaining": "0" },
-      /403/u,
-    ],
-    [
-      "Forbidden",
-      "Resource not accessible by integration",
-      {},
-      /administration:read/u,
-    ],
+    ["TooManyRequests", "429 Too Many Requests", { "Retry-After": "30" }, /429/u],
+    ["Forbidden", "API rate limit exceeded", { "X-RateLimit-Remaining": "0" }, /403/u],
+    ["Forbidden", "Resource not accessible by integration", {}, /administration:read/u],
     ["Unauthorized", "Bad credentials", {}, /401.*administration:read/u],
   ]) {
-    const parsed = parseStatus(
-      invokeWithHttpError(statusName, message, headers),
-    );
+    const parsed = parseStatus(invokeWithHttpError(statusName, message, headers));
     assert.equal(parsed.available, false);
     assert.equal(parsed.status, "unavailable");
     assert.equal(parsed.overrideCooldown, false);
@@ -240,10 +212,7 @@ test("earlier of the registration and runtime dates decides the status", () => {
     });
     assert.equal(result.status, "imminent");
     assert.equal(result.daysRemaining, 7);
-    assert.equal(
-      result.driftEntry.latest,
-      `${expectedKind} deprecates ${sooner}`,
-    );
+    assert.equal(result.driftEntry.latest, `${expectedKind} deprecates ${sooner}`);
   }
 });
 

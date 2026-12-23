@@ -116,9 +116,7 @@ class FakeReleaseAPI {
 
   async uploadAsset(releaseID, expected) {
     this.calls.push(`upload-asset:${expected.name}`);
-    const release = this.releases.find(
-      (candidate) => candidate.id === releaseID,
-    );
+    const release = this.releases.find((candidate) => candidate.id === releaseID);
     const asset = {
       id: this.nextAssetID++,
       name: expected.name,
@@ -127,10 +125,7 @@ class FakeReleaseAPI {
       size: expected.size,
     };
     release.assets.push(asset);
-    if (
-      this.failUploadAfterMutation === expected.name &&
-      !this.failureObserved.has("upload")
-    ) {
+    if (this.failUploadAfterMutation === expected.name && !this.failureObserved.has("upload")) {
       this.failureObserved.add("upload");
       throw new Error("simulated lost upload response");
     }
@@ -216,14 +211,8 @@ test("recovers when an uploaded asset response is lost", async () => {
   const result = await reconcileRelease(input, api);
 
   assert.equal(result.state, "published");
-  assert.equal(
-    api.calls.filter((call) => call === `upload-asset:${failedName}`).length,
-    1,
-  );
-  assert.equal(
-    api.releases[0].assets.filter((asset) => asset.name === failedName).length,
-    1,
-  );
+  assert.equal(api.calls.filter((call) => call === `upload-asset:${failedName}`).length, 1);
+  assert.equal(api.releases[0].assets.filter((asset) => asset.name === failedName).length, 1);
 });
 
 test("recovers when publication succeeds but its response is lost", async () => {
@@ -281,15 +270,9 @@ test("refuses to mutate a same-tag draft without the exact source marker", async
   draft.body = `${transactionMarker(OTHER_SHA)}\nnotes`;
   const api = new FakeReleaseAPI({ releases: [draft] });
 
-  await assert.rejects(
-    () => reconcileRelease(input, api),
-    /not owned by this source transaction/,
-  );
+  await assert.rejects(() => reconcileRelease(input, api), /not owned by this source transaction/);
   assert.equal(
-    api.calls.some(
-      (call) =>
-        call.startsWith("delete-asset:") || call.startsWith("upload-asset:"),
-    ),
+    api.calls.some((call) => call.startsWith("delete-asset:") || call.startsWith("upload-asset:")),
     false,
   );
 });
@@ -298,10 +281,7 @@ test("fails closed if the remote tag moves before publication", async () => {
   const input = releaseInput();
   const api = new FakeReleaseAPI({ tagSequence: [SOURCE_SHA, OTHER_SHA] });
 
-  await assert.rejects(
-    () => reconcileRelease(input, api),
-    /remote tag resolves/,
-  );
+  await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
   assert.equal(
     api.calls.some((call) => call.startsWith("publish-draft:")),
     false,
@@ -315,15 +295,9 @@ test("fails closed if the remote tag moves immediately after publication", async
     tagSequence: [SOURCE_SHA, SOURCE_SHA, OTHER_SHA],
   });
 
-  await assert.rejects(
-    () => reconcileRelease(input, api),
-    /remote tag resolves/,
-  );
+  await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
   assert.equal(api.calls.filter((call) => call === "resolve-tag").length, 3);
-  assert.equal(
-    api.calls.filter((call) => call.startsWith("publish-draft:")).length,
-    1,
-  );
+  assert.equal(api.calls.filter((call) => call.startsWith("publish-draft:")).length, 1);
   assert.equal(api.releases[0].draft, false);
 });
 
@@ -334,20 +308,14 @@ test("rechecks the remote tag while proving an existing published release", asyn
     tagSequence: [SOURCE_SHA, OTHER_SHA],
   });
 
-  await assert.rejects(
-    () => reconcileRelease(input, api),
-    /remote tag resolves/,
-  );
+  await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
   assert.equal(api.calls.filter((call) => call === "resolve-tag").length, 2);
   assert.equal(
     api.calls.some((call) => call.startsWith("publish-draft:")),
     false,
   );
   assert.equal(
-    api.calls.some(
-      (call) =>
-        call.startsWith("delete-asset:") || call.startsWith("upload-asset:"),
-    ),
+    api.calls.some((call) => call.startsWith("delete-asset:") || call.startsWith("upload-asset:")),
     false,
   );
 });
@@ -358,10 +326,7 @@ test("fails closed on ambiguous same-tag releases", async () => {
     releases: [ownedDraft(input), { ...ownedDraft(input), id: 8 }],
   });
 
-  await assert.rejects(
-    () => reconcileRelease(input, api),
-    /more than one release/,
-  );
+  await assert.rejects(() => reconcileRelease(input, api), /more than one release/);
   assert.equal(api.calls.includes("create-draft"), false);
 });
 
@@ -443,14 +408,8 @@ test("API errors report method, path, status, message, and diagnostic headers wi
   assert.equal(error.name, "GitHubAPIError");
   assert.equal(error.status, 403);
   assert.match(error.message, /403 Forbidden/);
-  assert.match(
-    error.message,
-    /POST \/repos\/melodic-software\/ci-runner\/releases;/,
-  );
-  assert.match(
-    error.message,
-    /message: Resource not accessible by integration x+;/,
-  );
+  assert.match(error.message, /POST \/repos\/melodic-software\/ci-runner\/releases;/);
+  assert.match(error.message, /message: Resource not accessible by integration x+;/);
   assert.match(error.message, /x-github-request-id: ABCD:1234/);
   assert.match(error.message, /x-ratelimit-remaining: 4999/);
   assert.doesNotMatch(error.message, /retry-after|secret-token/);
@@ -463,10 +422,7 @@ test("a long invalid release tag is rejected at once", {
   const input = { ...releaseInput(), tag: `v0.0.0-0.${"--.".repeat(24)}!` };
   const started = process.cpuUsage();
 
-  await assert.rejects(
-    reconcileRelease(input, {}),
-    /release tag is not strict supported SemVer/u,
-  );
+  await assert.rejects(reconcileRelease(input, {}), /release tag is not strict supported SemVer/u);
 
   const { user } = process.cpuUsage(started);
   assert.ok(

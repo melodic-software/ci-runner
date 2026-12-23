@@ -11,9 +11,7 @@ const INSTALL_SCRIPT_REL = "scripts/install-golangci-lint.sh";
 
 function parseLocalPin(scriptContent) {
   const matches = [
-    ...scriptContent.matchAll(
-      /^GOLANGCI_LINT_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/gmu,
-    ),
+    ...scriptContent.matchAll(/^GOLANGCI_LINT_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/gmu),
   ];
   if (matches.length !== 1) {
     throw new Error(
@@ -25,14 +23,10 @@ function parseLocalPin(scriptContent) {
 
 function parseCiWorkflowPin(workflowContent) {
   const versions = [
-    ...workflowContent.matchAll(
-      /^\s*GOLANGCI_LINT_VERSION:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$/gmu,
-    ),
+    ...workflowContent.matchAll(/^\s*GOLANGCI_LINT_VERSION:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$/gmu),
   ].map((match) => match[1]);
   if (versions.length === 0) {
-    throw new Error(
-      "Could not find GOLANGCI_LINT_VERSION in pr-run-checks-go.yml",
-    );
+    throw new Error("Could not find GOLANGCI_LINT_VERSION in pr-run-checks-go.yml");
   }
   const unique = [...new Set(versions)];
   if (unique.length !== 1) {
@@ -79,9 +73,7 @@ function checkNoDuplicatePins(repoRoot, localVersion) {
       text.includes(localVersion) ||
       /golangci-lint(?:\/v2\/cmd\/golangci-lint)?@v[0-9]/u.test(text)
     ) {
-      throw new Error(
-        `${relPath} must not embed a golangci-lint version literal`,
-      );
+      throw new Error(`${relPath} must not embed a golangci-lint version literal`);
     }
   }
 }
@@ -93,22 +85,14 @@ async function fetchWorkflow(url) {
     },
   });
   if (!response.ok) {
-    throw new Error(
-      `Failed to fetch ${url}: HTTP ${response.status} ${response.statusText}`,
-    );
+    throw new Error(`Failed to fetch ${url}: HTTP ${response.status} ${response.statusText}`);
   }
   return response.text();
 }
 
-async function verifyPin({
-  repoRoot,
-  scriptPath,
-  ciWorkflowPath,
-  ciWorkflowUrl,
-} = {}) {
+async function verifyPin({ repoRoot, scriptPath, ciWorkflowPath, ciWorkflowUrl } = {}) {
   const root = repoRoot ?? resolve(__dirname, "..", "..");
-  const installScript =
-    scriptPath ?? resolve(root, "scripts", "install-golangci-lint.sh");
+  const installScript = scriptPath ?? resolve(root, "scripts", "install-golangci-lint.sh");
   const localVersion = parseLocalPin(readFileSync(installScript, "utf8"));
   checkNoDuplicatePins(root, localVersion);
 
@@ -146,9 +130,7 @@ function parseArgs(argv) {
 if (require.main === module) {
   verifyPin(parseArgs(process.argv.slice(2)))
     .then(({ localVersion }) => {
-      console.log(
-        `golangci-lint pin matches ci-workflows main (${localVersion}).`,
-      );
+      console.log(`golangci-lint pin matches ci-workflows main (${localVersion}).`);
     })
     .catch((error) => {
       console.error(error.message);

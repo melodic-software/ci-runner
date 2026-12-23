@@ -58,10 +58,7 @@ function directList(lines, name) {
 }
 
 test("pr-run-checks-go uses the exact reusable caller contract", () => {
-  const block = jobBlock(
-    workflowSource("pr-require-checks.yml"),
-    "pr-run-checks-go",
-  );
+  const block = jobBlock(workflowSource("pr-require-checks.yml"), "pr-run-checks-go");
 
   assert.deepEqual(
     directMappingKeys(block),
@@ -98,17 +95,8 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
   assert.match(crossBuild, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.match(crossBuild, /^ {10}GOOS: windows$/mu);
   assert.equal((crossBuild.match(/^ {10}go build /gmu) ?? []).length, 2);
-  for (const duplicate of [
-    "go test",
-    "go vet",
-    "go mod",
-    "govulncheck",
-    "golangci-lint",
-  ]) {
-    assert.ok(
-      !crossBuild.includes(duplicate),
-      `cross-build must not duplicate ${duplicate}`,
-    );
+  for (const duplicate of ["go test", "go vet", "go mod", "govulncheck", "golangci-lint"]) {
+    assert.ok(!crossBuild.includes(duplicate), `cross-build must not duplicate ${duplicate}`);
   }
 
   const fuzzWorkflow = workflowSource("on-schedule-fuzz-go.yml");
@@ -116,10 +104,7 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
   assert.doesNotMatch(source, /^ {2}fuzz-go:\s*$/mu);
   assert.doesNotMatch(source, /^ {2}push:\s*$/mu);
   assert.match(source, /^ {2}schedule:\s*$/mu);
-  assert.match(
-    source,
-    /^ {2}merge_group:\r?\n {4}types:\s*\[checks_requested\]$/mu,
-  );
+  assert.match(source, /^ {2}merge_group:\r?\n {4}types:\s*\[checks_requested\]$/mu);
   const fuzz = jobBlock(fuzzWorkflow, "fuzz-go").join("\n");
   assert.match(fuzz, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.equal((fuzz.match(/-fuzztime=30s/gmu) ?? []).length, 2);
@@ -140,9 +125,7 @@ test("ci-status is the stable gateway for every Go lane", () => {
   assert.deepEqual(directList(block, "needs"), expectedNeeds);
 
   const results = block
-    .map(
-      (line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1],
-    )
+    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1])
     .filter((name) => name !== undefined);
   assert.deepEqual(
     results,
@@ -159,12 +142,7 @@ test("ci-status is the stable gateway for every Go lane", () => {
     .filter((name) => name !== undefined);
   assert.deepEqual(
     skipPasses,
-    [
-      "pr-run-checks-go",
-      "build-go-windows",
-      "build-worker-image",
-      "review-dependencies",
-    ],
+    ["pr-run-checks-go", "build-go-windows", "build-worker-image", "review-dependencies"],
     "only path-gated or event-gated lanes may pass a skip",
   );
   assert.ok(
@@ -178,11 +156,7 @@ test("ci-status is the stable gateway for every Go lane", () => {
 test("ci-status uses read-only pure lane aggregation via report-ci-status", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
   const report = block.indexOf("        id: report");
-  assert.notEqual(
-    report,
-    -1,
-    "the report-ci-status step must carry id: report",
-  );
+  assert.notEqual(report, -1, "the report-ci-status step must carry id: report");
   assert.equal(
     block[report - 1],
     "      - name: Aggregate lane results",
@@ -213,11 +187,7 @@ test("automation.json does not weaken the required check settings", () => {
 
   for (const [setting, value, required] of [
     ["ratchets.mode", ratchets?.mode, "enforcing"],
-    [
-      "runChecks.policyRatchetsMode",
-      runChecks?.policyRatchetsMode,
-      "enforcing",
-    ],
+    ["runChecks.policyRatchetsMode", runChecks?.policyRatchetsMode, "enforcing"],
     ["ratchets.requireShaPins", ratchets?.requireShaPins, "error"],
     ["ratchets.requireJobTimeout", ratchets?.requireJobTimeout, "error"],
   ]) {
@@ -265,9 +235,7 @@ test("PR and scheduled workflows restrict BuildKit cache writes to main and allo
     /^ {10}cache-to: \$\{\{ contains\(',push,schedule,workflow_dispatch,', format\(',\{0\},', github\.event_name\)\) && github\.ref == 'refs\/heads\/main' && 'type=gha,mode=max' \|\| '' \}\}$/mu,
   );
 
-  const policyContracts = jobBlock(prChecks, "test-policy-contracts").join(
-    "\n",
-  );
+  const policyContracts = jobBlock(prChecks, "test-policy-contracts").join("\n");
   assert.match(policyContracts, /^ {4}runs-on: ubuntu-24\.04-arm$/mu);
   assert.match(policyContracts, /^ {4}cache-mode: none$/mu);
   assert.doesNotMatch(policyContracts, /actions\/setup-go/u);
@@ -276,10 +244,7 @@ test("PR and scheduled workflows restrict BuildKit cache writes to main and allo
   assert.doesNotMatch(crossBuild, /^ {4}cache-mode:\s*(?:none|read)$/mu);
   assert.match(crossBuild, /^ {10}cache: true$/mu);
 
-  const fuzz = jobBlock(
-    workflowSource("on-schedule-fuzz-go.yml"),
-    "fuzz-go",
-  ).join("\n");
+  const fuzz = jobBlock(workflowSource("on-schedule-fuzz-go.yml"), "fuzz-go").join("\n");
   assert.doesNotMatch(fuzz, /^ {4}cache-mode:\s*(?:none|read)$/mu);
   assert.match(fuzz, /^ {10}cache: true$/mu);
 });

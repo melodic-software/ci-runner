@@ -124,9 +124,7 @@ async function fetchCallersOnMain(file) {
 async function findRetiredWorkflows(callers) {
   const synced = await fetchSyncedFiles();
   const unowned = Object.keys(callers).filter(
-    (file) =>
-      !Object.hasOwn(ownedCallers, file) &&
-      !synced.has(`${workflowPath}/${file}`),
+    (file) => !Object.hasOwn(ownedCallers, file) && !synced.has(`${workflowPath}/${file}`),
   );
   for (const file of unowned) {
     if (!isDeepStrictEqual(callers[file], await fetchCallersOnMain(file))) {
