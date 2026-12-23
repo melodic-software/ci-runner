@@ -56,7 +56,7 @@ function parseCallers(file, source) {
     }
     callers.push(match.groups.reference);
   }
-  return callers.sort((left, right) => left.localeCompare(right));
+  return callers.sort((left, right) => left.localeCompare(right, "en"));
 }
 
 function readCallers(repositoryRoot) {

@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { resolve } = require("node:path");
 const test = require("node:test");
 
@@ -51,6 +52,28 @@ test("callers at main are read in step, job and commented form", () => {
     ),
     [".github/actions/actionlint", ".github/actions/actionlint"],
   );
+});
+
+test("callers keep one order in every machine locale", () => {
+  const source = ["clean-merge-group-zombies", "check-action-filename"]
+    .map((action) => `uses: melodic-software/ci-workflows/.github/actions/${action}@main\n`)
+    .join("");
+  const script = `
+    const { parseCallers } = require("./.github/scripts/check-ci-workflows-callers.cjs");
+    process.stdout.write(JSON.stringify(parseCallers("a.yml", ${JSON.stringify(source)})));
+  `;
+  for (const locale of ["C", "en_US.UTF-8", "cs_CZ.UTF-8"]) {
+    const output = execFileSync(process.execPath, ["--eval", script], {
+      cwd: repositoryRoot,
+      env: { ...process.env, LC_ALL: locale },
+      encoding: "utf8",
+    });
+    assert.deepEqual(
+      JSON.parse(output),
+      [".github/actions/check-action-filename", ".github/actions/clean-merge-group-zombies"],
+      locale,
+    );
+  }
 });
 
 test("a reference that is not written at main fails with its line and the required form", () => {
