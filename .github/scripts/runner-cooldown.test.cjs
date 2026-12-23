@@ -24,11 +24,15 @@ function release(version, ageDays, body = "") {
   };
 }
 
-function candidates(pinned, releases) {
+function candidates(
+  pinned,
+  releases,
+  { cooldownDays = 3, majorCooldownDays = 7 } = {},
+) {
   const command = [
     ". $env:PIN_SOURCES",
     "$releases = @($env:RELEASES | ConvertFrom-Json)",
-    "$result = Get-RunnerAdoptionCandidates $releases $env:PINNED ([DateTimeOffset]$env:NOW) 3 7",
+    "$result = Get-RunnerAdoptionCandidate $releases $env:PINNED ([DateTimeOffset]$env:NOW) $env:COOLDOWN_DAYS $env:MAJOR_COOLDOWN_DAYS",
     "[ordered]@{ critical = $result.critical; eligible = @($result.eligible | ForEach-Object { $_.tag_name.TrimStart('v') }); held = @($result.held) } | ConvertTo-Json -Depth 4 -Compress",
   ].join("\n");
   const run = spawnSync(
@@ -42,6 +46,8 @@ function candidates(pinned, releases) {
         RELEASES: JSON.stringify(releases),
         PINNED: pinned,
         NOW: new Date(now).toISOString(),
+        COOLDOWN_DAYS: String(cooldownDays),
+        MAJOR_COOLDOWN_DAYS: String(majorCooldownDays),
       },
     },
   );
@@ -128,4 +134,15 @@ test("a critical note on the pinned or an older release does not lift the cooldo
   ]);
   assert.equal(result.critical, false);
   assert.deepEqual(result.eligible, ["2.338.1", "2.338.2"]);
+});
+
+test("zero cooldowns, as a runner deprecation override applies, hold nothing", () => {
+  const result = candidates(
+    "2.338.2",
+    [release("2.338.2", 30), release("2.339.0", 1), release("3.0.0", 2)],
+    { cooldownDays: 0, majorCooldownDays: 0 },
+  );
+  assert.equal(result.critical, false);
+  assert.deepEqual(result.eligible, ["2.338.2", "2.339.0", "3.0.0"]);
+  assert.deepEqual(result.held, []);
 });

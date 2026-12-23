@@ -61,31 +61,41 @@ function Get-RunnerDeprecationErrorDetail {
         $response = $responseProperty.Value
         $statusCode = [int]$response.StatusCode
         $responseHeaders = $response.Headers
-        $remaining = if ($null -ne $responseHeaders) { Get-HttpHeaderValue -Headers $responseHeaders -Name 'X-RateLimit-Remaining' } else { $null }
-        $retryAfter = if ($null -ne $responseHeaders) { Get-HttpHeaderValue -Headers $responseHeaders -Name 'Retry-After' } else { $null }
-        $errorDetailText = if ($null -ne $ErrorRecord.ErrorDetails) { [string]$ErrorRecord.ErrorDetails.Message } else { '' }
+        $remaining = if ($null -ne $responseHeaders) {
+            Get-HttpHeaderValue -Headers $responseHeaders -Name 'X-RateLimit-Remaining'
+        }
+        $retryAfter = if ($null -ne $responseHeaders) {
+            Get-HttpHeaderValue -Headers $responseHeaders -Name 'Retry-After'
+        }
+        $errorDetailText = if ($null -ne $ErrorRecord.ErrorDetails) {
+            [string]$ErrorRecord.ErrorDetails.Message
+        } else {
+            ''
+        }
         $mentionsRateLimit = ($exception.Message -match '(?i)rate limit') -or ($errorDetailText -match '(?i)rate limit')
         $isRateLimit = ($statusCode -eq 429) -or (
-            $statusCode -eq 403 -and ($remaining -eq '0' -or -not [string]::IsNullOrWhiteSpace($retryAfter) -or $mentionsRateLimit)
+            $statusCode -eq 403 -and
+            ($remaining -eq '0' -or -not [string]::IsNullOrWhiteSpace($retryAfter) -or $mentionsRateLimit)
         )
         $isPermissionDenied = ($statusCode -eq 401) -or ($statusCode -eq 403 -and -not $isRateLimit)
         $isTransient = ($statusCode -ge 500 -and $statusCode -le 599) -or $isRateLimit
         $isDegradable = $isTransient -or $isPermissionDenied
-        $diagnostic = if ($isPermissionDenied) {
-            "Runner deprecation check for $Version degraded (HTTP $statusCode; token lacks repository administration:read permission): $($exception.Message)"
+        $reason = if ($isPermissionDenied) {
+            "HTTP $statusCode; token lacks repository administration:read permission"
         } else {
-            "Runner deprecation check for $Version degraded (HTTP $statusCode): $($exception.Message)"
+            "HTTP $statusCode"
         }
         return [pscustomobject]@{
             isDegradable = $isDegradable
             statusCode = $statusCode
-            diagnostic = $diagnostic
+            diagnostic = "Runner deprecation check for $Version degraded ($reason): $($exception.Message)"
         }
     }
 
-    $isTransportFailure = ($exception -is [System.Net.Http.HttpRequestException]) -or
+    $isTransportFailure = (
+        ($exception -is [System.Net.Http.HttpRequestException]) -or
         ($exception -is [System.Threading.Tasks.TaskCanceledException]) -or
-        ($exception -is [System.TimeoutException])
+        ($exception -is [System.TimeoutException]))
     if (-not $isTransportFailure -and $exception -is [System.Net.WebException]) {
         $transientWebStatuses = @(
             [System.Net.WebExceptionStatus]::Timeout,
@@ -125,7 +135,8 @@ function Get-RunnerVersionDeprecation {
         [hashtable] $Headers
     )
 
-    if ($Repository -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$' -or $Repository -match '(^|/)\.\.?($|/)') {
+    if ($Repository -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+$' -or
+        $Repository -match '(^|/)\.\.?($|/)') {
         throw "Invalid GitHub repository identifier for runner deprecation check: $Repository"
     }
     if ($Version -notmatch '^v?(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$') {
@@ -159,8 +170,12 @@ function Get-RunnerVersionDeprecation {
         throw "Runner deprecation API returned an unexpected payload for $normalizedVersion from $uri"
     }
 
-    $registrationAt = ConvertTo-RunnerDeprecationTimestamp -Value $response.registration_deprecates_at -FieldName 'registration_deprecates_at'
-    $runtimeAt = ConvertTo-RunnerDeprecationTimestamp -Value $response.runtime_deprecates_at -FieldName 'runtime_deprecates_at'
+    $registrationAt = ConvertTo-RunnerDeprecationTimestamp `
+        -Value $response.registration_deprecates_at `
+        -FieldName 'registration_deprecates_at'
+    $runtimeAt = ConvertTo-RunnerDeprecationTimestamp `
+        -Value $response.runtime_deprecates_at `
+        -FieldName 'runtime_deprecates_at'
     $reportedVersion = if ($null -ne $response.PSObject.Properties['runner_version'] -and $response.runner_version) {
         [string]$response.runner_version
     } else {
@@ -210,8 +225,12 @@ function Resolve-RunnerDeprecationStatus {
         }
     }
 
-    $registrationAt = ConvertTo-RunnerDeprecationTimestamp -Value $Deprecation.registrationDeprecatesAt -FieldName 'registration_deprecates_at'
-    $runtimeAt = ConvertTo-RunnerDeprecationTimestamp -Value $Deprecation.runtimeDeprecatesAt -FieldName 'runtime_deprecates_at'
+    $registrationAt = ConvertTo-RunnerDeprecationTimestamp `
+        -Value $Deprecation.registrationDeprecatesAt `
+        -FieldName 'registration_deprecates_at'
+    $runtimeAt = ConvertTo-RunnerDeprecationTimestamp `
+        -Value $Deprecation.runtimeDeprecatesAt `
+        -FieldName 'runtime_deprecates_at'
 
     $registrationIso = if ($null -ne $registrationAt) { $registrationAt.ToUniversalTime().ToString('o') } else { $null }
     $runtimeIso = if ($null -ne $runtimeAt) { $runtimeAt.ToUniversalTime().ToString('o') } else { $null }
@@ -314,7 +333,9 @@ function Resolve-RunnerDeprecationStatus {
         }
     }
 
-    $advisory = "Runner version $PinnedVersion has scheduled $kind deprecation on $earliestDisplay ($daysRemaining days remaining; exceeds $LeadDays-day lead window)."
+    $advisory = (
+        "Runner version $PinnedVersion has scheduled $kind deprecation on $earliestDisplay " +
+        "($daysRemaining days remaining; exceeds $LeadDays-day lead window).")
     [pscustomobject]@{
         version = $PinnedVersion
         status = 'advisory'

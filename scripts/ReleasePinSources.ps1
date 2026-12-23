@@ -1,9 +1,18 @@
-function Get-RunnerBasePin([string] $Dockerfile) {
+function Get-RunnerBasePin {
+    param(
+        [string] $Dockerfile
+    )
+
     $lines = Get-Content -LiteralPath $Dockerfile
     $from = @($lines | Select-String -Pattern '^FROM\s')
-    $pattern = '^FROM (?<image>ghcr\.io/actions/actions-runner:(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)))@(?<digest>sha256:[0-9a-f]{64})\s*$'
+    $pattern = (
+        '^FROM (?<image>ghcr\.io/actions/actions-runner:' +
+        '(?<version>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)))' +
+        '@(?<digest>sha256:[0-9a-f]{64})\s*$')
     if ($from.Count -ne 1 -or $from[0].Line -notmatch $pattern) {
-        throw "$Dockerfile must have exactly one FROM line, of the form FROM ghcr.io/actions/actions-runner:<version>@sha256:<digest>"
+        throw (
+            "$Dockerfile must have exactly one FROM line, of the form " +
+            'FROM ghcr.io/actions/actions-runner:<version>@sha256:<digest>')
     }
     [pscustomobject]@{
         image = $Matches.image
@@ -13,16 +22,32 @@ function Get-RunnerBasePin([string] $Dockerfile) {
     }
 }
 
-function Test-UnpinnedOwner([string] $Reference) {
+function Test-UnpinnedOwner {
+    param(
+        [string] $Reference
+    )
+
     $owner = ($Reference -split '/', 2)[0]
-    $owner -cin @('melodic-software', 'actions', 'github', 'dependabot', 'microsoft', 'azure', 'Azure', 'anthropics', 'openai')
+    $owner -cin @(
+        'melodic-software', 'actions', 'github', 'dependabot', 'microsoft', 'azure', 'Azure', 'anthropics', 'openai'
+    )
 }
 
-function Test-VersionBehindFloor([string] $PinnedVersion, [string] $FloorVersion) {
+function Test-VersionBehindFloor {
+    param(
+        [string] $PinnedVersion,
+        [string] $FloorVersion
+    )
+
     [version]$PinnedVersion -lt [version]$FloorVersion
 }
 
-function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $ExcludedRepositories = @()) {
+function Get-WorkflowActionPin {
+    param(
+        [string] $WorkflowDirectory,
+        [string[]] $ExcludedRepositories = @()
+    )
+
     $pins = [ordered]@{}
     foreach ($file in Get-ChildItem -LiteralPath $WorkflowDirectory -Filter '*.yml' -File | Sort-Object Name) {
         $lines = @(Get-Content -LiteralPath $file.FullName)
@@ -56,7 +81,9 @@ function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $Exclude
             if ($pins.Contains($repository)) {
                 $first = $pins[$repository]
                 if ($first.commit -ne $commit -or $first.version -ne $version) {
-                    throw "$location pins $repository@$commit # v$version, but $($first.location) pins $($first.commit) # v$($first.version); every use must name one release"
+                    throw (
+                        "$location pins $repository@$commit # v$version, but $($first.location) pins " +
+                        "$($first.commit) # v$($first.version); every use must name one release")
                 }
                 continue
             }
@@ -71,13 +98,15 @@ function Get-WorkflowActionPins([string] $WorkflowDirectory, [string[]] $Exclude
     @($pins.Values)
 }
 
-function Get-RunnerAdoptionCandidates(
-    [object[]] $Releases,
-    [string] $PinnedVersion,
-    [DateTimeOffset] $Now,
-    [int] $CooldownDays,
-    [int] $MajorCooldownDays
-) {
+function Get-RunnerAdoptionCandidate {
+    param(
+        [object[]] $Releases,
+        [string] $PinnedVersion,
+        [DateTimeOffset] $Now,
+        [int] $CooldownDays,
+        [int] $MajorCooldownDays
+    )
+
     $pinned = [version]$PinnedVersion
     $criticalPattern = '(?i)\bcritical\b|\bsecurity\b|CVE-[0-9]{4}-[0-9]+'
     $newer = @($Releases | Where-Object { [version]$_.tag_name.TrimStart('v') -gt $pinned })
@@ -96,13 +125,13 @@ function Get-RunnerAdoptionCandidates(
             $eligible.Add($release)
         } else {
             $held.Add([ordered]@{
-                dependency = 'actions-runner'
-                version = $version.ToString()
-                publishedAt = ([DateTimeOffset]$release.published_at).ToString('o')
-                cooldownDays = $days
-                eligibleAt = $eligibleAt.ToString('o')
-                source = $release.html_url
-            })
+                    dependency = 'actions-runner'
+                    version = $version.ToString()
+                    publishedAt = ([DateTimeOffset]$release.published_at).ToString('o')
+                    cooldownDays = $days
+                    eligibleAt = $eligibleAt.ToString('o')
+                    source = $release.html_url
+                })
         }
     }
     [pscustomobject]@{

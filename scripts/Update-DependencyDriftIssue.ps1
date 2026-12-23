@@ -21,14 +21,27 @@ if ($report.schemaVersion -ne 1) {
 }
 $held = @((Get-Content -Raw -LiteralPath $ReviewPath | ConvertFrom-Json).held | ForEach-Object dependency)
 
+$mostUrgentFirst = @(
+    @{ Expression = { $_.drift.hardFail }; Descending = $true }
+    @{ Expression = { $_.drift.ageDays }; Descending = $true }
+    @{ Expression = { $_.drift.dependency } }
+)
 $rows = @($report.drift | ForEach-Object {
-    $status = if ($_.critical) { 'hard fail (critical)' } elseif ($_.hardFail) { 'hard fail' } elseif ($_.ageDays -ge $PromotionTargetDays) { 'past target' } else { 'within target' }
-    [pscustomobject]@{ drift = $_; status = $status; actionable = $status -ne 'within target' }
-} | Sort-Object @{ Expression = { $_.drift.hardFail }; Descending = $true }, @{ Expression = { $_.drift.ageDays }; Descending = $true }, @{ Expression = { $_.drift.dependency } })
+        $status = if ($_.critical) {
+            'hard fail (critical)'
+        } elseif ($_.hardFail) {
+            'hard fail'
+        } elseif ($_.ageDays -ge $PromotionTargetDays) {
+            'past target'
+        } else {
+            'within target'
+        }
+        [pscustomobject]@{ drift = $_; status = $status; actionable = $status -ne 'within target' }
+    } | Sort-Object -Property $mostUrgentFirst)
 $actionable = @($rows | Where-Object actionable)
 
-$openIssues = @(gh issue list --state open --label dependencies --limit 100 --json number,title,body |
-    ConvertFrom-Json | Sort-Object number)
+$openIssues = @(gh issue list --state open --label dependencies --limit 100 --json 'number,title,body' |
+        ConvertFrom-Json | Sort-Object number)
 $existing = @($openIssues | Where-Object { ($_.body -as [string]) -like "*$marker*" })
 if ($existing.Count -eq 0) {
     $existing = @($openIssues | Where-Object { $_.title -eq $title -or $_.title -eq $legacyTitle })
@@ -37,7 +50,8 @@ $number = if ($existing.Count -gt 0) { $existing[0].number } else { $null }
 
 if ($actionable.Count -eq 0) {
     if ($number) {
-        gh issue close $number --comment "The scheduled check found no drift at or past the $PromotionTargetDays-day promotion target: $RunUrl"
+        gh issue close $number --comment (
+            "The scheduled check found no drift at or past the $PromotionTargetDays-day promotion target: $RunUrl")
         Write-Output "Closed issue #$number."
     } else {
         Write-Output 'No drift at or past the promotion target; no issue to close.'
@@ -45,13 +59,22 @@ if ($actionable.Count -eq 0) {
     return
 }
 
-function Format-Cell([object] $Value) {
+function Format-Cell {
+    param(
+        [object] $Value
+    )
+
     "$Value".Replace('|', '\|') -replace '[\r\n]+', ' '
 }
 
 $gate = if ($report.hardFail) { 'fails' } else { 'passes' }
 $lines = [Collections.Generic.List[string]]::new()
-$lines.Add("The scheduled dependency freshness check found $($actionable.Count) of $($rows.Count) drift rows at or past the $PromotionTargetDays-day promotion target. A release tag pushed now $gate the release freshness gate, which hard-fails at $($report.hardFailAfterDays) days or on a critical or integrity change and permanently reserves the tag.")
+$lines.Add(
+    "The scheduled dependency freshness check found $($actionable.Count) of $($rows.Count) drift rows " +
+    "at or past the $PromotionTargetDays-day promotion target. " +
+    "A release tag pushed now $gate the release freshness gate, " +
+    "which hard-fails at $($report.hardFailAfterDays) days or on a critical or integrity change " +
+    'and permanently reserves the tag.')
 $lines.Add('')
 $lines.Add("Checked at $($report.checkedAt) by $RunUrl.")
 $lines.Add('')
@@ -65,7 +88,12 @@ foreach ($row in $rows) {
     $lines.Add("| $($cells -join ' | ') |")
 }
 $lines.Add('')
-$lines.Add('Bump each row past the target, or record a reviewed hold, in `release/dependency-drift-review.json` per [scripts/Test-DependencyFreshness.ps1](https://github.com/{0}/blob/main/scripts/Test-DependencyFreshness.ps1). A reviewed hold keeps this issue open and still hard-fails the release once it ages past the limit. The next scheduled run rewrites this body and closes the issue once no row is at or past the target.' -f $env:GH_REPO)
+$lines.Add(
+    'Bump each row past the target, or record a reviewed hold, in `release/dependency-drift-review.json` per ' +
+    '[scripts/Test-DependencyFreshness.ps1]' +
+    "(https://github.com/$env:GH_REPO/blob/main/scripts/Test-DependencyFreshness.ps1). " +
+    'A reviewed hold keeps this issue open and still hard-fails the release once it ages past the limit. ' +
+    'The next scheduled run rewrites this body and closes the issue once no row is at or past the target.')
 $lines.Add('')
 $lines.Add($marker)
 $body = ($lines -join "`n") + "`n"
