@@ -38,7 +38,6 @@ type WorkerStartError struct {
 func (e *WorkerStartError) Error() string { return e.Err.Error() }
 func (e *WorkerStartError) Unwrap() error { return e.Err }
 
-// RunnerStartMayBeActive fails closed for untyped runtime errors.
 func RunnerStartMayBeActive(err error) bool {
 	typed, ok := errors.AsType[*WorkerStartError](err)
 	return !ok || typed.RunnerMayBeActive
