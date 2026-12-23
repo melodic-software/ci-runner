@@ -41,16 +41,12 @@ func (p BackoffPolicy) validate() error {
 
 func (p BackoffPolicy) delay(attempt int, err error) time.Duration {
 	delay := float64(p.Initial)
-	for i := 1; i < attempt; i++ {
+	for i := 1; i < attempt && delay < float64(p.Maximum); i++ {
 		delay *= p.Multiplier
-		if delay >= float64(p.Maximum) {
-			delay = float64(p.Maximum)
-			break
-		}
 	}
-	base := time.Duration(delay)
-	if base > p.Maximum {
-		base = p.Maximum
+	base := p.Maximum
+	if delay < float64(p.Maximum) {
+		base = time.Duration(delay)
 	}
 	if p.Jitter != nil && p.JitterRatio > 0 {
 		base = p.Jitter(base, p.JitterRatio)

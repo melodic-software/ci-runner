@@ -163,6 +163,76 @@ func TestFollowCopiesEveryLineAcrossRotations(t *testing.T) {
 	})
 }
 
+func TestFollowReadsALiveLogWithAnEarlierTimestamp(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 7, 9, 1, 0, 0, 0, time.UTC)
+	type write struct {
+		name, contents string
+		after          time.Duration
+	}
+	for name, test := range map[string]struct {
+		polls [][]write
+		want  string
+	}{
+		"the live log is older when following starts": {
+			polls: [][]write{
+				{{"a", "old\n", 5 * time.Second}, {"b", "new1\n", time.Second}},
+				{{"b", "new2\n", 10 * time.Second}},
+			},
+			want: "old\nnew1\nnew2\n",
+		},
+		"the live log stays older": {
+			polls: [][]write{
+				{{"a", "old\n", time.Hour}, {"b", "new1\n", time.Second}},
+				{{"b", "new2\n", 2 * time.Second}},
+				{{"b", "new3\n", 3 * time.Second}},
+			},
+			want: "old\nnew1\nnew2\nnew3\n",
+		},
+		"the live log is older than one closed while following": {
+			polls: [][]write{
+				{{"a", "one\n", 0}},
+				{{"b", "two\n", 20 * time.Second}, {"c", "three\n", 10 * time.Second}},
+				{{"c", "four\n", 11 * time.Second}},
+				{{"c", "five\n", 30 * time.Second}},
+			},
+			want: "one\nthree\ntwo\nfour\nfive\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var output lockedBuffer
+				done := make(chan error, 1)
+				for poll, writes := range test.polls {
+					for _, w := range writes {
+						writeControllerLogFile(t, filepath.Join(directory, w.name+".jsonl"), w.contents, start.Add(w.after))
+					}
+					if poll == 0 {
+						go func() {
+							done <- FileLogs{ControllerDirectory: directory, PollInterval: time.Second}.Write(ctx, &output, true, "")
+						}()
+						time.Sleep(500 * time.Millisecond)
+					} else {
+						time.Sleep(time.Second)
+					}
+					synctest.Wait()
+				}
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatalf("follow error = %v", err)
+				}
+				if got := output.String(); got != test.want {
+					t.Fatalf("followed output = %q, want %q", got, test.want)
+				}
+			})
+		})
+	}
+}
+
 type lockedBuffer struct {
 	mu     sync.Mutex
 	buffer bytes.Buffer

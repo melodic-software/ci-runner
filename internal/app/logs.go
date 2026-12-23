@@ -147,8 +147,8 @@ func (f FileLogs) Write(ctx context.Context, destination io.Writer, follow bool,
 type controllerLogReader struct {
 	directory string
 	current   string
-	offset    int64
-	finished  map[string]bool
+	copied    map[string]int64
+	skipped   map[string]int64
 }
 
 func (r *controllerLogReader) copyNew(destination io.Writer) error {
@@ -157,10 +157,8 @@ func (r *controllerLogReader) copyNew(destination io.Writer) error {
 		return err
 	}
 	if r.current == "" {
-		r.current = paths[len(paths)-1]
-		r.finished = make(map[string]bool, len(paths))
-		for _, older := range paths[:len(paths)-1] {
-			r.finished[older] = true
+		if err := r.start(paths); err != nil {
+			return err
 		}
 	}
 	if slices.Contains(paths, r.current) {
@@ -169,14 +167,32 @@ func (r *controllerLogReader) copyNew(destination io.Writer) error {
 		}
 	}
 	for _, path := range paths {
-		if path == r.current || r.finished[path] {
+		size, err := logSize(path)
+		if err != nil {
+			return err
+		}
+		if size <= max(r.copied[path], r.skipped[path]) {
 			continue
 		}
-		r.finished[r.current] = true
-		r.current, r.offset = path, 0
+		r.current = path
 		if err := r.copyCurrent(destination); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *controllerLogReader) start(paths []string) error {
+	newest := len(paths) - 1
+	r.current = paths[newest]
+	r.copied = make(map[string]int64)
+	r.skipped = make(map[string]int64, newest)
+	for _, older := range paths[:newest] {
+		size, err := logSize(older)
+		if err != nil {
+			return err
+		}
+		r.skipped[older] = size
 	}
 	return nil
 }
@@ -186,13 +202,24 @@ func (r *controllerLogReader) copyCurrent(destination io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := file.Seek(r.offset, io.SeekStart); err != nil {
+	if _, err := file.Seek(r.copied[r.current], io.SeekStart); err != nil {
 		_ = file.Close()
 		return err
 	}
 	written, copyErr := io.Copy(destination, file)
-	r.offset += written
+	r.copied[r.current] += written
 	return errors.Join(copyErr, file.Close())
+}
+
+func logSize(path string) (int64, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }
 
 func (f FileLogs) Cleanup(ctx context.Context) error {
