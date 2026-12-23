@@ -4,8 +4,12 @@ const { execFileSync } = require("node:child_process");
 const { existsSync, readdirSync, readFileSync } = require("node:fs");
 const { join, relative, resolve } = require("node:path");
 
-const DEFAULT_CI_WORKFLOW_URL =
-  "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github/workflows/pr-run-checks-go.yml";
+const CI_WORKFLOWS_GITHUB_DIR =
+  "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github";
+const DEFAULT_CI_PIN_URLS = [
+  `${CI_WORKFLOWS_GITHUB_DIR}/actions/install-golangci-lint/action.yml`,
+  `${CI_WORKFLOWS_GITHUB_DIR}/workflows/pr-run-checks-go.yml`,
+];
 
 const INSTALL_SCRIPT_REL = "scripts/install-golangci-lint.sh";
 
@@ -24,14 +28,17 @@ function parseLocalPin(scriptContent) {
 function parseCiWorkflowPin(workflowContent) {
   const versions = [
     ...workflowContent.matchAll(/^\s*GOLANGCI_LINT_VERSION:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$/gmu),
+    ...workflowContent.matchAll(
+      /^ {2}version:\n(?: {4}.*\n)*? {4}default: ([0-9]+\.[0-9]+\.[0-9]+)$/gmu,
+    ),
   ].map((match) => match[1]);
   if (versions.length === 0) {
-    throw new Error("Could not find GOLANGCI_LINT_VERSION in pr-run-checks-go.yml");
+    throw new Error("Could not find the golangci-lint version that ci-workflows main pins");
   }
   const unique = [...new Set(versions)];
   if (unique.length !== 1) {
     throw new Error(
-      `Inconsistent GOLANGCI_LINT_VERSION values in pr-run-checks-go.yml: ${unique.join(", ")}`,
+      `Inconsistent golangci-lint versions in ci-workflows main: ${unique.join(", ")}`,
     );
   }
   return unique[0];
@@ -98,12 +105,16 @@ async function verifyPin({ repoRoot, scriptPath, ciWorkflowPath, ciWorkflowUrl }
 
   const workflowText = ciWorkflowPath
     ? readFileSync(ciWorkflowPath, "utf8")
-    : await fetchWorkflow(ciWorkflowUrl ?? DEFAULT_CI_WORKFLOW_URL);
+    : (
+        await Promise.all(
+          (ciWorkflowUrl ? [ciWorkflowUrl] : DEFAULT_CI_PIN_URLS).map(fetchWorkflow),
+        )
+      ).join("\n");
   const ciVersion = parseCiWorkflowPin(workflowText);
 
   if (localVersion !== ciVersion) {
     throw new Error(
-      `golangci-lint pin mismatch: ${INSTALL_SCRIPT_REL} pins ${localVersion}, but ci-workflows main pr-run-checks-go.yml pins ${ciVersion}`,
+      `golangci-lint pin mismatch: ${INSTALL_SCRIPT_REL} pins ${localVersion}, but ci-workflows main pins ${ciVersion}`,
     );
   }
   return { localVersion, ciVersion };
