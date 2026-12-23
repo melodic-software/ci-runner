@@ -28,7 +28,7 @@ function candidates(pinned, releases) {
   const command = [
     ". $env:PIN_SOURCES",
     "$releases = @($env:RELEASES | ConvertFrom-Json)",
-    "$result = Get-RunnerAdoptionCandidates $releases $env:PINNED ([DateTimeOffset]$env:NOW) 3 7",
+    "$result = Get-RunnerAdoptionCandidate $releases $env:PINNED ([DateTimeOffset]$env:NOW) 3 7",
     "[ordered]@{ critical = $result.critical; eligible = @($result.eligible | ForEach-Object { $_.tag_name.TrimStart('v') }); held = @($result.held) } | ConvertTo-Json -Depth 4 -Compress",
   ].join("\n");
   const run = spawnSync(

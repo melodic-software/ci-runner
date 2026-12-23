@@ -10,7 +10,11 @@ $dependencies = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'releas
 . (Join-Path $PSScriptRoot 'ReleasePinSources.ps1')
 foreach ($retired in @('runner', 'githubActions', 'zizmor', 'actionlint')) {
     if ($dependencies.PSObject.Properties.Name -contains $retired) {
-        throw "release/dependencies.json must not record $retired; runner and githubActions are read from Dockerfile and workflow uses: lines (scripts/ReleasePinSources.ps1), and zizmor/actionlint are pinned in melodic-software/ci-workflows .github/actions/{zizmor,actionlint}/action.yml"
+        throw (
+            "release/dependencies.json must not record $retired; " +
+            'runner and githubActions are read from Dockerfile and workflow uses: lines ' +
+            '(scripts/ReleasePinSources.ps1), and zizmor/actionlint are pinned in ' +
+            'melodic-software/ci-workflows .github/actions/{zizmor,actionlint}/action.yml')
     }
 }
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
@@ -19,7 +23,7 @@ $freshnessMonitor = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'sc
 foreach ($fragment in @(
         'Get-FirstUnadoptedReleaseDate',
         'Get-ReleaseForVersion',
-        'Get-RunnerAdoptionCandidates',
+        'Get-RunnerAdoptionCandidate',
         'Get-RunnerVersionDeprecation',
         'Resolve-RunnerDeprecationStatus',
         'Get-LatestRelease $runnerCandidates.eligible',
@@ -30,7 +34,7 @@ foreach ($fragment in @(
         '$pinnedActionRelease',
         '$runnerBase.image',
         '<!-- BEGIN SHA linux-x64 -->',
-        'Get-WorkflowActionPins',
+        'Get-WorkflowActionPin',
         '$dependencies.syft.image')) {
     if (-not $freshnessMonitor.Contains($fragment)) {
         throw "Dependency freshness monitor is missing a fail-closed integrity/aging contract: $fragment"
@@ -74,7 +78,17 @@ if ($dependencies.go.linuxAmd64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
 if ($dependencies.uv.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
     throw 'uv linux-x64 archive must have an exact lowercase SHA-256 pin'
 }
-foreach ($expected in @($expectedPowerShellVersion, $expectedPowerShellDigest, $expectedGhVersion, $expectedGhDigest, $expectedNodeVersion, $expectedNodeDigest, $expectedGoVersion, $expectedGoDigest, $expectedUvVersion, $expectedUvDigest)) {
+foreach ($expected in @(
+        $expectedPowerShellVersion,
+        $expectedPowerShellDigest,
+        $expectedGhVersion,
+        $expectedGhDigest,
+        $expectedNodeVersion,
+        $expectedNodeDigest,
+        $expectedGoVersion,
+        $expectedGoDigest,
+        $expectedUvVersion,
+        $expectedUvDigest)) {
     if (-not $dockerfile.Contains($expected)) {
         throw "Dockerfile dependency pin disagrees with release/dependencies.json: $expected"
     }
@@ -109,7 +123,9 @@ if ($dockerfile -match '(?m)^\s*(?:ENV\s+)?(?:RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRE
 $goModPath = Join-Path $RepositoryRoot 'go.mod'
 if (Test-Path -LiteralPath $goModPath) {
     $goMod = Get-Content -Raw -LiteralPath $goModPath
-    $scaleSetPattern = [regex]::Escape('github.com/actions/scaleset') + '\s+v' + [regex]::Escape($dependencies.scaleSetClient.version)
+    $scaleSetPattern = (
+        [regex]::Escape('github.com/actions/scaleset') + '\s+v' +
+        [regex]::Escape($dependencies.scaleSetClient.version))
     if ($goMod -notmatch $scaleSetPattern) {
         throw "go.mod must pin github.com/actions/scaleset v$($dependencies.scaleSetClient.version)"
     }
@@ -154,7 +170,8 @@ foreach ($fragment in $requiredInstallerFragments) {
 
 $buildKitReference = "$($dependencies.buildKit.image)@$($dependencies.buildKit.digest)"
 $scannerReference = "$($dependencies.buildKitSbomScanner.image)@$($dependencies.buildKitSbomScanner.digest)"
-$compatibilityGenerator = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\New-CompatibilityManifest.ps1')
+$compatibilityGenerator = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot 'scripts\New-CompatibilityManifest.ps1')
 $compatibilityFields = @(
     'buildxVersion',
     'buildxLinuxAmd64Sha256',
@@ -226,7 +243,9 @@ if ($workflowText.Contains('SCANNER_AMD64_DIGEST') -or
     $releaseScriptsText.Contains('.materials[]?')) {
     throw 'Workflow still validates obsolete pre-SLSA-v1 provenance fields'
 }
-$setupBuildxPattern = '(?ms)^\s{8}uses:\s*docker/setup-buildx-action@[0-9a-f]{40}[^\r\n]*\r?\n(?<block>.*?)(?=^\s{6}- name:|^\s{2}[A-Za-z0-9_-]+:|\z)'
+$setupBuildxPattern = (
+    '(?ms)^\s{8}uses:\s*docker/setup-buildx-action@[0-9a-f]{40}[^\r\n]*\r?\n' +
+    '(?<block>.*?)(?=^\s{6}- name:|^\s{2}[A-Za-z0-9_-]+:|\z)')
 $setupBuildxMatches = [regex]::Matches($workflowText, $setupBuildxPattern)
 if ($setupBuildxMatches.Count -eq 0) {
     throw 'No pinned setup-buildx action block was found'
@@ -245,8 +264,10 @@ foreach ($match in $setupBuildxMatches) {
         throw 'setup-buildx must not download or execute a version before checksum verification'
     }
 }
-$releaseWorkflow = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot '.github\workflows\release-publish-image.yml')
-$releaseTransaction = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot '.github\scripts\release-transaction.cjs')
+$releaseWorkflow = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\workflows\release-publish-image.yml')
+$releaseTransaction = Get-Content -Raw -LiteralPath (
+    Join-Path $RepositoryRoot '.github\scripts\release-transaction.cjs')
 $publishEvidenceMatch = [regex]::Match(
     $releaseWorkflow,
     '(?ms)^  publish-evidence:\s*\r?\n(?<block>.*?)(?=^  [A-Za-z0-9_-]+:\s*\r?\n|\z)')
@@ -308,21 +329,28 @@ foreach ($fragment in @(
 }
 $candidateIndex = $releaseWorkflow.IndexOf('Build and push untagged worker candidate', [StringComparison]::Ordinal)
 $workerAttestationIndex = $releaseWorkflow.IndexOf('Attest worker image', [StringComparison]::Ordinal)
-$storageRecordCheckIndex = $releaseWorkflow.IndexOf('Require worker artifact storage record', [StringComparison]::Ordinal)
+$storageRecordCheckIndex = $releaseWorkflow.IndexOf(
+    'Require worker artifact storage record',
+    [StringComparison]::Ordinal)
 $uploadIndex = $releaseWorkflow.IndexOf('Upload immutable release evidence', [StringComparison]::Ordinal)
 $publishIndex = $releaseWorkflow.IndexOf('Publish GitHub release before OCI tag promotion', [StringComparison]::Ordinal)
 $promoteIndex = $releaseWorkflow.IndexOf('promote-image:', [StringComparison]::Ordinal)
+$promoteScriptIndex = $releaseWorkflow.IndexOf(
+    'run: bash .github/scripts/release-promote-image.sh',
+    [StringComparison]::Ordinal)
 if ($candidateIndex -lt 0 -or
     $workerAttestationIndex -le $candidateIndex -or
     $storageRecordCheckIndex -le $workerAttestationIndex -or
     $uploadIndex -le $storageRecordCheckIndex -or
     $publishIndex -le $uploadIndex -or
     $promoteIndex -le $publishIndex) {
-    throw 'Untagged worker attestation and storage-record verification must precede release publication and OCI promotion'
+    throw (
+        'Untagged worker attestation and storage-record verification ' +
+        'must precede release publication and OCI promotion')
 }
 if (-not $releaseWorkflow.Contains('push-by-digest=true') -or
     $releaseWorkflow.Contains('docker buildx imagetools create') -or
-    $releaseWorkflow.IndexOf('run: bash .github/scripts/release-promote-image.sh', [StringComparison]::Ordinal) -le $promoteIndex -or
+    $promoteScriptIndex -le $promoteIndex -or
     -not $imagePromoter.Contains('docker buildx imagetools create')) {
     throw 'Worker publication must build by digest and promote tags only in the final promotion job'
 }
@@ -330,7 +358,8 @@ $reusablePins = @{}
 foreach ($workflow in $dependencies.reusableWorkflows) {
     if ($workflow.reference -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$' -or
         $workflow.commit -notmatch '^[0-9a-f]{40}$' -or
-        $workflow.source -ne "https://github.com/$($workflow.reference.Replace('/.github/workflows/', '/blob/' + $workflow.commit + '/.github/workflows/'))") {
+        $workflow.source -ne ('https://github.com/' +
+            $workflow.reference.Replace('/.github/workflows/', "/blob/$($workflow.commit)/.github/workflows/"))) {
         throw "Invalid reusable-workflow dependency manifest entry: $($workflow | ConvertTo-Json -Compress)"
     }
     if ($reusablePins.ContainsKey($workflow.reference)) {
@@ -375,7 +404,9 @@ foreach ($workflow in $workflowFiles) {
             continue
         }
         if ($reference -notmatch '@[0-9a-f]{40}$') {
-            throw "$($workflow.Name) contains an action or reusable workflow that is not pinned to a full commit SHA: $reference"
+            throw (
+                "$($workflow.Name) contains an action or reusable workflow " +
+                "that is not pinned to a full commit SHA: $reference")
         }
         $parts = $reference -split '@', 2
         if ($reusablePins.ContainsKey($parts[0])) {
@@ -390,7 +421,9 @@ foreach ($workflow in $workflowFiles) {
         } | Select-Object -First 1
         if ($repositoryPin) {
             if ($repositoryPin.Value.commit -ne $parts[1]) {
-                throw "$($workflow.Name) pin for $($parts[0]) disagrees with repository pin $($repositoryPin.Key): $($parts[1])"
+                throw (
+                    "$($workflow.Name) pin for $($parts[0]) disagrees with " +
+                    "repository pin $($repositoryPin.Key): $($parts[1])")
             }
             $observedRepositoryPins.Add($repositoryPin.Key) | Out-Null
             continue
@@ -405,7 +438,7 @@ foreach ($workflow in $workflowFiles) {
 }
 
 $pinnedElsewhere = @($repositoryPins.Keys) + @($reusablePins.Keys | ForEach-Object { ($_ -split '/')[0..1] -join '/' })
-$null = Get-WorkflowActionPins (Join-Path $RepositoryRoot '.github\workflows') $pinnedElsewhere
+$null = Get-WorkflowActionPin (Join-Path $RepositoryRoot '.github\workflows') $pinnedElsewhere
 foreach ($reference in $reusablePins.Keys) {
     if (-not $observedReusableWorkflows.Contains($reference)) {
         throw "Stale reusable-workflow dependency manifest entry is not used by a workflow: $reference"
@@ -417,4 +450,4 @@ foreach ($repository in $repositoryPins.Keys) {
     }
 }
 
-Write-Host 'Release and workflow pins are internally consistent.'
+Write-Output 'Release and workflow pins are internally consistent.'
