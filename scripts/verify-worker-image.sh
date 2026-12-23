@@ -11,24 +11,19 @@ if [[ ! "$expected_runner_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "$dockerfile must have exactly one pinned official runner FROM line" >&2
   exit 1
 fi
-expected_node_version="$(sed --regexp-extended --silent \
-  's/^ARG NODE_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
-if [[ ! "$expected_node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "$dockerfile must have exactly one pinned NODE_VERSION ARG line" >&2
-  exit 1
-fi
-expected_go_version="$(sed --regexp-extended --silent \
-  's/^ARG GO_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
-if [[ ! "$expected_go_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "$dockerfile must have exactly one pinned GO_VERSION ARG line" >&2
-  exit 1
-fi
-expected_uv_version="$(sed --regexp-extended --silent \
-  's/^ARG UV_VERSION=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p' "$dockerfile")"
-if [[ ! "$expected_uv_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "$dockerfile must have exactly one pinned UV_VERSION ARG line" >&2
-  exit 1
-fi
+pinned_arg_version() {
+  local name="$1" version
+  version="$(sed --regexp-extended --silent \
+    "s/^ARG $name=([0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*\$/\1/p" "$dockerfile")"
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "$dockerfile must have exactly one pinned $name ARG line" >&2
+    exit 1
+  fi
+  printf '%s\n' "$version"
+}
+expected_node_version="$(pinned_arg_version NODE_VERSION)"
+expected_go_version="$(pinned_arg_version GO_VERSION)"
+expected_uv_version="$(pinned_arg_version UV_VERSION)"
 
 config="$(docker image inspect "$image" --format '{{json .Config}}')"
 

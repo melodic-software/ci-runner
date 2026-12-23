@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const {
@@ -429,5 +430,50 @@ test("a long invalid release tag is rejected at once", {
   assert.ok(
     user < 500_000,
     `rejecting the tag took ${String(user / 1000)} ms of CPU time. RELEASE_PATTERN can read one identifier in two ways; give each character one place in the pattern.`,
+  );
+});
+
+function verifyTagError(overrides) {
+  const result = spawnSync(
+    process.execPath,
+    [require.resolve("./release-transaction.cjs"), "verify-tag"],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GH_TOKEN: "test-token",
+        GITHUB_API_URL: "http://127.0.0.1:1",
+        GITHUB_REPOSITORY: "melodic-software/ci-runner",
+        RELEASE_VERSION: "v1.2.3",
+        GITHUB_SHA: SOURCE_SHA,
+        GITHUB_REF: "refs/tags/v1.2.3",
+        ...overrides,
+      },
+    },
+  );
+  return [result.status, result.stderr.trim()];
+}
+
+test("verify-tag rejects each invalid release identity before any request", () => {
+  assert.deepEqual(
+    [
+      verifyTagError({ GITHUB_REPOSITORY: "ci-runner" }),
+      verifyTagError({ RELEASE_VERSION: "1.2.3" }),
+      verifyTagError({ GITHUB_SHA: "main" }),
+      verifyTagError({ GITHUB_REF: "refs/heads/main" }),
+    ],
+    [
+      [1, "release transaction failed: release repository is invalid"],
+      [1, "release transaction failed: release tag is invalid"],
+      [1, "release transaction failed: release source SHA is invalid"],
+      [1, "release transaction failed: release ref does not match the requested tag"],
+    ],
+  );
+});
+
+test("reconcile names the strict SemVer rule for an invalid tag", async () => {
+  await assert.rejects(
+    reconcileRelease({ ...releaseInput(), tag: "1.2.3" }, new FakeReleaseAPI()),
+    { message: "release tag is not strict supported SemVer" },
   );
 });

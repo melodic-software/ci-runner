@@ -87,7 +87,6 @@ function Get-RunnerDeprecationErrorDetail {
         }
         return [pscustomobject]@{
             isDegradable = $isDegradable
-            statusCode = $statusCode
             diagnostic = "Runner deprecation check for $Version degraded ($reason): $($exception.Message)"
         }
     }
@@ -112,14 +111,12 @@ function Get-RunnerDeprecationErrorDetail {
     if ($isTransportFailure) {
         return [pscustomobject]@{
             isDegradable = $true
-            statusCode = $null
             diagnostic = "Runner deprecation check for $Version degraded (transport error): $($exception.Message)"
         }
     }
 
     return [pscustomobject]@{
         isDegradable = $false
-        statusCode = $null
         diagnostic = $null
     }
 }
@@ -207,22 +204,26 @@ function Resolve-RunnerDeprecationStatus {
     )
 
     $source = if ($null -ne $Deprecation.PSObject.Properties['source']) { [string]$Deprecation.source } else { $null }
+    $result = [pscustomobject]@{
+        version = $PinnedVersion
+        status = 'active'
+        available = $true
+        leadDays = $LeadDays
+        registrationDeprecatesAt = $null
+        runtimeDeprecatesAt = $null
+        earliestDeprecatesAt = $null
+        daysRemaining = $null
+        overrideCooldown = $false
+        driftEntry = $null
+        advisory = $null
+        diagnostic = $null
+        source = $source
+    }
     if (-not $Deprecation.available) {
-        return [pscustomobject]@{
-            version = $PinnedVersion
-            status = 'unavailable'
-            available = $false
-            leadDays = $LeadDays
-            registrationDeprecatesAt = $null
-            runtimeDeprecatesAt = $null
-            earliestDeprecatesAt = $null
-            daysRemaining = $null
-            overrideCooldown = $false
-            driftEntry = $null
-            advisory = $null
-            diagnostic = [string]$Deprecation.diagnostic
-            source = $source
-        }
+        $result.status = 'unavailable'
+        $result.available = $false
+        $result.diagnostic = [string]$Deprecation.diagnostic
+        return $result
     }
 
     $registrationAt = ConvertTo-RunnerDeprecationTimestamp `
@@ -232,25 +233,8 @@ function Resolve-RunnerDeprecationStatus {
         -Value $Deprecation.runtimeDeprecatesAt `
         -FieldName 'runtime_deprecates_at'
 
-    $registrationIso = if ($null -ne $registrationAt) { $registrationAt.ToUniversalTime().ToString('o') } else { $null }
-    $runtimeIso = if ($null -ne $runtimeAt) { $runtimeAt.ToUniversalTime().ToString('o') } else { $null }
-
     if ($null -eq $registrationAt -and $null -eq $runtimeAt) {
-        return [pscustomobject]@{
-            version = $PinnedVersion
-            status = 'active'
-            available = $true
-            leadDays = $LeadDays
-            registrationDeprecatesAt = $null
-            runtimeDeprecatesAt = $null
-            earliestDeprecatesAt = $null
-            daysRemaining = $null
-            overrideCooldown = $false
-            driftEntry = $null
-            advisory = $null
-            diagnostic = $null
-            source = $source
-        }
+        return $result
     }
 
     if ($null -ne $registrationAt -and $null -ne $runtimeAt) {
@@ -275,80 +259,36 @@ function Resolve-RunnerDeprecationStatus {
     $earliestIso = $earliest.ToUniversalTime().ToString('o')
     $earliestDisplay = $earliest.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $daysRemaining = [Math]::Round(($earliest - $Now).TotalDays, 2)
+    if ($null -ne $registrationAt) {
+        $result.registrationDeprecatesAt = $registrationAt.ToUniversalTime().ToString('o')
+    }
+    if ($null -ne $runtimeAt) {
+        $result.runtimeDeprecatesAt = $runtimeAt.ToUniversalTime().ToString('o')
+    }
+    $result.earliestDeprecatesAt = $earliestIso
+    $result.daysRemaining = $daysRemaining
 
-    if ($earliest -le $Now) {
-        $elapsedDays = [int][Math]::Max(0, [Math]::Floor(($Now - $earliest).TotalDays))
-        $driftEntry = [ordered]@{
-            dependency = 'actions-runner-deprecation'
-            pinned = $PinnedVersion
-            latest = "$kind deprecated $earliestDisplay"
-            publishedAt = $earliestIso
-            ageDays = $elapsedDays
-            critical = $true
-            hardFail = $true
-            source = $source
-        }
-        return [pscustomobject]@{
-            version = $PinnedVersion
-            status = 'deprecated'
-            available = $true
-            leadDays = $LeadDays
-            registrationDeprecatesAt = $registrationIso
-            runtimeDeprecatesAt = $runtimeIso
-            earliestDeprecatesAt = $earliestIso
-            daysRemaining = $daysRemaining
-            overrideCooldown = $true
-            driftEntry = $driftEntry
-            advisory = $null
-            diagnostic = $null
-            source = $source
-        }
+    $isDeprecated = $earliest -le $Now
+    if (-not $isDeprecated -and $earliest -gt $Now.AddDays($LeadDays)) {
+        $result.status = 'advisory'
+        $result.advisory = (
+            "Runner version $PinnedVersion has scheduled $kind deprecation on $earliestDisplay " +
+            "($daysRemaining days remaining; exceeds $LeadDays-day lead window).")
+        return $result
     }
 
-    if ($earliest -le $Now.AddDays($LeadDays)) {
-        $driftEntry = [ordered]@{
-            dependency = 'actions-runner-deprecation'
-            pinned = $PinnedVersion
-            latest = "$kind deprecates $earliestDisplay"
-            publishedAt = $earliestIso
-            ageDays = 0
-            critical = $true
-            hardFail = $true
-            source = $source
-        }
-        return [pscustomobject]@{
-            version = $PinnedVersion
-            status = 'imminent'
-            available = $true
-            leadDays = $LeadDays
-            registrationDeprecatesAt = $registrationIso
-            runtimeDeprecatesAt = $runtimeIso
-            earliestDeprecatesAt = $earliestIso
-            daysRemaining = $daysRemaining
-            overrideCooldown = $true
-            driftEntry = $driftEntry
-            advisory = $null
-            diagnostic = $null
-            source = $source
-        }
-    }
-
-    $advisory = (
-        "Runner version $PinnedVersion has scheduled $kind deprecation on $earliestDisplay " +
-        "($daysRemaining days remaining; exceeds $LeadDays-day lead window).")
-    [pscustomobject]@{
-        version = $PinnedVersion
-        status = 'advisory'
-        available = $true
-        leadDays = $LeadDays
-        registrationDeprecatesAt = $registrationIso
-        runtimeDeprecatesAt = $runtimeIso
-        earliestDeprecatesAt = $earliestIso
-        daysRemaining = $daysRemaining
-        overrideCooldown = $false
-        driftEntry = $null
-        advisory = $advisory
-        diagnostic = $null
+    $verb = if ($isDeprecated) { 'deprecated' } else { 'deprecates' }
+    $result.status = if ($isDeprecated) { 'deprecated' } else { 'imminent' }
+    $result.overrideCooldown = $true
+    $result.driftEntry = [ordered]@{
+        dependency = 'actions-runner-deprecation'
+        pinned = $PinnedVersion
+        latest = "$kind $verb $earliestDisplay"
+        publishedAt = $earliestIso
+        ageDays = [int][Math]::Max(0, [Math]::Floor(($Now - $earliest).TotalDays))
+        critical = $true
+        hardFail = $true
         source = $source
     }
+    $result
 }
