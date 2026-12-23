@@ -876,7 +876,7 @@ func TestWaitForModeReportsInterruptionAndDrainWarning(t *testing.T) {
 			t.Errorf("%s interrupted: exit code %d, output %q / %q", tc.mode, code, out.String(), errOut.String())
 		}
 		out.Reset()
-		_ = store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, Phase: tc.reached})
+		_ = store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, Phase: tc.reached, HeartbeatAt: now.Add(time.Hour)})
 		if code := application.requestMode(context.Background(), tc.mode, true); code != ExitOK || out.String() != requested+"Host reached "+string(tc.reached)+" phase.\n" {
 			t.Errorf("%s reached: exit code %d, output %q", tc.mode, code, out.String())
 		}

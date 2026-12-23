@@ -986,20 +986,6 @@ type fakeOfficialSession struct {
 	rotateOn      string
 }
 
-func (s *fakeOfficialSession) enqueue(messages ...*actionsscale.RunnerScaleSetMessage) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.messages = append(s.messages, messages...)
-}
-
-func jobAvailable(requestID int64) []*actionsscale.JobAvailable {
-	return []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: requestID}}}
-}
-
-func jobStarted(runnerName, jobID string) []*actionsscale.JobStarted {
-	return []*actionsscale.JobStarted{{RunnerName: runnerName, JobMessageBase: actionsscale.JobMessageBase{JobID: jobID}}}
-}
-
 func (s *fakeOfficialSession) recordCall(name string) {
 	s.calls = append(s.calls, name)
 	if name == s.rotateOn {

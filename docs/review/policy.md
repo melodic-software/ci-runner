@@ -6,7 +6,7 @@ Repository-specific review policy for `melodic-software/ci-runner` (public Go Gi
 
 - **Container isolation and runtime security:** Changes touching `Dockerfile`, `internal/seccomp/`, `internal/secret/`, `internal/childprocess/`, `internal/runtime/`, `worker/`, or privilege/cgroup boundaries directly protect host machines running CI jobs. Treat weakened seccomp profiles, secret leakage in logs/environment/state files, or broadened container capabilities as full-severity findings.
 - **Supply-chain and release integrity:** Changes under `.github/workflows/release-publish-image.yml`, `.github/version-bump/policy.yaml`, `release/`, or `.github/scripts/release-*.sh` must preserve digest pinning, SBOM/checksum verification, ancestry checks, and rollback safety.
-- **Public-repository cost and secret boundary:** Keep workflows on public `ubuntu-24.04` / `ubuntu-slim` runners and ensure untrusted pull requests never access signing or registry credentials.
+- **Public-repository cost and secret boundary:** Each job names the smallest runner role that fits it, with the public `ubuntu-24.04` fallback, or a public platform label such as `ubuntu-24.04-arm`. Ensure untrusted pull requests never access signing or registry credentials.
 
 ## Architecture
 

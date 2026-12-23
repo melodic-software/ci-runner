@@ -15,7 +15,7 @@ jobs:
   check-dependency-freshness:
     name: Check Dependency Freshness
     if: github.repository == 'melodic-software/ci-runner'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -46,7 +46,7 @@ jobs:
   file-dependency-drift-issue:
     name: File Dependency Drift Issue
     needs: check-dependency-freshness
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read

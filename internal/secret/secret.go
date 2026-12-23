@@ -260,7 +260,7 @@ func (s Store) path(secretID string) (string, error) {
 	return filepath.Join(s.Directory, secretID+".dpapi"), nil
 }
 
-func (s Store) LoadPrivateKey(path string) (*rsa.PrivateKey, ImportResult, error) {
+func (s Store) LoadPrivateKey(path string) (loaded *rsa.PrivateKey, result ImportResult, resultErr error) {
 	if s.Protector == nil {
 		return nil, ImportResult{}, errors.New("secret protector is required")
 	}
@@ -297,33 +297,29 @@ func (s Store) LoadPrivateKey(path string) (*rsa.PrivateKey, ImportResult, error
 	if !ok {
 		return nil, ImportResult{}, errors.New("protected key is not RSA")
 	}
-	fingerprint, err := verifyStoredKey(key, value)
-	if err != nil {
-		clearRSAPrivateKey(key)
-		return nil, ImportResult{}, err
-	}
-	return key, ImportResult{Path: path, Fingerprint: fingerprint, ImportedAt: value.ImportedAt}, nil
-}
-
-func verifyStoredKey(key *rsa.PrivateKey, value envelope) (string, error) {
+	defer func() {
+		if resultErr != nil {
+			clearRSAPrivateKey(key)
+		}
+	}()
 	if err := key.Validate(); err != nil {
-		return "", fmt.Errorf("validate protected RSA key: %w", err)
+		return nil, ImportResult{}, fmt.Errorf("validate protected RSA key: %w", err)
 	}
 	fingerprint, err := publicKeyFingerprint(&key.PublicKey)
 	if err != nil {
-		return "", err
+		return nil, ImportResult{}, err
 	}
 	recordedFingerprint := fingerprint
 	if value.SchemaVersion == legacySecretSchemaVersion {
 		recordedFingerprint, err = legacyPublicKeyFingerprint(&key.PublicKey)
 		if err != nil {
-			return "", err
+			return nil, ImportResult{}, err
 		}
 	}
 	if recordedFingerprint != value.Fingerprint {
-		return "", errors.New("protected-secret fingerprint mismatch")
+		return nil, ImportResult{}, errors.New("protected-secret fingerprint mismatch")
 	}
-	return fingerprint, nil
+	return key, ImportResult{Path: path, Fingerprint: fingerprint, ImportedAt: value.ImportedAt}, nil
 }
 
 func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
@@ -331,6 +327,10 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	if block == nil {
 		return nil, errors.New("private key must be PEM encoded")
 	}
+	return parseRSAPrivateKeyBlock(block, rest)
+}
+
+func parseRSAPrivateKeyBlock(block *pem.Block, rest []byte) (_ *rsa.PrivateKey, resultErr error) {
 	defer zero(block.Bytes)
 	if len(bytes.TrimSpace(rest)) != 0 {
 		return nil, errors.New("private key file contains trailing data")
@@ -341,6 +341,11 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	}
 
 	var key *rsa.PrivateKey
+	defer func() {
+		if resultErr != nil {
+			clearRSAPrivateKey(key)
+		}
+	}()
 	var err error
 	switch block.Type {
 	case "RSA PRIVATE KEY":
@@ -362,11 +367,9 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 		return nil, fmt.Errorf("parse RSA private key: %w", err)
 	}
 	if err := key.Validate(); err != nil {
-		clearRSAPrivateKey(key)
 		return nil, fmt.Errorf("validate RSA private key: %w", err)
 	}
 	if key.N.BitLen() < 2048 {
-		clearRSAPrivateKey(key)
 		return nil, fmt.Errorf("RSA private key is %d bits; at least 2048 bits are required", key.N.BitLen())
 	}
 	return key, nil
