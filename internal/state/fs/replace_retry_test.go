@@ -7,19 +7,22 @@ import (
 	"time"
 )
 
-func TestRetryTransientReplaceDoesNotSleepWhenFirstAttemptSucceeds(t *testing.T) {
-	t.Parallel()
-	attempts := 0
-	var sleeps []time.Duration
-	err := retryTransientReplace(
+func runReplaceRetry(schedule []time.Duration, transient error, replace func(attempt int) error) (attempts int, sleeps []time.Duration, err error) {
+	err = retryTransientReplace(
 		func() error {
 			attempts++
-			return nil
+			return replace(attempts)
 		},
-		func(error) bool { return true },
+		func(err error) bool { return errors.Is(err, transient) },
 		func(d time.Duration) { sleeps = append(sleeps, d) },
-		[]time.Duration{time.Millisecond, 2 * time.Millisecond},
+		schedule,
 	)
+	return attempts, sleeps, err
+}
+
+func TestRetryTransientReplaceDoesNotSleepWhenFirstAttemptSucceeds(t *testing.T) {
+	t.Parallel()
+	attempts, sleeps, err := runReplaceRetry([]time.Duration{time.Millisecond, 2 * time.Millisecond}, nil, func(int) error { return nil })
 	if err != nil {
 		t.Fatalf("retryTransientReplace = %v, want nil", err)
 	}
@@ -34,21 +37,13 @@ func TestRetryTransientReplaceDoesNotSleepWhenFirstAttemptSucceeds(t *testing.T)
 func TestRetryTransientReplaceSucceedsAfterTransientErrors(t *testing.T) {
 	t.Parallel()
 	transient := errors.New("sharing violation")
-	attempts := 0
-	var sleeps []time.Duration
 	schedule := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond}
-	err := retryTransientReplace(
-		func() error {
-			attempts++
-			if attempts < 3 {
-				return transient
-			}
-			return nil
-		},
-		func(err error) bool { return errors.Is(err, transient) },
-		func(d time.Duration) { sleeps = append(sleeps, d) },
-		schedule,
-	)
+	attempts, sleeps, err := runReplaceRetry(schedule, transient, func(attempt int) error {
+		if attempt < 3 {
+			return transient
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("retryTransientReplace = %v, want nil", err)
 	}
@@ -64,17 +59,7 @@ func TestRetryTransientReplaceSucceedsAfterTransientErrors(t *testing.T) {
 func TestRetryTransientReplaceStopsImmediatelyOnPermanentError(t *testing.T) {
 	t.Parallel()
 	permanent := errors.New("path not found")
-	attempts := 0
-	var sleeps []time.Duration
-	err := retryTransientReplace(
-		func() error {
-			attempts++
-			return permanent
-		},
-		func(error) bool { return false },
-		func(d time.Duration) { sleeps = append(sleeps, d) },
-		[]time.Duration{10 * time.Millisecond, 20 * time.Millisecond},
-	)
+	attempts, sleeps, err := runReplaceRetry([]time.Duration{10 * time.Millisecond, 20 * time.Millisecond}, nil, func(int) error { return permanent })
 	if !errors.Is(err, permanent) {
 		t.Fatalf("retryTransientReplace = %v, want %v", err, permanent)
 	}
@@ -89,18 +74,8 @@ func TestRetryTransientReplaceStopsImmediatelyOnPermanentError(t *testing.T) {
 func TestRetryTransientReplaceReturnsFinalErrorWhenExhausted(t *testing.T) {
 	t.Parallel()
 	transient := errors.New("access denied")
-	attempts := 0
-	var sleeps []time.Duration
 	schedule := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
-	err := retryTransientReplace(
-		func() error {
-			attempts++
-			return transient
-		},
-		func(err error) bool { return errors.Is(err, transient) },
-		func(d time.Duration) { sleeps = append(sleeps, d) },
-		schedule,
-	)
+	attempts, sleeps, err := runReplaceRetry(schedule, transient, func(int) error { return transient })
 	if !errors.Is(err, transient) {
 		t.Fatalf("retryTransientReplace = %v, want %v", err, transient)
 	}

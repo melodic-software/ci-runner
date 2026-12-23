@@ -38,6 +38,23 @@ func newTestLogSink(t *testing.T, maxFileSize, totalCap config.ByteSize) (direct
 	return directory, sink
 }
 
+func readLogs(t *testing.T, directory string) (contents string, files int) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var combined strings.Builder
+	for _, entry := range entries {
+		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		combined.Write(contents)
+	}
+	return combined.String(), len(entries)
+}
+
 func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "controller")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -73,24 +90,13 @@ func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("expired log was not removed: %v", err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) < 2 {
-		t.Fatalf("expected size rotation, found %d file(s)", len(entries))
-	}
-	var combined strings.Builder
-	for _, entry := range entries {
-		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		combined.Write(contents)
+	combined, files := readLogs(t, directory)
+	if files < 2 {
+		t.Fatalf("expected size rotation, found %d file(s)", files)
 	}
 	for _, forbidden := range []string{"ghs_abcdefghijklmnopqrstuvwxyz", "BEGIN PRIVATE KEY", "eyJabcdefghijk", "Bearer abcdef", "c2VjcmV0aml0"} {
-		if strings.Contains(combined.String(), forbidden) {
-			t.Fatalf("structured logs contain secret fragment %q: %s", forbidden, combined.String())
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("structured logs contain secret fragment %q: %s", forbidden, combined)
 		}
 	}
 	if len(acl.paths) < 2 {
@@ -110,23 +116,12 @@ func TestJSONLogSinkEmitsAndRedactsCause(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	combined, _ := readLogs(t, directory)
+	if !strings.Contains(combined, `"cause"`) || !strings.Contains(combined, "req-visible") {
+		t.Fatalf("underlying cause was not emitted to the structured log: %s", combined)
 	}
-	var combined strings.Builder
-	for _, entry := range entries {
-		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		combined.Write(contents)
-	}
-	if !strings.Contains(combined.String(), `"cause"`) || !strings.Contains(combined.String(), "req-visible") {
-		t.Fatalf("underlying cause was not emitted to the structured log: %s", combined.String())
-	}
-	if strings.Contains(combined.String(), "ghs_abcdefghijklmnopqrstuvwxyz") {
-		t.Fatalf("cause field bypassed secret redaction: %s", combined.String())
+	if strings.Contains(combined, "ghs_abcdefghijklmnopqrstuvwxyz") {
+		t.Fatalf("cause field bypassed secret redaction: %s", combined)
 	}
 }
 
@@ -145,15 +140,8 @@ func TestJSONLogSinkEmitsResourceGateFields(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(contents)), "\n")
+	contents, _ := readLogs(t, directory)
+	lines := strings.Split(strings.TrimSpace(contents), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("log lines = %d, want 2: %s", len(lines), contents)
 	}
@@ -178,22 +166,14 @@ func TestJSONLogSinkWritesAfterContextCancellation(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	contents, files := readLogs(t, directory)
+	if files != 1 {
+		t.Fatalf("log files = %d, want 1", files)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("log files = %d, want 1", len(entries))
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(contents), `"code":"canceled-operation"`) {
+	if !strings.Contains(contents, `"code":"canceled-operation"`) {
 		t.Fatalf("cancellation diagnostic was not written: %s", contents)
 	}
-	if !strings.Contains(string(contents), `"source":"resources"`) {
+	if !strings.Contains(contents, `"source":"resources"`) {
 		t.Fatalf("structured observation source was not written: %s", contents)
 	}
 }
@@ -254,18 +234,10 @@ func TestJSONLogSinkCloseDrainsAcceptedWrites(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	text, files := readLogs(t, directory)
+	if files != 1 {
+		t.Fatalf("log files = %d, want 1", files)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("log files = %d, want 1", len(entries))
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(contents)
 	first, second, third := strings.Index(text, `"code":"first"`), strings.Index(text, `"code":"second"`), strings.Index(text, `"code":"third"`)
 	if first < 0 || second <= first || third <= second {
 		t.Fatalf("accepted events were not drained in FIFO order: %s", text)

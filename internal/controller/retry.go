@@ -30,14 +30,13 @@ func (p BackoffPolicy) validate() error {
 
 func (p BackoffPolicy) delay(attempt int, err error) time.Duration {
 	delay := float64(p.Initial)
-	for i := 1; i < attempt; i++ {
+	for i := 1; i < attempt && delay < float64(p.Maximum); i++ {
 		delay *= p.Multiplier
-		if delay >= float64(p.Maximum) {
-			delay = float64(p.Maximum)
-			break
-		}
 	}
-	base := min(time.Duration(delay), p.Maximum)
+	base := p.Maximum
+	if delay < float64(p.Maximum) {
+		base = time.Duration(delay)
+	}
 	if p.Jitter != nil && p.JitterRatio > 0 {
 		base = p.Jitter(base, p.JitterRatio)
 	}
@@ -59,11 +58,11 @@ func cryptoJitter(base time.Duration, ratio float64) time.Duration {
 	}
 	unit := (float64(n.Int64()) / float64(buckets-1) * 2) - 1
 	factor := 1 + unit*ratio
-	result := time.Duration(float64(base) * factor)
-	if result <= 0 {
-		return time.Nanosecond
+	scaled := float64(base) * factor
+	if scaled >= math.MaxInt64 {
+		return math.MaxInt64
 	}
-	return result
+	return max(time.Duration(scaled), time.Nanosecond)
 }
 
 // RetryValue executes operation once plus bounded retry attempts. It only

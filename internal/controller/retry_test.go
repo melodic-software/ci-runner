@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -84,5 +85,32 @@ func TestRetryAfterCannotExceedConfiguredMaximum(t *testing.T) {
 	delay := policy.delay(1, &scaleset.Error{Kind: scaleset.ErrorRateLimited, RetryAfterSeconds: int(^uint(0) >> 1)})
 	if delay != policy.Maximum {
 		t.Fatalf("delay = %s, want configured maximum %s", delay, policy.Maximum)
+	}
+}
+
+func TestCryptoJitterSaturatesForHugeBase(t *testing.T) {
+	t.Parallel()
+	for range 64 {
+		if got := cryptoJitter(math.MaxInt64, 0.5); got < math.MaxInt64/4 {
+			t.Fatalf("jittered delay = %s, want at least half the base", got)
+		}
+	}
+}
+
+func TestBackoffDelaySaturatesForHugeMaximum(t *testing.T) {
+	t.Parallel()
+	for _, initial := range []time.Duration{time.Second, 1_000_000 * time.Hour, math.MaxInt64} {
+		policy := BackoffPolicy{Initial: initial, Maximum: math.MaxInt64, Multiplier: 2, MaxAttempts: 100}
+		if got := policy.delay(100, nil); got != policy.Maximum {
+			t.Errorf("initial %s: delay = %s, want the configured maximum", initial, got)
+		}
+		policy.Jitter, policy.JitterRatio = cryptoJitter, 0.2
+		if got := policy.delay(100, nil); got < policy.Maximum/2 {
+			t.Errorf("initial %s: jittered delay = %s, want at least half the maximum", initial, got)
+		}
+	}
+	policy := BackoffPolicy{Initial: math.MaxInt64, Maximum: math.MaxInt64, Multiplier: 1, MaxAttempts: 2}
+	if got := policy.delay(1, nil); got != policy.Maximum {
+		t.Errorf("first delay = %s, want the configured maximum", got)
 	}
 }

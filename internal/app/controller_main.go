@@ -264,7 +264,7 @@ func reconcileStepTimeout(cfg config.Config, effectiveMaxConcurrentWorkers int) 
 	registrationCheckOps := reconcileStepRegistrationCheckOpsPerWorker * staticWorkerCap
 	totalOps := saturatingAddInt(stepOps, saturatingAddInt(jitOps, saturatingAddInt(retirementOps, registrationCheckOps)))
 	totalRetryUnits := saturatingMulInt(totalOps, attempts)
-	perAttemptBudget := cfg.GitHub.RequestTimeout.Duration + maxJitteredBackoff(cfg)
+	perAttemptBudget := saturatingAddDuration(cfg.GitHub.RequestTimeout.Duration, maxJitteredBackoff(cfg))
 	retryBudget := saturatingScaleDuration(perAttemptBudget, totalRetryUnits)
 	githubBudget := saturatingAddDuration(retryBudget, retryBudget/2)
 	desktopBudget := saturatingAddDuration(
@@ -280,8 +280,12 @@ func reconcileStepTimeout(cfg config.Config, effectiveMaxConcurrentWorkers int) 
 }
 
 func maxJitteredBackoff(cfg config.Config) time.Duration {
-	return cfg.GitHub.Retry.Maximum.Duration +
-		time.Duration(float64(cfg.GitHub.Retry.Maximum.Duration)*cfg.GitHub.Retry.JitterRatio)
+	maximum := cfg.GitHub.Retry.Maximum.Duration
+	jitter := float64(maximum) * cfg.GitHub.Retry.JitterRatio
+	if jitter >= float64(math.MaxInt64-maximum) {
+		return math.MaxInt64
+	}
+	return maximum + time.Duration(jitter)
 }
 
 func saturatingMulInt(left, right int) int {
@@ -418,8 +422,11 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 	if deps.stepDrainGraceOverride > 0 {
 		stepDrainGrace = deps.stepDrainGraceOverride
 	}
-	logStepStuck := func() {
+	abandonStep := func() error {
 		logEvent("reconcile-watchdog-stuck", fmt.Sprintf("reconcile step did not release its lock within %s of cancellation; exiting so the scheduled task restarts the controller", stepDrainGrace))
+		_ = server.Close()
+		stopServer()
+		return errReconcileStepAbandoned
 	}
 	waitForStepDrain := func(stepDone <-chan stepOutcome) error {
 		timer := time.NewTimer(stepDrainGrace)
@@ -428,10 +435,7 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 		case <-stepDone:
 			return nil
 		case <-timer.C:
-			logStepStuck()
-			_ = server.Close()
-			stopServer()
-			return errReconcileStepAbandoned
+			return abandonStep()
 		}
 	}
 	logStepError := func(outcome stepOutcome) {
@@ -480,20 +484,21 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 			cancelStep()
 			logEvent("reconcile-watchdog-timeout", fmt.Sprintf("reconcile step exceeded its %s watchdog deadline and was cancelled", stepTimeout))
 			var finish func() error
+			var serverExit error
 			select {
 			case signal := <-handler.ShutdownRequests():
 				finish = func() error { return shutdown(signal, true) }
 			case <-ctx.Done():
 				finish = shutdownOnInterrupt
 			case serveErr := <-serverErrors:
-				finish = func() error { return shutdownOnServerExit(controlServerExitError(serveErr)) }
+				serverExit = controlServerExitError(serveErr)
+				finish = func() error { return shutdownOnServerExit(serverExit) }
 			case outcome := <-stepDone:
 				if escalate := noteStepOutcome(outcome); escalate != nil {
 					return escalate
 				}
 			case <-time.After(stepDrainGrace):
-				logStepStuck()
-				return errReconcileStepAbandoned
+				return abandonStep()
 			}
 			if finish != nil {
 				select {
@@ -501,8 +506,7 @@ func runControllerLoop(ctx context.Context, deps controllerLoopDeps) error {
 					logStepError(outcome)
 					return finish()
 				case <-time.After(stepDrainGrace):
-					logStepStuck()
-					return errReconcileStepAbandoned
+					return errors.Join(serverExit, abandonStep())
 				}
 			}
 		case outcome := <-stepDone:

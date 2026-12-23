@@ -77,10 +77,10 @@ func TestOfficialStatisticsReportsCapacityAcknowledgesAcquiresAndTracksJobs(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID:            9,
 		Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 3},
-		JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
+		JobAvailableMessages: jobAvailable(101),
 		JobStartedMessages: []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{
 			JobID: "job-1", RunnerAssignTime: time.Now().Add(-time.Second),
 		}}},
@@ -102,7 +102,7 @@ func TestOfficialStatisticsReportsCapacityAcknowledgesAcquiresAndTracksJobs(t *t
 		t.Fatalf("job-start visibility observations = %v", observer.starts)
 	}
 
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID:            10,
 		Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 0},
 		JobCompletedMessages: []*actionsscale.JobCompleted{{RunnerID: 41, RunnerName: "runner-1", Result: "Succeeded", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
@@ -125,7 +125,7 @@ func TestOfficialUnassignedCanceledCompletionAcknowledgesAndLaterCapacityRecover
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages,
+	api.session.enqueue(
 		&actionsscale.RunnerScaleSetMessage{
 			MessageID: 20, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 0},
 			JobCompletedMessages: []*actionsscale.JobCompleted{{
@@ -134,7 +134,7 @@ func TestOfficialUnassignedCanceledCompletionAcknowledgesAndLaterCapacityRecover
 		},
 		&actionsscale.RunnerScaleSetMessage{
 			MessageID: 21, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
-			JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 202}}},
+			JobAvailableMessages: jobAvailable(202),
 		},
 	)
 
@@ -172,7 +172,7 @@ func TestOfficialIdentifiedCompletionIsPersistedExactly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 30, Statistics: &actionsscale.RunnerScaleSetStatistic{},
 		JobCompletedMessages: []*actionsscale.JobCompleted{{
 			RunnerID: 41, RunnerName: "runner-1", Result: "Succeeded",
@@ -209,7 +209,7 @@ func TestOfficialMalformedJobCompletionFailsBeforeAcknowledgement(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+			api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 				MessageID: 40, Statistics: &actionsscale.RunnerScaleSetStatistic{},
 				JobCompletedMessages: []*actionsscale.JobCompleted{completed},
 			})
@@ -233,9 +233,9 @@ func TestOfficialAnonymousCompletionConflictingWithBatchStartFailsBeforePersiste
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 50, Statistics: &actionsscale.RunnerScaleSetStatistic{},
-		JobStartedMessages: []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+		JobStartedMessages: jobStarted("runner-1", "job-1"),
 		JobCompletedMessages: []*actionsscale.JobCompleted{{
 			Result: "Canceled", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"},
 		}},
@@ -261,9 +261,9 @@ func TestOfficialIdentifiedStartAndCompletionInSameBatchConverge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 51, Statistics: &actionsscale.RunnerScaleSetStatistic{},
-		JobStartedMessages: []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+		JobStartedMessages: jobStarted("runner-1", "job-1"),
 		JobCompletedMessages: []*actionsscale.JobCompleted{{
 			RunnerID: 41, RunnerName: "runner-1", Result: "Canceled",
 			JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1", RunnerAssignTime: time.Unix(1, 0).UTC()},
@@ -297,10 +297,10 @@ func TestOfficialAnonymousCompletionCannotClearPreviouslyActiveJob(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages,
+	api.session.enqueue(
 		&actionsscale.RunnerScaleSetMessage{
 			MessageID: 52, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
-			JobStartedMessages: []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+			JobStartedMessages: jobStarted("runner-1", "job-1"),
 		},
 		&actionsscale.RunnerScaleSetMessage{
 			MessageID: 53, Statistics: &actionsscale.RunnerScaleSetStatistic{},
@@ -330,10 +330,10 @@ func TestOfficialPersistenceFailurePreventsAcquireAndMessageAcknowledgement(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 11, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
-		JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
-		JobStartedMessages:   []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+		JobAvailableMessages: jobAvailable(101),
+		JobStartedMessages:   jobStarted("runner-1", "job-1"),
 	})
 	_, err = client.Statistics(context.Background(), identity, 1)
 	if !errors.Is(err, persistErr) || !Retryable(err) {
@@ -362,9 +362,9 @@ func TestOfficialSessionChangesDuringPoll(t *testing.T) {
 			}
 			api.session.rotateOn = operation
 			if operation != "get" {
-				api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+				api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 					MessageID: 42, Statistics: &actionsscale.RunnerScaleSetStatistic{},
-					JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 77}}},
+					JobAvailableMessages: jobAvailable(77),
 				})
 			}
 			if _, err := client.Statistics(ctx, id, 1); !IsKind(err, ErrorNotFound) {
@@ -395,7 +395,7 @@ func TestOfficialSilentReopenOfSameSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := &actionsscale.RunnerScaleSetMessage{MessageID: 15, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1}}
-	api.session.messages = append(api.session.messages, msg)
+	api.session.enqueue(msg)
 	api.session.deleteErr = errors.New("response lost")
 	if _, err := client.Statistics(ctx, id, 0); !errors.Is(err, api.session.deleteErr) {
 		t.Fatalf("first deletion: %v", err)
@@ -415,7 +415,7 @@ func TestOfficialSilentReopenOfSameSession(t *testing.T) {
 			t.Fatalf("silence certified stale statistics: %v", err)
 		}
 	}
-	api.session.messages = append(api.session.messages, msg)
+	api.session.enqueue(msg)
 	if stats, err := client.Statistics(ctx, id, 0); err != nil || stats.TotalAssignedJobs != 1 {
 		t.Fatalf("redelivery: %+v %v", stats, err)
 	}
@@ -442,7 +442,7 @@ func TestOfficialDeleteFailureBlocksEmptyPollUntilFreshStatistics(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+			api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 				MessageID: 7, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.before},
 			})
 			for range 2 {
@@ -453,14 +453,14 @@ func TestOfficialDeleteFailureBlocksEmptyPollUntilFreshStatistics(t *testing.T) 
 			batch := &actionsscale.RunnerScaleSetMessage{
 				MessageID:            13,
 				Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.latest},
-				JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
+				JobAvailableMessages: jobAvailable(101),
 			}
 			api.session.deleteErr = errors.New("delete response lost")
 			if tc.forbidden {
 				api.session.deleteErr = errors.New("delete failed(status=\"403 Forbidden\")")
 			}
 			for range 2 {
-				api.session.messages = append(api.session.messages, batch)
+				api.session.enqueue(batch)
 				_, err = client.Statistics(ctx, id, 0)
 				if !errors.Is(err, api.session.deleteErr) || Retryable(err) == tc.forbidden {
 					t.Fatalf("unexpected deletion error: %v", err)
@@ -488,7 +488,7 @@ func TestOfficialDeleteFailureBlocksEmptyPollUntilFreshStatistics(t *testing.T) 
 					t.Fatal(err)
 				}
 			} else {
-				api.session.messages = append(api.session.messages, batch)
+				api.session.enqueue(batch)
 			}
 			for range 2 {
 				if stats, err := client.Statistics(ctx, id, 0); err != nil || stats.TotalAssignedJobs != tc.latest {
@@ -516,14 +516,14 @@ func TestOfficialPersistencePrecedesDeleteAndDeleteFailureNeverAcquires(t *testi
 	}
 	message := &actionsscale.RunnerScaleSetMessage{
 		MessageID: 12, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
-		JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
-		JobStartedMessages:   []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+		JobAvailableMessages: jobAvailable(101),
+		JobStartedMessages:   jobStarted("runner-1", "job-1"),
 		JobCompletedMessages: []*actionsscale.JobCompleted{
 			{RunnerID: 42, RunnerName: "runner-2", Result: "Succeeded", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-2"}},
 			{Result: "Canceled", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-3"}},
 		},
 	}
-	api.session.messages = append(api.session.messages, message)
+	api.session.enqueue(message)
 	if _, err := client.Statistics(context.Background(), identity, 1); !errors.Is(err, deleteErr) {
 		t.Fatalf("delete error = %v", err)
 	}
@@ -534,7 +534,7 @@ func TestOfficialPersistencePrecedesDeleteAndDeleteFailureNeverAcquires(t *testi
 		t.Fatalf("failed acknowledgement emitted additive telemetry: starts=%v completions=%#v", observer.starts, observer.completions)
 	}
 	api.session.deleteErr = nil
-	api.session.messages = append(api.session.messages, message)
+	api.session.enqueue(message)
 	if _, err := client.Statistics(context.Background(), identity, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -562,10 +562,10 @@ func TestOfficialAcquireFailureRetainsPersistedActiveJobState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 13, Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 1},
-		JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
-		JobStartedMessages:   []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
+		JobAvailableMessages: jobAvailable(101),
+		JobStartedMessages:   jobStarted("runner-1", "job-1"),
 	})
 	if _, err := client.Statistics(context.Background(), identity, 1); !errors.Is(err, api.session.acquireErr) {
 		t.Fatalf("acquire error = %v", err)
@@ -597,10 +597,10 @@ func TestOfficialAcquireFailureRetryUsesAcknowledgedStatistics(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+			api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 				MessageID:            13,
 				Statistics:           &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: tc.latest},
-				JobAvailableMessages: []*actionsscale.JobAvailable{{JobMessageBase: actionsscale.JobMessageBase{RunnerRequestID: 101}}},
+				JobAvailableMessages: jobAvailable(101),
 			})
 			api.session.acquireErr = errors.New("acquire failed after delete")
 			if _, err := client.Statistics(ctx, identity, 0); !errors.Is(err, api.session.acquireErr) || !Retryable(err) {

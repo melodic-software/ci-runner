@@ -40,6 +40,17 @@ type legacyCatalog struct {
 	Records       []legacyRecord `json:"records"`
 }
 
+func decodeLegacyStrict(t *testing.T, encoded []byte) legacyCatalog {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	decoder.DisallowUnknownFields()
+	var decoded legacyCatalog
+	if err := decoder.Decode(&decoded); err != nil {
+		t.Fatalf("v0.1.9 strict decoder rejected jobs.json: %v\n%s", err, encoded)
+	}
+	return decoded
+}
+
 func TestSchemaVersionOneEncodingRemainsStrictlyReadableByV019(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(500, 0).UTC()
@@ -60,12 +71,7 @@ func TestSchemaVersionOneEncodingRemainsStrictlyReadableByV019(t *testing.T) {
 	if bytes.Contains(encoded, []byte(`"runnerAssignedAt"`)) {
 		t.Fatalf("schemaVersion 1 unexpectedly persisted runnerAssignedAt in jobs.json: %s", encoded)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.DisallowUnknownFields()
-	var decoded legacyCatalog
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatalf("v0.1.9 strict decoder rejected current schemaVersion 1 jobs.json: %v\n%s", err, encoded)
-	}
+	decoded := decodeLegacyStrict(t, encoded)
 	if decoded.SchemaVersion != SchemaVersion || len(decoded.Records) != 1 || decoded.Records[0].RunnerName != "runner" {
 		t.Fatalf("legacy decode = %#v", decoded)
 	}
@@ -245,12 +251,7 @@ func TestAssignedJobJobsJSONRemainsStrictlyReadableByV019(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.DisallowUnknownFields()
-	var decoded legacyCatalog
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatalf("v0.1.9 strict decoder rejected jobs.json after assigned job: %v\n%s", err, encoded)
-	}
+	decodeLegacyStrict(t, encoded)
 }
 
 func TestRunnerAssignedAtMergeKeepsFirstNonZeroValue(t *testing.T) {
@@ -300,18 +301,24 @@ func TestActiveJobSurvivesRestartAndCompletionClearsIt(t *testing.T) {
 	}
 }
 
-func TestActiveJobIgnoresATombstonedRecordRatherThanFailing(t *testing.T) {
-	t.Parallel()
+func storeWithTombstone(t *testing.T, now time.Time, patch Patch) *FileStore {
+	t.Helper()
 	store := newFileStoreForTest(t, t.TempDir())
-	now := time.Unix(360, 0).UTC()
 	store.now = func() time.Time { return now }
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "runner", JobID: "job-1", JobStartedAt: now}); err != nil {
+	if _, err := store.Upsert(context.Background(), patch); err != nil {
 		t.Fatal(err)
 	}
 	tombstone := now.Add(time.Minute)
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "runner", TombstonedAt: &tombstone}); err != nil {
+	if _, err := store.Upsert(context.Background(), Patch{PoolID: patch.PoolID, RunnerName: patch.RunnerName, TombstonedAt: &tombstone}); err != nil {
 		t.Fatal(err)
 	}
+	return store
+}
+
+func TestActiveJobIgnoresATombstonedRecordRatherThanFailing(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(360, 0).UTC()
+	store := storeWithTombstone(t, now, Patch{PoolID: "org", RunnerName: "runner", JobID: "job-1", JobStartedAt: now})
 	jobID, active, err := store.ActiveJob(context.Background(), "org", "runner")
 	if err != nil {
 		t.Fatalf("a tombstoned record must not fail the caller, got %v", err)
@@ -325,16 +332,8 @@ func TestActiveJobIgnoresATombstonedRecordRatherThanFailing(t *testing.T) {
 // independent producers); returning it aborted every enrichment pass for the key.
 func TestActiveJobIgnoresATombstonedRecordWhoseCompletionNeverArrived(t *testing.T) {
 	t.Parallel()
-	store := newFileStoreForTest(t, t.TempDir())
 	now := time.Unix(360, 0).UTC()
-	store.now = func() time.Time { return now }
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "runner", JobID: "job-1", JobStartedAt: now, FinalizedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	tombstone := now.Add(time.Minute)
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "runner", TombstonedAt: &tombstone}); err != nil {
-		t.Fatal(err)
-	}
+	store := storeWithTombstone(t, now, Patch{PoolID: "org", RunnerName: "runner", JobID: "job-1", JobStartedAt: now, FinalizedAt: now})
 	if _, _, err := store.ActiveJob(context.Background(), "org", "runner"); err != nil {
 		t.Fatalf("a lost completion event must not become a hard error, got %v", err)
 	}
@@ -344,16 +343,8 @@ func TestActiveJobIgnoresATombstonedRecordWhoseCompletionNeverArrived(t *testing
 // pool, or a genuinely active job would read as idle.
 func TestActiveJobStillReportsALiveRecordAlongsideATombstonedSibling(t *testing.T) {
 	t.Parallel()
-	store := newFileStoreForTest(t, t.TempDir())
 	now := time.Unix(360, 0).UTC()
-	store.now = func() time.Time { return now }
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "dead", JobID: "job-1", JobStartedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	tombstone := now.Add(time.Minute)
-	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "dead", TombstonedAt: &tombstone}); err != nil {
-		t.Fatal(err)
-	}
+	store := storeWithTombstone(t, now, Patch{PoolID: "org", RunnerName: "dead", JobID: "job-1", JobStartedAt: now})
 	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "live", JobID: "job-2", JobStartedAt: now}); err != nil {
 		t.Fatal(err)
 	}
@@ -502,25 +493,41 @@ func newFileStoreForTest(t *testing.T, directory string) *FileStore {
 	return newFileStoreWithDependencies(t, directory, &testLocker{})
 }
 
-func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
-	t.Parallel()
-	directory := t.TempDir()
-	store := newFileStoreForTest(t, directory)
-	now := time.Unix(500, 0).UTC()
-	store.now = func() time.Time { return now }
+func oversizedCatalog(now time.Time, paddingSize, spare int, fill func(*Record, time.Time)) Catalog {
 	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("x", 512)
-	recordCount := maximumJobState/len(padding) + 64
+	padding := strings.Repeat("x", paddingSize)
+	recordCount := maximumJobState/paddingSize + spare
 	for index := range recordCount {
-		tombstone := now.Add(-time.Duration(recordCount-index) * time.Minute)
-		catalog.Records = append(catalog.Records, Record{
+		record := Record{
 			PoolID: "org", RunnerName: fmt.Sprintf("runner-%07d", index),
-			JobID:     fmt.Sprintf("job-%07d-%s", index, padding),
-			UpdatedAt: now, TombstonedAt: &tombstone,
-		})
+			JobID: fmt.Sprintf("job-%07d-%s", index, padding), UpdatedAt: now,
+		}
+		fill(&record, now.Add(-time.Duration(recordCount-index)*time.Minute))
+		catalog.Records = append(catalog.Records, record)
 	}
-	live := Record{PoolID: "org", RunnerName: "runner-live", JobID: "job-live", JobStartedAt: now, UpdatedAt: now}
-	catalog.Records = append(catalog.Records, live)
+	return catalog
+}
+
+func fillTombstone(record *Record, at time.Time) { record.TombstonedAt = &at }
+
+func fillCompleted(record *Record, at time.Time) {
+	record.Result, record.JobStartedAt = "succeeded", at.Add(-time.Minute)
+	record.CompletedAt, record.FinalizedAt = at, at
+}
+
+func protectedRecords(now time.Time) []Record {
+	return []Record{
+		{PoolID: "org", RunnerName: "runner-open", ContainerID: "container-open", Open: true, UpdatedAt: now},
+		{PoolID: "org", RunnerName: "runner-active", JobID: "job-active", JobStartedAt: now, UpdatedAt: now},
+		{
+			PoolID: "org", RunnerName: "runner-finalized-active", JobID: "job-finalized-active",
+			JobStartedAt: now.Add(-2 * time.Minute), FinalizedAt: now.Add(-time.Minute), UpdatedAt: now,
+		},
+	}
+}
+
+func saveOversizedCatalog(t *testing.T, store *FileStore, catalog Catalog) map[string]Record {
+	t.Helper()
 	Sort(&catalog)
 	if encoded, err := encodeCatalog(catalog); err != nil {
 		t.Fatal(err)
@@ -530,13 +537,7 @@ func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
 	if err := store.saveUnlocked(catalog); err != nil {
 		t.Fatalf("save under capacity pressure = %v", err)
 	}
-	info, err := os.Stat(filepath.Join(directory, jobsFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() > maximumJobState {
-		t.Fatalf("saved jobs.json is %d bytes, above the %d-byte cap", info.Size(), maximumJobState)
-	}
+	requireJobsFileWithinCap(t, store.directory)
 	reloaded, err := store.Load(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -545,6 +546,29 @@ func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
 	for _, record := range reloaded.Records {
 		survivors[record.RunnerName] = record
 	}
+	return survivors
+}
+
+func requireJobsFileWithinCap(t *testing.T, directory string) {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(directory, jobsFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > maximumJobState {
+		t.Fatalf("saved jobs.json is %d bytes, above the %d-byte cap", info.Size(), maximumJobState)
+	}
+}
+
+func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
+	t.Parallel()
+	store := newFileStoreForTest(t, t.TempDir())
+	now := time.Unix(500, 0).UTC()
+	store.now = func() time.Time { return now }
+	catalog := oversizedCatalog(now, 512, 64, fillTombstone)
+	recordCount := len(catalog.Records)
+	catalog.Records = append(catalog.Records, Record{PoolID: "org", RunnerName: "runner-live", JobID: "job-live", JobStartedAt: now, UpdatedAt: now})
+	survivors := saveOversizedCatalog(t, store, catalog)
 	if _, ok := survivors["runner-live"]; !ok {
 		t.Fatal("live record was compacted away")
 	}
@@ -556,60 +580,20 @@ func TestSaveCompactsOldestTombstonesUnderCapacityPressure(t *testing.T) {
 	if _, ok := survivors[oldestTombstoneName]; ok {
 		t.Fatal("oldest tombstone survived capacity compaction")
 	}
-	if len(reloaded.Records) >= recordCount+1 {
-		t.Fatalf("no records were compacted: %d", len(reloaded.Records))
+	if len(survivors) >= recordCount+1 {
+		t.Fatalf("no records were compacted: %d", len(survivors))
 	}
 }
 
 func TestSaveCompactsOldestCompletedRecordsWhenNoTombstonesRemain(t *testing.T) {
 	t.Parallel()
-	directory := t.TempDir()
-	store := newFileStoreForTest(t, directory)
+	store := newFileStoreForTest(t, t.TempDir())
 	now := time.Unix(550, 0).UTC()
 	store.now = func() time.Time { return now }
-	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("w", 512)
-	recordCount := maximumJobState/len(padding) + 64
-	for index := range recordCount {
-		completed := now.Add(-time.Duration(recordCount-index) * time.Minute)
-		catalog.Records = append(catalog.Records, Record{
-			PoolID: "org", RunnerName: fmt.Sprintf("runner-%07d", index),
-			JobID:  fmt.Sprintf("job-%07d-%s", index, padding),
-			Result: "succeeded", JobStartedAt: completed.Add(-time.Minute),
-			CompletedAt: completed, FinalizedAt: completed, UpdatedAt: now,
-		})
-	}
-	open := Record{PoolID: "org", RunnerName: "runner-open", ContainerID: "container-open", Open: true, UpdatedAt: now}
-	active := Record{PoolID: "org", RunnerName: "runner-active", JobID: "job-active", JobStartedAt: now, UpdatedAt: now}
-	finalizedActive := Record{
-		PoolID: "org", RunnerName: "runner-finalized-active", JobID: "job-finalized-active",
-		JobStartedAt: now.Add(-2 * time.Minute), FinalizedAt: now.Add(-time.Minute), UpdatedAt: now,
-	}
-	catalog.Records = append(catalog.Records, open, active, finalizedActive)
-	Sort(&catalog)
-	if encoded, err := encodeCatalog(catalog); err != nil {
-		t.Fatal(err)
-	} else if len(encoded) <= maximumJobState {
-		t.Fatalf("fixture must exceed the save cap, got %d bytes", len(encoded))
-	}
-	if err := store.saveUnlocked(catalog); err != nil {
-		t.Fatalf("save under capacity pressure = %v", err)
-	}
-	info, err := os.Stat(filepath.Join(directory, jobsFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() > maximumJobState {
-		t.Fatalf("saved jobs.json is %d bytes, above the %d-byte cap", info.Size(), maximumJobState)
-	}
-	reloaded, err := store.Load(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	survivors := make(map[string]Record, len(reloaded.Records))
-	for _, record := range reloaded.Records {
-		survivors[record.RunnerName] = record
-	}
+	catalog := oversizedCatalog(now, 512, 64, fillCompleted)
+	recordCount := len(catalog.Records)
+	catalog.Records = append(catalog.Records, protectedRecords(now)...)
+	survivors := saveOversizedCatalog(t, store, catalog)
 	if _, ok := survivors["runner-open"]; !ok {
 		t.Fatal("open record was compacted away")
 	}
@@ -626,8 +610,8 @@ func TestSaveCompactsOldestCompletedRecordsWhenNoTombstonesRemain(t *testing.T) 
 	if _, ok := survivors["runner-0000000"]; ok {
 		t.Fatal("oldest completed record survived capacity compaction")
 	}
-	if len(reloaded.Records) >= recordCount+3 {
-		t.Fatalf("no records were compacted: %d", len(reloaded.Records))
+	if len(survivors) >= recordCount+3 {
+		t.Fatalf("no records were compacted: %d", len(survivors))
 	}
 }
 
@@ -636,16 +620,7 @@ func TestSaveFailsClosedWhenLiveRecordsAloneExceedCapacity(t *testing.T) {
 	directory := t.TempDir()
 	store := newFileStoreForTest(t, directory)
 	now := time.Unix(600, 0).UTC()
-	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("y", 512)
-	recordCount := maximumJobState/len(padding) + 64
-	for index := range recordCount {
-		catalog.Records = append(catalog.Records, Record{
-			PoolID: "org", RunnerName: fmt.Sprintf("runner-%07d", index),
-			JobID:        fmt.Sprintf("job-%07d-%s", index, padding),
-			JobStartedAt: now, UpdatedAt: now,
-		})
-	}
+	catalog := oversizedCatalog(now, 512, 64, func(record *Record, _ time.Time) { record.JobStartedAt = now })
 	Sort(&catalog)
 	err := store.saveUnlocked(catalog)
 	if err == nil || !strings.Contains(err.Error(), "safety limit") {
@@ -662,17 +637,7 @@ func TestLoadToleratesFilesAboveTheSaveCapAndNextSaveCompacts(t *testing.T) {
 	store := newFileStoreForTest(t, directory)
 	now := time.Unix(700, 0).UTC()
 	store.now = func() time.Time { return now }
-	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("z", 512)
-	recordCount := maximumJobState/len(padding) + 512
-	for index := range recordCount {
-		tombstone := now.Add(-time.Duration(recordCount-index) * time.Minute)
-		catalog.Records = append(catalog.Records, Record{
-			PoolID: "org", RunnerName: fmt.Sprintf("runner-%07d", index),
-			JobID:     fmt.Sprintf("job-%07d-%s", index, padding),
-			UpdatedAt: now, TombstonedAt: &tombstone,
-		})
-	}
+	catalog := oversizedCatalog(now, 512, 512, fillTombstone)
 	Sort(&catalog)
 	encoded, err := json.MarshalIndent(catalog, "", "  ")
 	if err != nil {
@@ -691,13 +656,7 @@ func TestLoadToleratesFilesAboveTheSaveCapAndNextSaveCompacts(t *testing.T) {
 	if _, err := store.Upsert(context.Background(), Patch{PoolID: "org", RunnerName: "runner-recovery", JobID: "job-recovery"}); err != nil {
 		t.Fatalf("upsert against a cap-breached file = %v", err)
 	}
-	info, err := os.Stat(filepath.Join(directory, jobsFilename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() > maximumJobState {
-		t.Fatalf("recovered jobs.json is %d bytes, above the %d-byte cap", info.Size(), maximumJobState)
-	}
+	requireJobsFileWithinCap(t, directory)
 }
 
 func newFileStoreWithDependencies(t *testing.T, directory string, locker *testLocker) *FileStore {
@@ -737,12 +696,7 @@ func TestSaveWritesCompactJSONReadableByStrictSchemaV1Decoder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var legacy legacyCatalog
-	decoder := json.NewDecoder(bytes.NewReader(rawCatalog))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&legacy); err != nil {
-		t.Fatalf("strict schema v1 decode failed: %v", err)
-	}
+	legacy := decodeLegacyStrict(t, rawCatalog)
 	if legacy.SchemaVersion != SchemaVersion || len(legacy.Records) != 1 || legacy.Records[0].RunnerName != "runner-compact" {
 		t.Fatalf("decoded legacy catalog = %+v", legacy)
 	}

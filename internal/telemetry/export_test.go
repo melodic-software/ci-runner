@@ -232,3 +232,27 @@ func clearTelemetryEnvironment(t *testing.T) {
 		t.Setenv(variable, "")
 	}
 }
+
+func TestStartupProbeDialsTheSignalSpecificEndpoint(t *testing.T) {
+	collector := httptest.NewServer(http.NotFoundHandler())
+	defer collector.Close()
+	unused := httptest.NewServer(http.NotFoundHandler())
+	unused.Close()
+	for signal, disabled := range map[string]string{"TRACES": "METRICS", "METRICS": "TRACES"} {
+		t.Run(signal, func(t *testing.T) {
+			clearTelemetryEnvironment(t)
+			t.Setenv("OTEL_"+disabled+"_EXPORTER", "none")
+			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", unused.URL)
+			t.Setenv("OTEL_EXPORTER_OTLP_"+signal+"_ENDPOINT", collector.URL)
+			var notices []ExportNotice
+			provider, problems := NewFromEnv(context.Background(), Options{
+				HostID: "melo-desk-001", Version: "1.2.3",
+				OnExportNotice: func(notice ExportNotice) { notices = append(notices, notice) },
+			})
+			if len(problems) != 0 || !provider.enabled || len(notices) != 0 {
+				t.Fatalf("enabled = %t, problems = %v, notices = %#v, want no startup notice", provider.enabled, problems, notices)
+			}
+			_ = provider.Shutdown(context.Background())
+		})
+	}
+}

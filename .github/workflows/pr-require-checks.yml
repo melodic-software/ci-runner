@@ -19,7 +19,7 @@ concurrency:
 jobs:
   detect-changes:
     name: Detect Changes
-    runs-on: ubuntu-slim
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -58,7 +58,6 @@ jobs:
       pull-requests: read
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
-      runner: ubuntu-24.04
       options-json: '{"managed-files-guard":true}'
 
   pr-audit-workflows:
@@ -67,7 +66,6 @@ jobs:
       contents: read
     uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
     with:
-      runner: ubuntu-24.04
       paths: .
       fail-on-severity: low
 
@@ -135,7 +133,7 @@ jobs:
     name: Build Worker Image
     needs: detect-changes
     if: ${{ !cancelled() && !contains(needs.detect-changes.outputs.skipped, ',worker-image,') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -168,7 +166,7 @@ jobs:
   review-dependencies:
     name: Review Dependencies
     if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -188,7 +186,7 @@ jobs:
       - build-go-windows
       - build-worker-image
       - review-dependencies
-    runs-on: ubuntu-slim
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 3
     permissions:
       contents: read

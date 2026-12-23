@@ -832,17 +832,7 @@ func TestListReportsInvalidWorkerStateDiagnostics(t *testing.T) {
 	t.Parallel()
 	engine := newFakeEngine()
 	engine.addContainer("truncated", "comp", "running")
-	var reported []error
-	options := testOptions(&memoryArtifacts{})
-	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime := newTestRuntimeWithOptions(t, engine, options)
-	defer closeRuntime(t, runtime)
-
-	workers, err := runtime.List(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	workers, reported := listReportingErrors(t, engine)
 	if len(workers) != 1 || workers[0].State != model.WorkerStarting {
 		t.Fatalf("workers = %#v, want unknown state preserved as Starting", workers)
 	}
@@ -861,22 +851,12 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 	t.Parallel()
 	rwLayerNil := cerrdefs.ErrInternal.WithMessage("RWLayer of container is unexpectedly nil")
 
-	t.Run("not found on re-inspect", func(t *testing.T) {
+	t.Run("not running on re-inspect", func(t *testing.T) {
 		t.Parallel()
 		engine := newFakeEngine()
 		engine.addContainer("gone", "idle", "running")
-		engine.failStateCopy("gone", rwLayerNil)
-		engine.containers["gone"].state = "exited"
-		var reported []error
-		options := testOptions(&memoryArtifacts{})
-		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime := newTestRuntimeWithOptions(t, engine, options)
-		defer closeRuntime(t, runtime)
-
-		workers, err := runtime.List(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		engine.exitDuringStateCopy("gone", rwLayerNil)
+		workers, reported := listReportingErrors(t, engine)
 		if len(workers) != 1 || workers[0].State != model.WorkerExited {
 			t.Fatalf("workers = %#v, want benign teardown classified as exited", workers)
 		}
@@ -891,16 +871,7 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 		engine.addContainer("gone", "idle", "running")
 		engine.failInspect("gone", cerrdefs.ErrNotFound.WithMessage("container missing"))
 		engine.failStateCopy("gone", rwLayerNil)
-		var reported []error
-		options := testOptions(&memoryArtifacts{})
-		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime := newTestRuntimeWithOptions(t, engine, options)
-		defer closeRuntime(t, runtime)
-
-		workers, err := runtime.List(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		workers, reported := listReportingErrors(t, engine)
 		if len(workers) != 1 || workers[0].State != model.WorkerExited {
 			t.Fatalf("workers = %#v, want benign teardown classified as exited", workers)
 		}
@@ -914,16 +885,7 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 		engine := newFakeEngine()
 		engine.addContainer("live", "idle", "running")
 		engine.failStateCopy("live", rwLayerNil)
-		var reported []error
-		options := testOptions(&memoryArtifacts{})
-		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime := newTestRuntimeWithOptions(t, engine, options)
-		defer closeRuntime(t, runtime)
-
-		workers, err := runtime.List(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		workers, reported := listReportingErrors(t, engine)
 		if len(workers) != 1 || workers[0].State != model.WorkerStarting {
 			t.Fatalf("workers = %#v, want unresolved read failure to stay Starting", workers)
 		}
@@ -941,17 +903,7 @@ func TestListKeepsWorkerStateWhenTheMemoryLimitCannotBeRead(t *testing.T) {
 	engine := newFakeEngine()
 	engine.addContainer("unreadable", "idle", "running")
 	engine.failInspect("unreadable", errors.New("engine refused inspect"))
-	var reported []error
-	options := testOptions(&memoryArtifacts{})
-	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime := newTestRuntimeWithOptions(t, engine, options)
-	defer closeRuntime(t, runtime)
-
-	workers, err := runtime.List(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	workers, reported := listReportingErrors(t, engine)
 	if len(workers) != 1 || workers[0].State != model.WorkerIdle || workers[0].MemoryLimitBytes != 0 {
 		t.Fatalf("workers = %#v", workers)
 	}
@@ -1311,6 +1263,20 @@ func newTestRuntimeWithOptions(t *testing.T, engine Engine, options Options) *Ru
 	return runtime
 }
 
+func listReportingErrors(t *testing.T, engine Engine) ([]model.Worker, []error) {
+	t.Helper()
+	var reported []error
+	options := testOptions(&memoryArtifacts{})
+	options.OnError = func(err error) { reported = append(reported, err) }
+	runtime := newTestRuntimeWithOptions(t, engine, options)
+	defer closeRuntime(t, runtime)
+	workers, err := runtime.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return workers, reported
+}
+
 func testStartRequest() controller.StartWorkerRequest {
 	return controller.StartWorkerRequest{
 		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
@@ -1344,6 +1310,7 @@ type fakeContainer struct {
 	created        int64
 	stateReads     int
 	stateCopyErr   error
+	exitOnCopy     bool
 	changeAfter    int
 	changeTo       string
 	exitCode       int
@@ -1532,6 +1499,9 @@ func (e *fakeEngine) CopyFromContainer(_ context.Context, id string, options cli
 	if options.SourcePath == defaultStatePath {
 		container.stateReads++
 		if container.stateCopyErr != nil {
+			if container.exitOnCopy {
+				container.state = "exited"
+			}
 			return client.CopyFromContainerResult{}, container.stateCopyErr
 		}
 		state := container.hookState
@@ -1597,6 +1567,13 @@ func (e *fakeEngine) failStateCopy(id string, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.containers[id].stateCopyErr = err
+}
+
+func (e *fakeEngine) exitDuringStateCopy(id string, err error) {
+	e.failStateCopy(id, err)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.containers[id].exitOnCopy = true
 }
 
 func (e *fakeEngine) addContainer(id, hookState, state string) {
