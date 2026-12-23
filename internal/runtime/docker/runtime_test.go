@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -130,11 +131,9 @@ func startForHostConfig(t *testing.T, profile string) *containertypes.HostConfig
 	engine := newFakeEngine()
 	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 	defer closeRuntime(t, runtime)
-	if _, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "review", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:         config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-		SeccompProfile: profile,
-	}); err != nil {
+	request := testStartRequest()
+	request.PoolID, request.SeccompProfile = "review", profile
+	if _, err := runtime.Start(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
 	host := engine.createOptions().HostConfig
@@ -217,11 +216,9 @@ func TestStartRejectsUnknownSeccompProfileBeforeCreate(t *testing.T) {
 	engine := newFakeEngine()
 	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 	defer closeRuntime(t, runtime)
-	_, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "review", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:         config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-		SeccompProfile: "unconfined",
-	})
+	request := testStartRequest()
+	request.PoolID, request.SeccompProfile = "review", "unconfined"
+	_, err := runtime.Start(context.Background(), request)
 	if err == nil || controller.RunnerStartMayBeActive(err) {
 		t.Fatalf("error = %v, want a definite pre-create failure", err)
 	}
@@ -236,10 +233,7 @@ func TestStartPullsOnlyWhenPinnedImageMissing(t *testing.T) {
 	engine.imagePresent = false
 	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 	defer closeRuntime(t, runtime)
-	_, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	_, err := runtime.Start(context.Background(), testStartRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,10 +249,7 @@ func TestStartReportsImagePullCloseFailure(t *testing.T) {
 	engine.pullCloseErr = errors.New("test image pull close failure")
 	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 	defer closeRuntime(t, runtime)
-	_, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	_, err := runtime.Start(context.Background(), testStartRequest())
 	if err == nil || !strings.Contains(err.Error(), "close pinned worker image pull") {
 		t.Fatalf("Start error = %v, want image pull close failure", err)
 	}
@@ -273,17 +264,11 @@ func TestStartBoundsHungImagePullByConfiguredTimeout(t *testing.T) {
 	engine.pullBlocksForever = true
 	options := testOptions(&memoryArtifacts{})
 	options.ImagePullTimeout = 20 * time.Millisecond
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 
 	started := time.Now()
-	_, startErr := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	_, startErr := runtime.Start(context.Background(), testStartRequest())
 	elapsed := time.Since(started)
 
 	if !errors.Is(startErr, context.DeadlineExceeded) {
@@ -309,23 +294,13 @@ func TestRuntimeEmitsBoundedWorkerLifecycleTelemetry(t *testing.T) {
 	recorder := &recordingTelemetry{}
 	options := testOptions(&memoryArtifacts{})
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	worker, err := runtime.Start(context.Background(), testStartRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := runtime.watchForTest(worker.ID)
-	engine.signalExit(worker.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := waitForWatch(ctx, watch); err != nil {
+	if err := finishWorker(runtime, engine, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	starts, finalizations := recorder.snapshot()
@@ -343,16 +318,11 @@ func TestWatchCompletionFollowsFinalizationTelemetry(t *testing.T) {
 	recorder := newBlockingFinalizationTelemetry()
 	options := testOptions(&memoryArtifacts{})
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", ResourceTier: "default",
-		JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:    config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	request := testStartRequest()
+	request.ResourceTier = "default"
+	worker, err := runtime.Start(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,23 +365,20 @@ func TestControllerShutdownClassificationAcrossPostExitPhases(t *testing.T) {
 			t.Parallel()
 			baseEngine := newFakeEngine()
 			baseEngine.addContainer("shutdown-worker", "completed", "exited")
-			entered := make(chan struct{})
-			engine := &shutdownPhaseEngine{Engine: baseEngine, phase: test.phase, entered: entered}
-			artifacts := &shutdownPhaseArtifacts{ArtifactSink: &memoryArtifacts{}, phase: test.phase, entered: entered}
+			gate := &phaseGate{phase: test.phase, entered: make(chan struct{})}
+			engine := &shutdownPhaseEngine{Engine: baseEngine, phaseGate: gate}
+			artifacts := &shutdownPhaseArtifacts{ArtifactSink: &memoryArtifacts{}, phaseGate: gate}
 			recorder := &recordingTelemetry{}
 			options := testOptions(artifacts)
 			options.Telemetry = recorder
-			runtime, err := New(engine, options)
-			if err != nil {
-				t.Fatal(err)
-			}
+			runtime := newTestRuntimeWithOptions(t, engine, options)
 			defer closeRuntime(t, runtime)
 			if _, err := runtime.List(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			watch := runtime.watchForTest("shutdown-worker")
 			baseEngine.signalExit("shutdown-worker")
-			waitForSignal(t, entered, "finalization did not reach shutdown phase")
+			waitForSignal(t, gate.entered, "finalization did not reach shutdown phase")
 			runtime.cancel()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -432,24 +399,15 @@ func TestResourceEvidenceCopyFailurePersistsFallbackWithoutBlockingDiagnostics(t
 	recorder := &recordingTelemetry{}
 	options := testOptions(sink)
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", ResourceTier: "target_override",
-		JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:    config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	request := testStartRequest()
+	request.ResourceTier = "target_override"
+	worker, err := runtime.Start(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := runtime.watchForTest(worker.ID)
-	engine.signalExit(worker.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := waitForWatch(ctx, watch); err != nil {
+	if err := finishWorker(runtime, engine, worker.ID); err != nil {
 		t.Fatalf("bounded resource fallback blocked finalization: %v", err)
 	}
 	if engine.hasContainer(worker.ID) {
@@ -462,13 +420,11 @@ func TestResourceEvidenceCopyFailurePersistsFallbackWithoutBlockingDiagnostics(t
 	gotEvents := append([]string(nil), sink.events...)
 	sink.mu.Unlock()
 	for _, event := range []string{"open-log", "diagnostics", "resources", "finalize"} {
-		if !containsCall(gotEvents, event) {
+		if !slices.Contains(gotEvents, event) {
 			t.Fatalf("artifact event %q missing from %v", event, gotEvents)
 		}
 	}
-	if resourceIndex, diagnosticIndex := slices.Index(gotEvents, "resources"), slices.Index(gotEvents, "diagnostics"); resourceIndex < 0 || diagnosticIndex < 0 || resourceIndex > diagnosticIndex {
-		t.Fatalf("resource evidence was not attempted before diagnostics: %v", gotEvents)
-	}
+	assertCallBefore(t, gotEvents, "resources", "diagnostics")
 	_, finalizations := recorder.snapshot()
 	if len(finalizations) != 1 || finalizations[0].value.ResourceTier != "target_override" || finalizations[0].value.ResourceEvidence == nil || finalizations[0].value.ResourceEvidence.Status != "unavailable" {
 		t.Fatalf("fallback telemetry = %#v", finalizations)
@@ -501,24 +457,15 @@ func TestResourceEvidenceAbsenceAndTransportFailureAreClassifiedDifferently(t *t
 			var reported []error
 			options := testOptions(sink)
 			options.OnError = func(err error) { reported = append(reported, err) }
-			runtime, err := New(engine, options)
-			if err != nil {
-				t.Fatal(err)
-			}
+			runtime := newTestRuntimeWithOptions(t, engine, options)
 			defer closeRuntime(t, runtime)
-			worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-				PoolID: "org", Name: "worker", ResourceTier: "default",
-				JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-				Limits:    config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-			})
+			request := testStartRequest()
+			request.ResourceTier = "default"
+			worker, err := runtime.Start(context.Background(), request)
 			if err != nil {
 				t.Fatal(err)
 			}
-			watch := runtime.watchForTest(worker.ID)
-			engine.signalExit(worker.ID)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if err := waitForWatch(ctx, watch); err != nil {
+			if err := finishWorker(runtime, engine, worker.ID); err != nil {
 				t.Fatalf("bounded resource fallback blocked finalization: %v", err)
 			}
 			var evidenceReports []error
@@ -558,24 +505,15 @@ func TestValidLogMarkerAvoidsPostExitArchiveFailure(t *testing.T) {
 	recorder := &recordingTelemetry{}
 	options := testOptions(sink)
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", ResourceTier: "default",
-		JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:    config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	request := testStartRequest()
+	request.ResourceTier = "default"
+	worker, err := runtime.Start(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := runtime.watchForTest(worker.ID)
-	engine.signalExit(worker.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := waitForWatch(ctx, watch); err != nil {
+	if err := finishWorker(runtime, engine, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	if engine.resourceCopyCount() != 0 {
@@ -596,9 +534,7 @@ func TestValidLogMarkerAvoidsPostExitArchiveFailure(t *testing.T) {
 	}
 	gotEvents := append([]string(nil), sink.events...)
 	sink.mu.Unlock()
-	if resourceIndex, diagnosticIndex := slices.Index(gotEvents, "resources"), slices.Index(gotEvents, "diagnostics"); resourceIndex < 0 || diagnosticIndex < 0 || resourceIndex > diagnosticIndex {
-		t.Fatalf("artifact ordering = %v", gotEvents)
-	}
+	assertCallBefore(t, gotEvents, "resources", "diagnostics")
 	_, finalizations := recorder.snapshot()
 	if len(finalizations) != 1 || telemetry.ClassifyWorkerFinalization(finalizations[0].value) != telemetry.WorkerFinalizationCompleted || !finalizations[0].value.RecordResourceEvidence {
 		t.Fatalf("marker finalization = %#v", finalizations)
@@ -611,18 +547,11 @@ func TestMissingLogMarkerUsesArchiveCompatibilityFallback(t *testing.T) {
 	sink := &memoryArtifacts{}
 	runtime := newTestRuntime(t, engine, sink)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	worker, err := runtime.Start(context.Background(), testStartRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	watch := runtime.watchForTest(worker.ID)
-	engine.signalExit(worker.ID)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := waitForWatch(ctx, watch); err != nil {
+	if err := finishWorker(runtime, engine, worker.ID); err != nil {
 		t.Fatal(err)
 	}
 	if engine.resourceCopyCount() != 1 {
@@ -653,18 +582,11 @@ func TestResourceEvidenceAndDiagnosticsPersistenceAreIndependent(t *testing.T) {
 			sink := &memoryArtifacts{resourceErr: test.resourceErr, diagnosticErr: test.diagnosticErr}
 			runtime := newTestRuntime(t, engine, sink)
 			defer closeRuntime(t, runtime)
-			worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-				PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-				Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-			})
+			worker, err := runtime.Start(context.Background(), testStartRequest())
 			if err != nil {
 				t.Fatal(err)
 			}
-			watch := runtime.watchForTest(worker.ID)
-			engine.signalExit(worker.ID)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			if err := waitForWatch(ctx, watch); err == nil || !strings.Contains(err.Error(), test.wantError) {
+			if err := finishWorker(runtime, engine, worker.ID); err == nil || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("finalization error = %v", err)
 			}
 			if !engine.hasContainer(worker.ID) {
@@ -678,9 +600,7 @@ func TestResourceEvidenceAndDiagnosticsPersistenceAreIndependent(t *testing.T) {
 			if resourceAttempts != 1 || diagnosticAttempts != 1 {
 				t.Fatalf("resource attempts=%d diagnostic attempts=%d events=%v", resourceAttempts, diagnosticAttempts, events)
 			}
-			if resourceIndex, diagnosticIndex := slices.Index(events, "resources"), slices.Index(events, "diagnostics"); resourceIndex < 0 || diagnosticIndex < 0 || resourceIndex > diagnosticIndex {
-				t.Fatalf("artifact ordering = %v", events)
-			}
+			assertCallBefore(t, events, "resources", "diagnostics")
 		})
 	}
 }
@@ -690,10 +610,8 @@ func TestStartRejectsMultilineJITAndNonLinuxEngine(t *testing.T) {
 	engine := newFakeEngine()
 	runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 	defer closeRuntime(t, runtime)
-	request := controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("line-one\nline-two"), 99),
-		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	}
+	request := testStartRequest()
+	request.JITConfig = scaleset.NewRunnerJITConfig([]byte("line-one\nline-two"), 99)
 	if _, err := runtime.Start(context.Background(), request); err == nil {
 		t.Fatal("multiline JIT configuration accepted")
 	}
@@ -722,14 +640,11 @@ func TestStartNeverForceRemovesAfterAmbiguousJITDelivery(t *testing.T) {
 			engine.attachCloseWriteErr = test.closeWriteErr
 			runtime := newTestRuntime(t, engine, &memoryArtifacts{})
 			defer closeRuntime(t, runtime)
-			_, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-				PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-				Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-			})
+			_, err := runtime.Start(context.Background(), testStartRequest())
 			if err == nil {
 				t.Fatal("expected ambiguous stream error")
 			}
-			if !engine.hasContainer("created-container") || containsCall(engine.callsSnapshot(), "remove:created-container") {
+			if !engine.hasContainer("created-container") || slices.Contains(engine.callsSnapshot(), "remove:created-container") {
 				t.Fatalf("ambiguous started container was force-removed: %v", engine.callsSnapshot())
 			}
 		})
@@ -819,10 +734,7 @@ func TestListReportsArtifactCleanupErrorsThroughOnError(t *testing.T) {
 	var reported []error
 	options := testOptions(&memoryArtifacts{adoptErr: sweepErr})
 	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime, err := New(newFakeEngine(), options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, newFakeEngine(), options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); !errors.Is(err, sweepErr) {
 		t.Fatalf("List error = %v, want the sweep error", err)
@@ -923,10 +835,7 @@ func TestListReportsInvalidWorkerStateDiagnostics(t *testing.T) {
 	var reported []error
 	options := testOptions(&memoryArtifacts{})
 	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 
 	workers, err := runtime.List(context.Background())
@@ -961,10 +870,7 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 		var reported []error
 		options := testOptions(&memoryArtifacts{})
 		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime, err := New(engine, options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		runtime := newTestRuntimeWithOptions(t, engine, options)
 		defer closeRuntime(t, runtime)
 
 		workers, err := runtime.List(context.Background())
@@ -988,10 +894,7 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 		var reported []error
 		options := testOptions(&memoryArtifacts{})
 		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime, err := New(engine, options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		runtime := newTestRuntimeWithOptions(t, engine, options)
 		defer closeRuntime(t, runtime)
 
 		workers, err := runtime.List(context.Background())
@@ -1014,10 +917,7 @@ func TestListSuppressesStateReadFailureWhenContainerIsGoneOrNotRunning(t *testin
 		var reported []error
 		options := testOptions(&memoryArtifacts{})
 		options.OnError = func(err error) { reported = append(reported, err) }
-		runtime, err := New(engine, options)
-		if err != nil {
-			t.Fatal(err)
-		}
+		runtime := newTestRuntimeWithOptions(t, engine, options)
 		defer closeRuntime(t, runtime)
 
 		workers, err := runtime.List(context.Background())
@@ -1044,10 +944,7 @@ func TestListKeepsWorkerStateWhenTheMemoryLimitCannotBeRead(t *testing.T) {
 	var reported []error
 	options := testOptions(&memoryArtifacts{})
 	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 
 	workers, err := runtime.List(context.Background())
@@ -1090,10 +987,7 @@ func TestArtifactPersistenceFailureRetainsExitedContainerAndListRetries(t *testi
 	recorder := &recordingTelemetry{}
 	options := testOptions(sink)
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1142,10 +1036,7 @@ func TestResourceEvidencePersistenceFailureRetriesMarkerWithoutDuplicateArchiveE
 	recorder := &recordingTelemetry{}
 	options := testOptions(sink)
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1199,10 +1090,7 @@ func TestWaitNotFoundIsBoundedMissingLifecycleEvidence(t *testing.T) {
 	options := testOptions(&memoryArtifacts{})
 	options.Telemetry = recorder
 	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1231,10 +1119,7 @@ func TestWaitFailureRecoversStoppedContainerExitCodeFromInspect(t *testing.T) {
 	recorder := &recordingTelemetry{}
 	options := testOptions(&memoryArtifacts{})
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1259,19 +1144,12 @@ func TestStuckLogStreamIsCanceledBeforeWatchRetry(t *testing.T) {
 	engine.addContainer("stuck-worker", "completed", "running")
 	options := testOptions(&memoryArtifacts{})
 	options.FinalizationTimeout = 10 * time.Millisecond
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	first := runtime.watchForTest("stuck-worker")
-	engine.signalExit("stuck-worker")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := waitForWatch(ctx, first); err == nil || !strings.Contains(err.Error(), "log stream did not close") {
+	if err := finishWorker(runtime, engine, "stuck-worker"); err == nil || !strings.Contains(err.Error(), "log stream did not close") {
 		t.Fatalf("first finalization error = %v", err)
 	}
 	if active, maximum := engine.logStreamCounts(); active != 0 || maximum != 1 {
@@ -1307,10 +1185,7 @@ func TestFinalizationTimeoutDefersResourceEvidenceUntilRealRetry(t *testing.T) {
 	options := testOptions(artifacts)
 	options.FinalizationTimeout = 200 * time.Millisecond
 	options.Telemetry = recorder
-	runtime, err := New(engine, options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, engine, options)
 	defer closeRuntime(t, runtime)
 	if _, err := runtime.List(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1375,13 +1250,7 @@ func TestFileArtifactSinkUsesPrivateAtomicFiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	jobs := newTestJobStore(t, filepath.Join(root, "state"))
-	sink, err := NewFileArtifactSink(filepath.Join(root, "logs"), filepath.Join(root, "diag"), jobs, testJobACL{}, ArtifactPolicy{
-		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
-		Retention: time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sink := newArtifactSinkForTest(t, root, jobs, defaultArtifactPolicy())
 	metadata := ArtifactMetadata{ContainerID: "abcdef0123456789", PoolID: "org", WorkerName: "worker/unsafe", StartedAt: time.Unix(1, 0)}
 	log, err := sink.OpenLog(context.Background(), metadata)
 	if err != nil {
@@ -1428,13 +1297,33 @@ func TestFileArtifactSinkUsesPrivateAtomicFiles(t *testing.T) {
 	}
 }
 
-func newTestRuntime(t *testing.T, engine *fakeEngine, sink ArtifactSink) *Runtime {
+func newTestRuntime(t *testing.T, engine Engine, sink ArtifactSink) *Runtime {
 	t.Helper()
-	runtime, err := New(engine, testOptions(sink))
+	return newTestRuntimeWithOptions(t, engine, testOptions(sink))
+}
+
+func newTestRuntimeWithOptions(t *testing.T, engine Engine, options Options) *Runtime {
+	t.Helper()
+	runtime, err := New(engine, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return runtime
+}
+
+func testStartRequest() controller.StartWorkerRequest {
+	return controller.StartWorkerRequest{
+		PoolID: "org", Name: "worker", JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
+		Limits: config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
+	}
+}
+
+func finishWorker(runtime *Runtime, engine *fakeEngine, id string) error {
+	watch := runtime.watchForTest(id)
+	engine.signalExit(id)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return waitForWatch(ctx, watch)
 }
 
 func testOptions(sink ArtifactSink) Options {
@@ -1534,7 +1423,7 @@ func (e *fakeEngine) ContainerList(context.Context, client.ContainerListOptions)
 	defer e.mu.Unlock()
 	items := make([]containertypes.Summary, 0, len(e.containers))
 	for _, container := range e.containers {
-		items = append(items, containertypes.Summary{ID: container.id, Labels: cloneLabels(container.labels), State: containertypes.ContainerState(container.state), Created: container.created})
+		items = append(items, containertypes.Summary{ID: container.id, Labels: maps.Clone(container.labels), State: containertypes.ContainerState(container.state), Created: container.created})
 	}
 	return client.ContainerListResult{Items: items}, nil
 }
@@ -1545,7 +1434,7 @@ func (e *fakeEngine) ContainerCreate(_ context.Context, options client.Container
 	e.created = options
 	id := "created-container"
 	e.containers[id] = &fakeContainer{
-		id: id, labels: cloneLabels(options.Config.Labels), state: "created", hookState: "idle", created: time.Now().Unix(),
+		id: id, labels: maps.Clone(options.Config.Labels), state: "created", hookState: "idle", created: time.Now().Unix(),
 		memoryLimit: options.HostConfig.Memory,
 		waitResult:  make(chan containertypes.WaitResponse, 1), waitError: make(chan error, 1),
 	}
@@ -1572,7 +1461,7 @@ func (e *fakeEngine) ContainerInspect(_ context.Context, id string, _ client.Con
 	response := containertypes.InspectResponse{
 		ID:     id,
 		State:  &containertypes.State{Running: container.state == "running", ExitCode: container.exitCode},
-		Config: &containertypes.Config{Labels: cloneLabels(container.labels)},
+		Config: &containertypes.Config{Labels: maps.Clone(container.labels)},
 	}
 	if !container.omitHostConfig {
 		response.HostConfig = &containertypes.HostConfig{
@@ -1890,10 +1779,6 @@ type testAddress string
 func (a testAddress) Network() string { return string(a) }
 func (a testAddress) String() string  { return string(a) }
 
-func containsCall(calls []string, expected string) bool {
-	return slices.Contains(calls, expected)
-}
-
 func waitForSignal(t *testing.T, signal <-chan struct{}, message string) {
 	t.Helper()
 	select {
@@ -2016,14 +1901,24 @@ func (w *signalingWriteCloser) Close() error {
 	return err
 }
 
-type shutdownPhaseEngine struct {
-	Engine
+type phaseGate struct {
 	phase   string
 	entered chan struct{}
 	once    sync.Once
 }
 
-func (e *shutdownPhaseEngine) signalEntered() { e.once.Do(func() { close(e.entered) }) }
+func (g *phaseGate) signalEntered() { g.once.Do(func() { close(g.entered) }) }
+
+func (g *phaseGate) block(ctx context.Context) error {
+	g.signalEntered()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+type shutdownPhaseEngine struct {
+	Engine
+	*phaseGate
+}
 
 func (e *shutdownPhaseEngine) ContainerLogs(ctx context.Context, id string, options client.ContainerLogsOptions) (client.ContainerLogsResult, error) {
 	if e.phase != "log" {
@@ -2039,57 +1934,44 @@ func (e *shutdownPhaseEngine) CopyFromContainer(ctx context.Context, id string, 
 	if !blocked {
 		return e.Engine.CopyFromContainer(ctx, id, options)
 	}
-	e.signalEntered()
-	<-ctx.Done()
-	return client.CopyFromContainerResult{}, ctx.Err()
+	return client.CopyFromContainerResult{}, e.block(ctx)
 }
 
 func (e *shutdownPhaseEngine) ContainerRemove(ctx context.Context, id string, options client.ContainerRemoveOptions) (client.ContainerRemoveResult, error) {
 	if e.phase != "removal" {
 		return e.Engine.ContainerRemove(ctx, id, options)
 	}
-	e.signalEntered()
-	<-ctx.Done()
-	return client.ContainerRemoveResult{}, ctx.Err()
+	return client.ContainerRemoveResult{}, e.block(ctx)
 }
 
 type shutdownPhaseArtifacts struct {
 	ArtifactSink
-	phase   string
-	entered chan struct{}
-	once    sync.Once
+	*phaseGate
 }
-
-func (s *shutdownPhaseArtifacts) signalEntered() { s.once.Do(func() { close(s.entered) }) }
 
 func (s *shutdownPhaseArtifacts) WriteDiagnostics(ctx context.Context, metadata ArtifactMetadata, source io.Reader) error {
 	if s.phase != "diagnostics-persist" {
 		return s.ArtifactSink.WriteDiagnostics(ctx, metadata, source)
 	}
-	s.signalEntered()
-	<-ctx.Done()
-	return ctx.Err()
+	return s.block(ctx)
 }
 
 func (s *shutdownPhaseArtifacts) WriteResourceEvidence(ctx context.Context, metadata ArtifactMetadata, evidence ResourceEvidence) (bool, error) {
 	if s.phase != "evidence-persist" {
 		return s.ArtifactSink.WriteResourceEvidence(ctx, metadata, evidence)
 	}
-	s.signalEntered()
-	<-ctx.Done()
-	return false, ctx.Err()
+	return false, s.block(ctx)
 }
 
 func (s *shutdownPhaseArtifacts) Finalize(ctx context.Context, metadata ArtifactMetadata) error {
 	if s.phase != "index" && s.phase != "index-with-artifact-failure" {
 		return s.ArtifactSink.Finalize(ctx, metadata)
 	}
-	s.signalEntered()
-	<-ctx.Done()
+	err := s.block(ctx)
 	if s.phase == "index-with-artifact-failure" {
-		return errors.Join(ctx.Err(), errors.New("durable index failed"))
+		return errors.Join(err, errors.New("durable index failed"))
 	}
-	return ctx.Err()
+	return err
 }
 
 type contextBlockingReadCloser struct {
@@ -2187,7 +2069,7 @@ type testJobACL struct{}
 func (testJobACL) Harden(string) error { return nil }
 func (testJobACL) Verify(string) error { return nil }
 
-func newTestJobStore(t *testing.T, directory string) jobindex.Store {
+func newTestJobStore(t testing.TB, directory string) jobindex.Store {
 	t.Helper()
 	store, err := jobindex.NewFileStore(directory, &testJobLocker{}, testJobACL{})
 	if err != nil {
@@ -2209,25 +2091,9 @@ func tarFile(name string, content []byte) []byte {
 	return buffer.Bytes()
 }
 
-func cloneLabels(labels map[string]string) map[string]string {
-	copy := make(map[string]string, len(labels))
-	for key, value := range labels {
-		copy[key] = value
-	}
-	return copy
-}
-
 func assertCallBefore(t *testing.T, calls []string, first, second string) {
 	t.Helper()
-	firstIndex, secondIndex := -1, -1
-	for index, call := range calls {
-		if call == first && firstIndex < 0 {
-			firstIndex = index
-		}
-		if call == second && secondIndex < 0 {
-			secondIndex = index
-		}
-	}
+	firstIndex, secondIndex := slices.Index(calls, first), slices.Index(calls, second)
 	if firstIndex < 0 || secondIndex < 0 || firstIndex > secondIndex {
 		t.Fatalf("calls = %v; want %q before %q", calls, first, second)
 	}
@@ -2293,16 +2159,11 @@ func TestDiagnosticsCaptureDoesNotInspectWhileArchiveStreamIsOpen(t *testing.T) 
 	t.Parallel()
 	engine := &archiveLockEngine{fakeEngine: newFakeEngine()}
 	sink := &memoryArtifacts{}
-	runtime, err := New(engine, testOptions(sink))
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntime(t, engine, sink)
 	defer closeRuntime(t, runtime)
-	worker, err := runtime.Start(context.Background(), controller.StartWorkerRequest{
-		PoolID: "org", Name: "worker", ResourceTier: "target_override",
-		JITConfig: scaleset.NewRunnerJITConfig([]byte("jit"), 99),
-		Limits:    config.Worker{CPUs: 1, Memory: 1 << 30, MemorySwap: 1 << 30, PIDs: 128},
-	})
+	request := testStartRequest()
+	request.ResourceTier = "target_override"
+	worker, err := runtime.Start(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2355,10 +2216,7 @@ func TestListSuppressesOnErrorWhenCallerContextCanceled(t *testing.T) {
 	var reported []error
 	options := testOptions(&memoryArtifacts{adoptErr: context.Canceled})
 	options.OnError = func(err error) { reported = append(reported, err) }
-	runtime, err := New(newFakeEngine(), options)
-	if err != nil {
-		t.Fatal(err)
-	}
+	runtime := newTestRuntimeWithOptions(t, newFakeEngine(), options)
 	defer closeRuntime(t, runtime)
 
 	ctx, cancel := context.WithCancel(context.Background())

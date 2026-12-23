@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,10 +14,7 @@ import (
 	"github.com/melodic-software/ci-runner/internal/state"
 )
 
-type recordingACL struct {
-	mu    sync.Mutex
-	paths []string
-}
+type noopACL struct{}
 
 type unlockErrorLocker struct{ err error }
 
@@ -27,9 +23,6 @@ type lockFailureLocker struct{ err error }
 func (l lockFailureLocker) Lock(ctx context.Context) (func() error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if l.err == nil {
-		l.err = errors.New("state lock unavailable")
 	}
 	return nil, l.err
 }
@@ -41,25 +34,46 @@ func (l unlockErrorLocker) Lock(ctx context.Context) (func() error, error) {
 	return func() error { return l.err }, nil
 }
 
-func (a *recordingACL) Harden(path string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.paths = append(a.paths, path)
-	return nil
-}
+func (noopACL) Harden(string) error { return nil }
 
 func newTestStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	return newTestStoreWithACL(t, noopACL{})
+}
+
+func newTestStoreWithACL(t *testing.T, acl AccessController) (*Store, string) {
 	t.Helper()
 	directory := filepath.Join(t.TempDir(), "state")
 	locker, err := NewPlatformLocker(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := New(directory, locker, &recordingACL{})
+	store, err := New(directory, locker, acl)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return store, directory
+}
+
+func seedStateFile(t *testing.T, directory, name string, contents []byte) string {
+	t.Helper()
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(directory, name)
+	if err := os.WriteFile(path, contents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func corruptEvidence(t *testing.T, directory string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
 }
 
 func TestStoreRoundTripsDesiredAndObserved(t *testing.T) {
@@ -269,17 +283,12 @@ func TestLoadObservedTransientFailuresAreNotCorrupt(t *testing.T) {
 		t.Parallel()
 		directory := filepath.Join(t.TempDir(), "state")
 		lockErr := errors.New("sharing violation")
-		store, err := New(directory, lockFailureLocker{err: lockErr}, &recordingACL{})
+		store, err := New(directory, lockFailureLocker{err: lockErr}, noopACL{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		contents := []byte(`{"schemaVersion":1,"phase":"ready","heartbeatAt":"2026-07-30T01:02:03Z"}` + "\n")
-		if err := os.WriteFile(filepath.Join(directory, observedFilename), contents, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		seedStateFile(t, directory, observedFilename, contents)
 		_, err = store.LoadObserved(context.Background())
 		if err == nil {
 			t.Fatal("LoadObserved succeeded despite lock failure")
@@ -417,7 +426,7 @@ func TestStoreNeverLeavesTemporaryStateFiles(t *testing.T) {
 func TestStorePropagatesUnlockFailures(t *testing.T) {
 	unlockErr := errors.New("native mutex release failed")
 	directory := filepath.Join(t.TempDir(), "state")
-	store, err := New(directory, unlockErrorLocker{err: unlockErr}, &recordingACL{})
+	store, err := New(directory, unlockErrorLocker{err: unlockErr}, noopACL{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,14 +445,8 @@ func TestStorePropagatesUnlockFailures(t *testing.T) {
 
 func TestQuarantineObservedPreservesExactEvidenceUntilAtomicRecovery(t *testing.T) {
 	store, directory := newTestStore(t)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	corrupt := []byte(`{"schemaVersion":1,"phase":`)
-	source := filepath.Join(directory, observedFilename)
-	if err := os.WriteFile(source, corrupt, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	source := seedStateFile(t, directory, observedFilename, corrupt)
 	if err := store.QuarantineObserved(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -451,9 +454,9 @@ func TestQuarantineObservedPreservesExactEvidenceUntilAtomicRecovery(t *testing.
 	if err != nil || string(stillCorrupt) != string(corrupt) {
 		t.Fatalf("source changed before recovery: bytes=%q err=%v", stillCorrupt, err)
 	}
-	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("quarantine matches=%v err=%v", matches, err)
+	matches := corruptEvidence(t, directory)
+	if len(matches) != 1 {
+		t.Fatalf("quarantine matches=%v", matches)
 	}
 	evidence, err := os.ReadFile(matches[0])
 	if err != nil || string(evidence) != string(corrupt) {
@@ -474,12 +477,7 @@ func TestQuarantineObservedPreservesExactEvidenceUntilAtomicRecovery(t *testing.
 
 func TestQuarantineObservedKeepsOnlyTheFiveNewestEvidenceFiles(t *testing.T) {
 	store, directory := newTestStore(t)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(`{"phase":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedStateFile(t, directory, observedFilename, []byte(`{"phase":`))
 	older := []string{
 		"observed.corrupt-20200101T000000.000000000Z-0.json",
 		"observed.corrupt-20200102T000000.000000000Z-2.json",
@@ -520,21 +518,15 @@ func TestQuarantineObservedKeepsOnlyTheFiveNewestEvidenceFiles(t *testing.T) {
 
 func TestQuarantineObservedLinksUnchangedCorruptionOnce(t *testing.T) {
 	store, directory := newTestStore(t)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	source := filepath.Join(directory, observedFilename)
-	if err := os.WriteFile(source, []byte(`{"phase":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	source := seedStateFile(t, directory, observedFilename, []byte(`{"phase":`))
 	for range 3 {
 		if err := store.QuarantineObserved(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("three quarantines of one unchanged corrupt file must keep one evidence link, matches=%v err=%v", matches, err)
+	matches := corruptEvidence(t, directory)
+	if len(matches) != 1 {
+		t.Fatalf("three quarantines of one unchanged corrupt file must keep one evidence link, matches=%v", matches)
 	}
 
 	if err := os.Remove(source); err != nil {
@@ -546,9 +538,9 @@ func TestQuarantineObservedLinksUnchangedCorruptionOnce(t *testing.T) {
 	if err := store.QuarantineObserved(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	matches, err = filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
-	if err != nil || len(matches) != 2 {
-		t.Fatalf("a distinct corruption must get its own evidence link, matches=%v err=%v", matches, err)
+	matches = corruptEvidence(t, directory)
+	if len(matches) != 2 {
+		t.Fatalf("a distinct corruption must get its own evidence link, matches=%v", matches)
 	}
 }
 
@@ -565,29 +557,16 @@ func (a *failFirstHardenACL) Harden(path string) error {
 }
 
 func TestQuarantineObservedHardensAReusedLinkAfterAFailedAttempt(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "state")
-	locker, err := NewPlatformLocker(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
 	acl := &failFirstHardenACL{}
-	store, err := New(directory, locker, acl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(`{"phase":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	store, directory := newTestStoreWithACL(t, acl)
+	seedStateFile(t, directory, observedFilename, []byte(`{"phase":`))
 
 	if err := store.QuarantineObserved(context.Background()); err == nil {
 		t.Fatal("a quarantine whose evidence could not be secured must fail")
 	}
-	matches, err := filepath.Glob(filepath.Join(directory, "observed.corrupt-*.json"))
-	if err != nil || len(matches) != 1 {
-		t.Fatalf("the failed attempt should leave its evidence link behind, matches=%v err=%v", matches, err)
+	matches := corruptEvidence(t, directory)
+	if len(matches) != 1 {
+		t.Fatalf("the failed attempt should leave its evidence link behind, matches=%v", matches)
 	}
 
 	if err := store.QuarantineObserved(context.Background()); err != nil {
@@ -600,12 +579,7 @@ func TestQuarantineObservedHardensAReusedLinkAfterAFailedAttempt(t *testing.T) {
 
 func TestQuarantineObservedNeverPrunesTheEvidenceItJustCreated(t *testing.T) {
 	store, directory := newTestStore(t)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(directory, observedFilename), []byte(`{"phase":`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedStateFile(t, directory, observedFilename, []byte(`{"phase":`))
 	future := []string{
 		"observed.corrupt-20990101T000000.000000000Z-0.json",
 		"observed.corrupt-20990102T000000.000000000Z-0.json",

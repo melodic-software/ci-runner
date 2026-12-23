@@ -80,14 +80,8 @@ func BenchmarkArtifactRetentionSweep(b *testing.B) {
 					MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
 					Retention: 24 * time.Hour, TotalCapBytes: 1 << 40, CleanupEvery: 24 * time.Hour,
 				}
-				store, err := jobindex.NewFileStore(filepath.Join(root, "state"), &testJobLocker{}, testJobACL{})
-				if err != nil {
-					b.Fatal(err)
-				}
-				sink, err := NewFileArtifactSink(filepath.Join(root, "logs"), filepath.Join(root, "diag"), store, testJobACL{}, policy)
-				if err != nil {
-					b.Fatal(err)
-				}
+				store := newTestJobStore(b, filepath.Join(root, "state"))
+				sink := newArtifactSinkForTest(b, root, store, policy)
 				seedArtifactSweep(b, artifactSweepSeed{
 					root: root, records: 3200, expired: scenario.expired, padding: 12000, retention: policy.Retention,
 				})
