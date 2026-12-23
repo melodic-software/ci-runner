@@ -363,21 +363,27 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 // publicKeyFingerprint matches GitHub's App-key fingerprint, Base64 of the SHA-256 of the DER public key:
 // https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps#verifying-private-keys
 func publicKeyFingerprint(key *rsa.PublicKey) (string, error) {
-	der, err := x509.MarshalPKIXPublicKey(key)
+	sum, err := publicKeyDigest(key)
 	if err != nil {
-		return "", fmt.Errorf("marshal RSA public key: %w", err)
+		return "", err
 	}
-	sum := sha256.Sum256(der)
 	return base64.StdEncoding.EncodeToString(sum[:]), nil
 }
 
 func legacyPublicKeyFingerprint(key *rsa.PublicKey) (string, error) {
+	sum, err := publicKeyDigest(key)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func publicKeyDigest(key *rsa.PublicKey) ([sha256.Size]byte, error) {
 	der, err := x509.MarshalPKIXPublicKey(key)
 	if err != nil {
-		return "", fmt.Errorf("marshal RSA public key: %w", err)
+		return [sha256.Size]byte{}, fmt.Errorf("marshal RSA public key: %w", err)
 	}
-	sum := sha256.Sum256(der)
-	return hex.EncodeToString(sum[:]), nil
+	return sha256.Sum256(der), nil
 }
 
 func requireJSONEOF(decoder *json.Decoder) error {
@@ -415,12 +421,15 @@ func writeExclusiveWith(path string, value []byte, openFile openExclusiveFile, r
 		}
 		return fmt.Errorf("create protected secret: %w", err)
 	}
+	removeIncomplete := func() error {
+		if err := removeFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	cleanupFailure := func(cause error) error {
 		closeErr := file.Close()
-		removeErr := removeFile(path)
-		if errors.Is(removeErr, os.ErrNotExist) {
-			removeErr = nil
-		}
+		removeErr := removeIncomplete()
 		if removeErr != nil {
 			return fmt.Errorf("%w; cleanup of incomplete protected destination %q failed (close: %v; remove: %v); manual cleanup required", cause, path, closeErr, removeErr)
 		}
@@ -438,11 +447,7 @@ func writeExclusiveWith(path string, value []byte, openFile openExclusiveFile, r
 		return cleanupFailure(fmt.Errorf("flush protected secret: %w", err))
 	}
 	if err := file.Close(); err != nil {
-		removeErr := removeFile(path)
-		if errors.Is(removeErr, os.ErrNotExist) {
-			removeErr = nil
-		}
-		if removeErr != nil {
+		if removeErr := removeIncomplete(); removeErr != nil {
 			return fmt.Errorf("close protected secret: %w; cleanup of incomplete protected destination %q failed: %v; manual cleanup required", err, path, removeErr)
 		}
 		return fmt.Errorf("close protected secret: %w; incomplete protected destination removed", err)
@@ -451,9 +456,7 @@ func writeExclusiveWith(path string, value []byte, openFile openExclusiveFile, r
 }
 
 func zero(value []byte) {
-	for index := range value {
-		value[index] = 0
-	}
+	clear(value)
 }
 
 func clearRSAPrivateKey(key *rsa.PrivateKey) {
@@ -479,10 +482,7 @@ func clearBigInt(value *big.Int) {
 	if value == nil {
 		return
 	}
-	bits := value.Bits()
-	for index := range bits {
-		bits[index] = 0
-	}
+	clear(value.Bits())
 }
 
 var _ scaleset.SecretStore = Store{}
