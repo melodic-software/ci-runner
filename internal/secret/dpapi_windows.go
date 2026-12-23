@@ -70,9 +70,7 @@ func copyAndFreeWith(value windows.DataBlob, clearBeforeFree bool, free func(uin
 		unmanaged := unsafe.Slice(value.Data, int(value.Size))
 		copy(result, unmanaged)
 		if clearBeforeFree {
-			for index := range unmanaged {
-				unmanaged[index] = 0
-			}
+			clear(unmanaged)
 		}
 	}
 	if err := free(uintptr(unsafe.Pointer(value.Data))); err != nil {

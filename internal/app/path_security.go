@@ -19,11 +19,7 @@ func ensureNoReparsePointsUsing(path string, inspect func(string, os.FileInfo) (
 	}
 	volume := filepath.VolumeName(clean)
 	remainder := strings.TrimPrefix(clean, volume)
-	remainder = strings.TrimLeft(remainder, `\/`)
 	current := volume + string(filepath.Separator)
-	if volume == "" {
-		current = string(filepath.Separator)
-	}
 	for _, component := range strings.FieldsFunc(remainder, func(value rune) bool { return value == '\\' || value == '/' }) {
 		current = filepath.Join(current, component)
 		info, err := os.Lstat(current)

@@ -106,7 +106,7 @@ func (s *windowsPrivateKeySource) CommitRemoval() error {
 	); err != nil {
 		return fmt.Errorf("mark opened source handle for deletion: %w", err)
 	}
-	if err := s.close(); err != nil {
+	if err := s.Close(); err != nil {
 		return fmt.Errorf("close source handle after marking it for deletion: %w", err)
 	}
 	if _, err := os.Lstat(s.path); err == nil {
@@ -118,10 +118,6 @@ func (s *windowsPrivateKeySource) CommitRemoval() error {
 }
 
 func (s *windowsPrivateKeySource) Close() error {
-	return s.close()
-}
-
-func (s *windowsPrivateKeySource) close() error {
 	if s.file == nil {
 		return nil
 	}
