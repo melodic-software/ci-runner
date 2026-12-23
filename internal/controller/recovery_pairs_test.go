@@ -47,7 +47,7 @@ func TestRecoveryInputPairs(t *testing.T) {
 					ctx := t.Context()
 					h.controller.backoff.MaxAttempts = 1
 					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: assigned}
-					fault := &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
+					fault := lostPoll()
 					client := &lostListenerResult{Client: h.scaleSets, fault: fault}
 					if tc.lostWrites {
 						h.controller.deps.State = &interruptedObservation{StateStore: h.store, fault: fault, closing: true, permanent: true}
