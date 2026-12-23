@@ -220,27 +220,31 @@ func InventoryLocalArtifacts(ctx context.Context, controllerVersion, hostID stri
 	if err != nil {
 		return nil, fmt.Errorf("create Docker client: %w", err)
 	}
-	info, infoErr := apiClient.Info(ctx, client.InfoOptions{})
-	if infoErr != nil {
-		return nil, errors.Join(fmt.Errorf("inspect local Docker Engine: %w", infoErr), apiClient.Close())
-	}
-	if err := validateEngineInfo(info.Info.OSType, info.Info.Architecture); err != nil {
-		return nil, errors.Join(err, apiClient.Close())
-	}
-	filters := make(client.Filters).Add("label", managedLabel+"=true", hostLabel+"="+hostID)
-	result, listErr := apiClient.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	items, listErr := listManagedContainers(ctx, apiClient, hostID)
 	closeErr := apiClient.Close()
 	if listErr != nil {
-		return nil, errors.Join(fmt.Errorf("list managed worker containers: %w", listErr), closeErr)
+		return nil, errors.Join(listErr, closeErr)
 	}
 	if closeErr != nil {
 		return nil, fmt.Errorf("close local Docker Engine client: %w", closeErr)
 	}
-	artifacts := make([]ArtifactMetadata, 0, len(result.Items))
-	for _, item := range result.Items {
+	artifacts := make([]ArtifactMetadata, 0, len(items))
+	for _, item := range items {
 		artifacts = append(artifacts, metadataFromLabels(item.ID, item.Labels))
 	}
 	return artifacts, nil
+}
+
+func listManagedContainers(ctx context.Context, engine Engine, hostID string) ([]containertypes.Summary, error) {
+	if err := validateEngine(ctx, engine); err != nil {
+		return nil, err
+	}
+	filters := make(client.Filters).Add("label", managedLabel+"=true", hostLabel+"="+hostID)
+	result, err := engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
+	if err != nil {
+		return nil, fmt.Errorf("list managed worker containers: %w", err)
+	}
+	return result.Items, nil
 }
 
 func newLocalClient(controllerVersion string) (*client.Client, error) {
@@ -259,18 +263,14 @@ func (r *Runtime) Close() error {
 var _ controller.WorkerInventoryLister = (*Runtime)(nil)
 
 func (r *Runtime) listContainers(ctx context.Context) ([]model.Worker, []ArtifactMetadata, error) {
-	if err := r.validateEngine(ctx); err != nil {
+	items, err := listManagedContainers(ctx, r.engine, r.opts.HostID)
+	if err != nil {
 		return nil, nil, err
 	}
-	filters := make(client.Filters).Add("label", managedLabel+"=true", hostLabel+"="+r.opts.HostID)
-	result, err := r.engine.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: filters})
-	if err != nil {
-		return nil, nil, fmt.Errorf("list managed worker containers: %w", err)
-	}
-	workers := make([]model.Worker, 0, len(result.Items))
-	adopted := make([]ArtifactMetadata, 0, len(result.Items))
-	present := make(map[string]struct{}, len(result.Items))
-	for _, item := range result.Items {
+	workers := make([]model.Worker, 0, len(items))
+	adopted := make([]ArtifactMetadata, 0, len(items))
+	present := make(map[string]struct{}, len(items))
+	for _, item := range items {
 		present[item.ID] = struct{}{}
 		worker, inspectErr := r.workerFromContainer(ctx, item.ID, item.Labels, string(item.State), item.Created)
 		if inspectErr != nil {
@@ -320,7 +320,7 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	if err := validateLimits(request); err != nil {
 		return model.Worker{}, safeWorkerStartError(err)
 	}
-	if err := r.validateEngine(ctx); err != nil {
+	if err := validateEngine(ctx, r.engine); err != nil {
 		return model.Worker{}, safeWorkerStartError(err)
 	}
 	if err := r.ensureImage(ctx); err != nil {
@@ -387,16 +387,10 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 		_, _ = r.engine.ContainerRemove(ctx, created.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 		return model.Worker{}, safeWorkerStartError(fmt.Errorf("attach JIT configuration stream: %w", err))
 	}
-	attachedClosed := false
-	defer func() {
-		if !attachedClosed {
-			attached.Close()
-		}
-	}()
+	defer attached.Close()
 	wait := r.engine.ContainerWait(r.ctx, created.ID, client.ContainerWaitOptions{Condition: containertypes.WaitConditionNextExit})
 	if _, err := r.engine.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		attached.Close()
-		attachedClosed = true
 		r.cacheMemoryLimit(created.ID, int64(request.Limits.Memory))
 		r.ensureWatch(created.ID, &wait)
 		return model.Worker{}, &controller.WorkerStartError{Err: fmt.Errorf("start worker container: %w", err), RunnerMayBeActive: true}
@@ -404,17 +398,11 @@ func (r *Runtime) Start(ctx context.Context, request controller.StartWorkerReque
 	r.cacheMemoryLimit(created.ID, int64(request.Limits.Memory))
 	r.ensureWatch(created.ID, &wait)
 	if err := writeJITConfiguration(attached.Conn, jit); err != nil {
-		attached.Close()
-		attachedClosed = true
 		return model.Worker{}, &controller.WorkerStartError{Err: err, RunnerMayBeActive: true}
 	}
 	if err := attached.CloseWrite(); err != nil {
-		attached.Close()
-		attachedClosed = true
 		return model.Worker{}, &controller.WorkerStartError{Err: fmt.Errorf("close JIT configuration stream: %w", err), RunnerMayBeActive: true}
 	}
-	attached.Close()
-	attachedClosed = true
 	return model.Worker{ID: created.ID, AdapterID: created.ID, PoolID: request.PoolID, Name: request.Name, RunnerID: runnerID, State: model.WorkerStarting, StartedAt: startedAt, MemoryLimitBytes: int64(request.Limits.Memory)}, nil
 }
 
@@ -429,8 +417,8 @@ func workerSecurityOpt(profile string) ([]string, error) {
 	return []string{"seccomp=" + string(encoded)}, nil
 }
 
-func (r *Runtime) validateEngine(ctx context.Context) error {
-	result, err := r.engine.Info(ctx, client.InfoOptions{})
+func validateEngine(ctx context.Context, engine Engine) error {
+	result, err := engine.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return fmt.Errorf("inspect local Docker Engine: %w", err)
 	}
@@ -711,6 +699,10 @@ func (r *Runtime) ensureWatch(id string, existing *client.ContainerWaitResult) *
 
 func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *containerWatch) {
 	defer r.wg.Done()
+	fail := func(err error) {
+		r.opts.OnError(err)
+		watch.err = errors.Join(watch.err, err)
+	}
 	telemetryStartedAt := time.Now()
 	telemetryMetadata := r.metadata(r.ctx, id)
 	finalization := telemetry.WorkerFinalization{ResourceTier: telemetryMetadata.ResourceTier}
@@ -788,36 +780,31 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 		cancelLogs()
 		markerEvidence = result.evidence
 		if result.err != nil {
-			r.opts.OnError(result.err)
-			watch.err = errors.Join(watch.err, result.err)
+			fail(result.err)
 		}
 	case <-finalizeCtx.Done():
 		err := errors.New("worker log stream did not close before finalization timeout")
 		if shutdownErr := r.ctx.Err(); shutdownErr != nil {
 			err = fmt.Errorf("worker log stream canceled by controller shutdown: %w", shutdownErr)
 		}
-		r.opts.OnError(err)
-		watch.err = errors.Join(watch.err, err)
+		fail(err)
 		cancelLogs()
 		result := <-logDone
 		markerEvidence = result.evidence
 		if result.err != nil {
 			shutdownErr := r.ctx.Err()
 			if shutdownErr == nil || !errorCausedOnlyBy(result.err, shutdownErr) {
-				r.opts.OnError(result.err)
-				watch.err = errors.Join(watch.err, result.err)
+				fail(result.err)
 			}
 		}
 	}
 	metadata := r.metadata(finalizeCtx, id)
 	evidence, evidenceRecorded, evidenceErr := r.captureResourceEvidence(finalizeCtx, id, metadata, markerEvidence)
 	if evidenceErr != nil {
-		r.opts.OnError(evidenceErr)
-		watch.err = errors.Join(watch.err, evidenceErr)
+		fail(evidenceErr)
 	}
 	if err := r.captureDiagnostics(finalizeCtx, id, metadata); err != nil {
-		r.opts.OnError(err)
-		watch.err = errors.Join(watch.err, err)
+		fail(err)
 	}
 	finalization.ResourceTier = metadata.ResourceTier
 	finalization.RecordResourceEvidence = evidenceRecorded
@@ -847,8 +834,7 @@ func (r *Runtime) finalize(id string, wait *client.ContainerWaitResult, watch *c
 	}
 	if _, err := r.engine.ContainerRemove(finalizeCtx, id, client.ContainerRemoveOptions{RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		err = fmt.Errorf("remove completed worker container: %w", err)
-		r.opts.OnError(err)
-		watch.err = errors.Join(watch.err, err)
+		fail(err)
 	} else {
 		r.forgetContainerCache(id)
 	}
@@ -918,17 +904,12 @@ func (r *Runtime) captureResourceEvidence(ctx context.Context, id string, metada
 				r.opts.OnError(fmt.Errorf("copy terminal worker resource evidence; preserving bounded fallback: %w", err))
 			}
 		} else {
-			content, extractErr := readSingleRegularArchive(result.Content, maximumResourceEvidenceBytes)
-			closeErr := result.Content.Close()
-			if err := errors.Join(extractErr, closeErr); err != nil {
-				r.opts.OnError(fmt.Errorf("extract terminal worker resource evidence; preserving bounded fallback: %w", err))
-				evidence = fallbackResourceEvidence("invalid", "invalid-evidence")
-			} else if parsed, parseErr := ParseResourceEvidence(strings.NewReader(string(content))); parseErr != nil {
-				r.opts.OnError(fmt.Errorf("validate terminal worker resource evidence; preserving bounded fallback: %w", parseErr))
-				evidence = fallbackResourceEvidence("invalid", "invalid-evidence")
-			} else {
-				evidence = parsed
+			parsed, decodeErr := decodeResourceEvidenceArchive(result.Content)
+			if decodeErr != nil {
+				r.opts.OnError(decodeErr)
+				parsed = fallbackResourceEvidence("invalid", "invalid-evidence")
 			}
+			evidence = parsed
 		}
 	}
 	if err := ctx.Err(); err != nil && evidence.Source == resourceEvidenceSourceHost {
@@ -939,6 +920,18 @@ func (r *Runtime) captureResourceEvidence(ctx context.Context, id string, metada
 		return evidence, false, fmt.Errorf("persist terminal worker resource evidence: %w", err)
 	}
 	return evidence, recorded, nil
+}
+
+func decodeResourceEvidenceArchive(archive io.ReadCloser) (ResourceEvidence, error) {
+	content, extractErr := readSingleRegularArchive(archive, maximumResourceEvidenceBytes)
+	if err := errors.Join(extractErr, archive.Close()); err != nil {
+		return ResourceEvidence{}, fmt.Errorf("extract terminal worker resource evidence; preserving bounded fallback: %w", err)
+	}
+	evidence, err := ParseResourceEvidence(bytes.NewReader(content))
+	if err != nil {
+		return ResourceEvidence{}, fmt.Errorf("validate terminal worker resource evidence; preserving bounded fallback: %w", err)
+	}
+	return evidence, nil
 }
 
 func readSingleRegularArchive(source io.Reader, maximum int64) ([]byte, error) {
