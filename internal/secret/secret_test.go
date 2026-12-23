@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -53,25 +55,13 @@ type fakeACL struct {
 type testPrivateKeySource struct {
 	*bytes.Reader
 	commit func() error
-	close  func() error
 }
 
-func (s *testPrivateKeySource) CommitRemoval() error {
-	if s.commit == nil {
-		return nil
-	}
-	return s.commit()
-}
+func (s *testPrivateKeySource) CommitRemoval() error { return s.commit() }
 
-func (s *testPrivateKeySource) Close() error {
-	if s.close == nil {
-		return nil
-	}
-	return s.close()
-}
+func (*testPrivateKeySource) Close() error { return nil }
 
-func testSourceOpener(t *testing.T, expectedPath string, commit func(string) error) func(string) (privateKeySource, error) {
-	t.Helper()
+func testSourceOpener(expectedPath string, commit func(string) error) func(string) (privateKeySource, error) {
 	return func(path string) (privateKeySource, error) {
 		if path != expectedPath {
 			return nil, fmt.Errorf("source path = %q, want %q", path, expectedPath)
@@ -99,11 +89,35 @@ func (f *fakeACL) Harden(path string) error {
 	return nil
 }
 
-func TestImporterAcceptsPKCS1AndPKCS8WithoutPersistingPlaintext(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+var generateTestKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
+func testKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := generateTestKey()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return key
+}
+
+func importPaths(t *testing.T) (source, destination string) {
+	t.Helper()
+	directory := t.TempDir()
+	return filepath.Join(directory, "input.pem"), filepath.Join(directory, "secrets", "organization-host.dpapi")
+}
+
+func testImporter() Importer {
+	return Importer{
+		Protector: reversibleProtector{},
+		BitLocker: fakeBitLocker{},
+		ACL:       &fakeACL{},
+	}
+}
+
+func TestImporterAcceptsPKCS1AndPKCS8WithoutPersistingPlaintext(t *testing.T) {
+	key := testKey(t)
 	tests := map[string][]byte{
 		"pkcs1": pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
 	}
@@ -115,28 +129,23 @@ func TestImporterAcceptsPKCS1AndPKCS8WithoutPersistingPlaintext(t *testing.T) {
 
 	for name, keyPEM := range tests {
 		t.Run(name, func(t *testing.T) {
-			directory := t.TempDir()
-			source := filepath.Join(directory, "input.pem")
+			source, destination := importPaths(t)
 			if err := os.WriteFile(source, keyPEM, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			destinationDirectory := filepath.Join(directory, "secrets")
-			destination := filepath.Join(destinationDirectory, "organization-host.dpapi")
+			destinationDirectory := filepath.Dir(destination)
 			events := make([]string, 0, 3)
 			acl := &fakeACL{harden: func(path string) error {
 				events = append(events, "harden:"+path)
 				return nil
 			}}
-			importer := Importer{
-				Protector: reversibleProtector{},
-				BitLocker: fakeBitLocker{},
-				ACL:       acl,
-				Now:       func() time.Time { return time.Date(2026, 7, 9, 1, 2, 3, 0, time.UTC) },
-				openSource: testSourceOpener(t, source, func(path string) error {
-					events = append(events, "remove:"+path)
-					return os.Remove(path)
-				}),
-			}
+			importer := testImporter()
+			importer.ACL = acl
+			importer.Now = func() time.Time { return time.Date(2026, 7, 9, 1, 2, 3, 0, time.UTC) }
+			importer.openSource = testSourceOpener(source, func(path string) error {
+				events = append(events, "remove:"+path)
+				return os.Remove(path)
+			})
 			result, err := importer.Import(context.Background(), source, destination)
 			if err != nil {
 				t.Fatalf("Import: %v", err)
@@ -174,7 +183,7 @@ func TestImporterAcceptsPKCS1AndPKCS8WithoutPersistingPlaintext(t *testing.T) {
 				"harden:" + destination,
 				"remove:" + source,
 			}
-			if strings.Join(events, "\n") != strings.Join(wantEvents, "\n") {
+			if !slices.Equal(events, wantEvents) {
 				t.Fatalf("import transaction order = %#v, want %#v", events, wantEvents)
 			}
 			material, err := store.PrivateKey(context.Background(), "organization-host")
@@ -198,18 +207,13 @@ func TestImporterAcceptsPKCS1AndPKCS8WithoutPersistingPlaintext(t *testing.T) {
 }
 
 func TestImporterSourceRemovalFailurePreservesProtectedDestinationForManualCleanup(t *testing.T) {
-	directory := t.TempDir()
-	source := filepath.Join(directory, "input.pem")
+	source, destination := importPaths(t)
 	wantSource := writeTestPrivateKey(t, source)
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
 	removeErr := errors.New("source is still open")
 
-	_, err := (Importer{
-		Protector:  reversibleProtector{},
-		BitLocker:  fakeBitLocker{},
-		ACL:        &fakeACL{},
-		openSource: testSourceOpener(t, source, func(string) error { return removeErr }),
-	}).Import(context.Background(), source, destination)
+	importer := testImporter()
+	importer.openSource = testSourceOpener(source, func(string) error { return removeErr })
+	_, err := importer.Import(context.Background(), source, destination)
 	if !errors.Is(err, removeErr) || !strings.Contains(err.Error(), "protected destination") || !strings.Contains(err.Error(), "retained") || !strings.Contains(err.Error(), "manual cleanup required") {
 		t.Fatalf("expected source-removal failure with retained destination, got %v", err)
 	}
@@ -231,30 +235,25 @@ func TestImporterNeverDeletesReplacementWhenSourceIdentityBecomesAmbiguous(t *te
 		{name: "pathname missing", replacement: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			directory := t.TempDir()
-			source := filepath.Join(directory, "input.pem")
+			source, destination := importPaths(t)
 			original := writeTestPrivateKey(t, source)
-			moved := filepath.Join(directory, "original-moved.pem")
-			destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
+			moved := filepath.Join(filepath.Dir(source), "original-moved.pem")
 			replacement := []byte("replacement must never be deleted")
 			identityErr := errors.New("source pathname identity changed")
 
-			_, err := (Importer{
-				Protector: reversibleProtector{},
-				BitLocker: fakeBitLocker{},
-				ACL:       &fakeACL{},
-				openSource: testSourceOpener(t, source, func(string) error {
-					if err := os.Rename(source, moved); err != nil {
+			importer := testImporter()
+			importer.openSource = testSourceOpener(source, func(string) error {
+				if err := os.Rename(source, moved); err != nil {
+					return err
+				}
+				if test.replacement {
+					if err := os.WriteFile(source, replacement, 0o600); err != nil {
 						return err
 					}
-					if test.replacement {
-						if err := os.WriteFile(source, replacement, 0o600); err != nil {
-							return err
-						}
-					}
-					return identityErr
-				}),
-			}).Import(context.Background(), source, destination)
+				}
+				return identityErr
+			})
+			_, err := importer.Import(context.Background(), source, destination)
 			if !errors.Is(err, identityErr) || !strings.Contains(err.Error(), "manual cleanup required") || !strings.Contains(err.Error(), "retained") {
 				t.Fatalf("expected conservative identity failure, got %v", err)
 			}
@@ -278,10 +277,8 @@ func TestImporterNeverDeletesReplacementWhenSourceIdentityBecomesAmbiguous(t *te
 }
 
 func TestImporterReportsProtectedDestinationRollbackFailure(t *testing.T) {
-	directory := t.TempDir()
-	source := filepath.Join(directory, "input.pem")
+	source, destination := importPaths(t)
 	writeTestPrivateKey(t, source)
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
 	secureErr := errors.New("destination ACL denied")
 	rollbackErr := errors.New("destination ACL denies deletion")
 	acl := &fakeACL{harden: func(path string) error {
@@ -291,18 +288,16 @@ func TestImporterReportsProtectedDestinationRollbackFailure(t *testing.T) {
 		return nil
 	}}
 
-	_, err := (Importer{
-		Protector:  reversibleProtector{},
-		BitLocker:  fakeBitLocker{},
-		ACL:        acl,
-		openSource: testSourceOpener(t, source, nil),
-		RemoveFile: func(path string) error {
-			if path == destination {
-				return rollbackErr
-			}
-			return fmt.Errorf("unexpected removal path %q", path)
-		},
-	}).Import(context.Background(), source, destination)
+	importer := testImporter()
+	importer.ACL = acl
+	importer.openSource = testSourceOpener(source, nil)
+	importer.RemoveFile = func(path string) error {
+		if path == destination {
+			return rollbackErr
+		}
+		return fmt.Errorf("unexpected removal path %q", path)
+	}
+	_, err := importer.Import(context.Background(), source, destination)
 	if !errors.Is(err, secureErr) || !strings.Contains(err.Error(), rollbackErr.Error()) || !strings.Contains(err.Error(), "manual cleanup required") {
 		t.Fatalf("expected source and rollback failures, got %v", err)
 	}
@@ -315,23 +310,19 @@ func TestImporterReportsProtectedDestinationRollbackFailure(t *testing.T) {
 }
 
 func TestImporterVerifiesProtectedDestinationBeforeRemovingSource(t *testing.T) {
-	directory := t.TempDir()
-	source := filepath.Join(directory, "input.pem")
+	source, destination := importPaths(t)
 	writeTestPrivateKey(t, source)
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
 	verifyErr := errors.New("DPAPI readback failed")
 	removed := make([]string, 0, 1)
 
-	_, err := (Importer{
-		Protector:  failingUnprotectProtector{err: verifyErr},
-		BitLocker:  fakeBitLocker{},
-		ACL:        &fakeACL{},
-		openSource: testSourceOpener(t, source, nil),
-		RemoveFile: func(path string) error {
-			removed = append(removed, path)
-			return os.Remove(path)
-		},
-	}).Import(context.Background(), source, destination)
+	importer := testImporter()
+	importer.Protector = failingUnprotectProtector{err: verifyErr}
+	importer.openSource = testSourceOpener(source, nil)
+	importer.RemoveFile = func(path string) error {
+		removed = append(removed, path)
+		return os.Remove(path)
+	}
+	_, err := importer.Import(context.Background(), source, destination)
 	if !errors.Is(err, verifyErr) || !strings.Contains(err.Error(), "verify protected secret") {
 		t.Fatalf("expected protected-secret verification failure, got %v", err)
 	}
@@ -347,19 +338,14 @@ func TestImporterVerifiesProtectedDestinationBeforeRemovingSource(t *testing.T) 
 }
 
 func TestImporterCancellationBeforeSourceRemovalPreservesSource(t *testing.T) {
-	directory := t.TempDir()
-	source := filepath.Join(directory, "input.pem")
+	source, destination := importPaths(t)
 	writeTestPrivateKey(t, source)
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := (Importer{
-		Protector:  reversibleProtector{},
-		BitLocker:  fakeBitLocker{},
-		ACL:        &fakeACL{},
-		openSource: testSourceOpener(t, source, nil),
-	}).Import(ctx, source, destination)
+	importer := testImporter()
+	importer.openSource = testSourceOpener(source, nil)
+	_, err := importer.Import(ctx, source, destination)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "before removing plaintext source") {
 		t.Fatalf("expected pre-removal cancellation, got %v", err)
 	}
@@ -372,20 +358,15 @@ func TestImporterCancellationBeforeSourceRemovalPreservesSource(t *testing.T) {
 }
 
 func TestImporterRejectsSymbolicLinkSourceWithoutRemovingTarget(t *testing.T) {
-	directory := t.TempDir()
-	target := filepath.Join(directory, "target.pem")
+	source, destination := importPaths(t)
+	target := filepath.Join(filepath.Dir(source), "target.pem")
 	writeTestPrivateKey(t, target)
-	source := filepath.Join(directory, "input.pem")
 	if err := os.Symlink(target, source); err != nil {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
 
-	_, err := (Importer{
-		Protector: reversibleProtector{},
-		BitLocker: fakeBitLocker{},
-		ACL:       &fakeACL{},
-	}).Import(context.Background(), source, destination)
+	importer := testImporter()
+	_, err := importer.Import(context.Background(), source, destination)
 	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
 		t.Fatalf("expected symbolic-link rejection, got %v", err)
 	}
@@ -401,19 +382,15 @@ func TestImporterRejectsSymbolicLinkSourceWithoutRemovingTarget(t *testing.T) {
 }
 
 func TestImporterRejectsWhenBitLockerIsNotProtected(t *testing.T) {
-	directory := t.TempDir()
-	source := filepath.Join(directory, "input.pem")
+	source, destination := importPaths(t)
 	wantSource := []byte("not read because precondition runs first")
 	if err := os.WriteFile(source, wantSource, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	want := errors.New("protection off")
-	destination := filepath.Join(directory, "secrets", "organization-host.dpapi")
-	_, err := (Importer{
-		Protector: reversibleProtector{},
-		BitLocker: fakeBitLocker{err: want},
-		ACL:       &fakeACL{},
-	}).Import(context.Background(), source, destination)
+	importer := testImporter()
+	importer.BitLocker = fakeBitLocker{err: want}
+	_, err := importer.Import(context.Background(), source, destination)
 	if !errors.Is(err, want) {
 		t.Fatalf("got %v, want wrapped %v", err, want)
 	}
@@ -427,12 +404,9 @@ func TestImporterRejectsWhenBitLockerIsNotProtected(t *testing.T) {
 }
 
 func TestParseRSAPrivateKeyRejectsTrailingData(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := testKey(t)
 	value := append(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), []byte("unexpected")...)
-	_, err = parseRSAPrivateKey(value)
+	_, err := parseRSAPrivateKey(value)
 	if err == nil || !strings.Contains(err.Error(), "trailing") {
 		t.Fatalf("expected trailing-data error, got %v", err)
 	}
@@ -473,13 +447,16 @@ OTJ2QmLimlpnrMDwTbdY7FoYGHUS6y2yshMrow6oQZ3zJmbg4Lrt6XqV2HjKmaeh
 	}
 }
 
-func TestStoreLoadsLegacyV1HexFingerprintAndReturnsCanonicalBase64(t *testing.T) {
-	directory := t.TempDir()
-	path := filepath.Join(directory, "legacy.dpapi")
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
+type storedTestKey struct {
+	key                  *rsa.PrivateKey
+	legacyFingerprint    string
+	canonicalFingerprint string
+	ciphertext           []byte
+}
+
+func newStoredTestKey(t *testing.T) storedTestKey {
+	t.Helper()
+	key := testKey(t)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
@@ -492,75 +469,75 @@ func TestStoreLoadsLegacyV1HexFingerprintAndReturnsCanonicalBase64(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ciphertext, err := (reversibleProtector{}).Protect(der, "legacy")
+	ciphertext, err := (reversibleProtector{}).Protect(der, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, err := json.Marshal(envelope{
+	return storedTestKey{
+		key:                  key,
+		legacyFingerprint:    legacyFingerprint,
+		canonicalFingerprint: canonicalFingerprint,
+		ciphertext:           ciphertext,
+	}
+}
+
+func writeTestEnvelope(t *testing.T, path string, value envelope) {
+	t.Helper()
+	value.Algorithm = secretAlgorithm
+	value.Encoding = secretEncoding
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoreLoadsLegacyV1HexFingerprintAndReturnsCanonicalBase64(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "legacy.dpapi")
+	stored := newStoredTestKey(t)
+	writeTestEnvelope(t, path, envelope{
 		SchemaVersion: legacySecretSchemaVersion,
-		Algorithm:     secretAlgorithm,
-		Encoding:      secretEncoding,
-		Fingerprint:   legacyFingerprint,
+		Fingerprint:   stored.legacyFingerprint,
 		ImportedAt:    time.Date(2026, 7, 1, 1, 2, 3, 0, time.UTC),
-		Ciphertext:    ciphertext,
+		Ciphertext:    stored.ciphertext,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, value, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	loaded, metadata, err := (Store{Protector: reversibleProtector{}}).LoadPrivateKey(path)
 	if err != nil {
 		t.Fatalf("LoadPrivateKey legacy v1: %v", err)
 	}
 	defer clearRSAPrivateKey(loaded)
-	if loaded.N.Cmp(key.N) != 0 {
+	if loaded.N.Cmp(stored.key.N) != 0 {
 		t.Fatal("legacy v1 key changed during load")
 	}
-	if metadata.Fingerprint != canonicalFingerprint {
-		t.Fatalf("reported fingerprint = %q, want canonical Base64 %q", metadata.Fingerprint, canonicalFingerprint)
+	if metadata.Fingerprint != stored.canonicalFingerprint {
+		t.Fatalf("reported fingerprint = %q, want canonical Base64 %q", metadata.Fingerprint, stored.canonicalFingerprint)
 	}
 }
 
 func TestStoreFingerprintEncodingIsBoundToEnvelopeSchema(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyFingerprint, _ := legacyPublicKeyFingerprint(&key.PublicKey)
-	canonicalFingerprint, _ := publicKeyFingerprint(&key.PublicKey)
-	ciphertext, _ := (reversibleProtector{}).Protect(der, "test")
+	stored := newStoredTestKey(t)
 	for _, test := range []struct {
 		name        string
 		schema      int
 		fingerprint string
 	}{
-		{name: "v1 rejects Base64", schema: legacySecretSchemaVersion, fingerprint: canonicalFingerprint},
-		{name: "v2 rejects hex", schema: secretSchemaVersion, fingerprint: legacyFingerprint},
+		{name: "v1 rejects Base64", schema: legacySecretSchemaVersion, fingerprint: stored.canonicalFingerprint},
+		{name: "v2 rejects hex", schema: secretSchemaVersion, fingerprint: stored.legacyFingerprint},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "secret.dpapi")
-			value, err := json.Marshal(envelope{
+			writeTestEnvelope(t, path, envelope{
 				SchemaVersion: test.schema,
-				Algorithm:     secretAlgorithm,
-				Encoding:      secretEncoding,
 				Fingerprint:   test.fingerprint,
 				ImportedAt:    time.Now().UTC(),
-				Ciphertext:    ciphertext,
+				Ciphertext:    stored.ciphertext,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, value, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, _, err := (Store{Protector: reversibleProtector{}}).LoadPrivateKey(path); err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
+			_, _, err := (Store{Protector: reversibleProtector{}}).LoadPrivateKey(path)
+			if err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
 				t.Fatalf("expected schema-bound fingerprint rejection, got %v", err)
 			}
 		})
@@ -637,10 +614,7 @@ func TestParseBitLockerStatusRequiresEncryptionAndProtection(t *testing.T) {
 
 func writeTestPrivateKey(t *testing.T, path string) []byte {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := testKey(t)
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)

@@ -52,13 +52,9 @@ function releaseInput() {
   };
 }
 
-function clone(value) {
-  return structuredClone(value);
-}
-
 class FakeReleaseAPI {
   constructor(options = {}) {
-    this.releases = clone(options.releases || []);
+    this.releases = structuredClone(options.releases || []);
     this.tagSequence = [...(options.tagSequence || [SOURCE_SHA])];
     this.lastTag = this.tagSequence.at(-1);
     this.failCreateAfterMutation = options.failCreateAfterMutation || false;
@@ -80,12 +76,12 @@ class FakeReleaseAPI {
 
   async listReleases() {
     this.calls.push("list-releases");
-    return clone(this.releases);
+    return structuredClone(this.releases);
   }
 
   async getRelease(id) {
     this.calls.push(`get-release:${id}`);
-    return clone(this.releases.find((release) => release.id === id));
+    return structuredClone(this.releases.find((release) => release.id === id));
   }
 
   async createDraft(input) {
@@ -105,7 +101,7 @@ class FakeReleaseAPI {
       this.failureObserved.add("create");
       throw new Error("simulated lost create response");
     }
-    return clone(release);
+    return structuredClone(release);
   }
 
   async deleteAsset(id) {
@@ -130,7 +126,7 @@ class FakeReleaseAPI {
       this.failureObserved.add("upload");
       throw new Error("simulated lost upload response");
     }
-    return clone(asset);
+    return structuredClone(asset);
   }
 
   async publishDraft(id) {
@@ -141,7 +137,7 @@ class FakeReleaseAPI {
       this.failureObserved.add("publish");
       throw new Error("simulated lost publish response");
     }
-    return clone(release);
+    return structuredClone(release);
   }
 }
 
@@ -154,7 +150,7 @@ function ownedDraft(input, assets = []) {
     prerelease: input.prerelease,
     draft: true,
     immutable: false,
-    assets: clone(assets),
+    assets: structuredClone(assets),
   };
 }
 
@@ -162,7 +158,7 @@ function ownedPublishedRelease(input) {
   const release = ownedDraft(
     input,
     input.assets.map((asset, index) => ({
-      ...clone(asset),
+      ...structuredClone(asset),
       id: index + 1,
       state: "uploaded",
     })),
@@ -181,6 +177,14 @@ function response(body, status = 200) {
 
 function sortedAssetNames(assets) {
   return assets.map((asset) => asset.name).sort((left, right) => left.localeCompare(right));
+}
+
+function callsStartingWith(api, ...prefixes) {
+  return api.calls.filter((call) => prefixes.some((prefix) => call.startsWith(prefix)));
+}
+
+function gitHubAPI(fetchImpl, token = "test-token") {
+  return createGitHubAPI({ token, repository: "melodic-software/ci-runner", fetchImpl });
 }
 
 test("publishes a new exact four-asset release", async () => {
@@ -273,10 +277,7 @@ test("refuses to mutate a same-tag draft without the exact source marker", async
   const api = new FakeReleaseAPI({ releases: [draft] });
 
   await assert.rejects(() => reconcileRelease(input, api), /not owned by this source transaction/);
-  assert.equal(
-    api.calls.some((call) => call.startsWith("delete-asset:") || call.startsWith("upload-asset:")),
-    false,
-  );
+  assert.deepEqual(callsStartingWith(api, "delete-asset:", "upload-asset:"), []);
 });
 
 test("fails closed if the remote tag moves before publication", async () => {
@@ -284,10 +285,7 @@ test("fails closed if the remote tag moves before publication", async () => {
   const api = new FakeReleaseAPI({ tagSequence: [SOURCE_SHA, OTHER_SHA] });
 
   await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
-  assert.equal(
-    api.calls.some((call) => call.startsWith("publish-draft:")),
-    false,
-  );
+  assert.deepEqual(callsStartingWith(api, "publish-draft:"), []);
   assert.equal(api.releases[0].draft, true);
 });
 
@@ -299,7 +297,7 @@ test("fails closed if the remote tag moves immediately after publication", async
 
   await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
   assert.equal(api.calls.filter((call) => call === "resolve-tag").length, 3);
-  assert.equal(api.calls.filter((call) => call.startsWith("publish-draft:")).length, 1);
+  assert.equal(callsStartingWith(api, "publish-draft:").length, 1);
   assert.equal(api.releases[0].draft, false);
 });
 
@@ -312,14 +310,8 @@ test("rechecks the remote tag while proving an existing published release", asyn
 
   await assert.rejects(() => reconcileRelease(input, api), /remote tag resolves/);
   assert.equal(api.calls.filter((call) => call === "resolve-tag").length, 2);
-  assert.equal(
-    api.calls.some((call) => call.startsWith("publish-draft:")),
-    false,
-  );
-  assert.equal(
-    api.calls.some((call) => call.startsWith("delete-asset:") || call.startsWith("upload-asset:")),
-    false,
-  );
+  assert.deepEqual(callsStartingWith(api, "publish-draft:"), []);
+  assert.deepEqual(callsStartingWith(api, "delete-asset:", "upload-asset:"), []);
 });
 
 test("fails closed on ambiguous same-tag releases", async () => {
@@ -347,11 +339,7 @@ test("peels nested annotated tags through exact Git object endpoints", async () 
     }
     return response({ message: "not found" }, 404);
   };
-  const api = createGitHubAPI({
-    token: "test-token",
-    repository: "melodic-software/ci-runner",
-    fetchImpl,
-  });
+  const api = gitHubAPI(fetchImpl);
 
   assert.equal(await api.resolveTagCommit("v1.2.3"), SOURCE_SHA);
   assert.equal(calls.length, 3);
@@ -364,11 +352,7 @@ test("draft and publish requests rely on the existing tag instead of target_comm
     bodies.push(JSON.parse(options.body));
     return response({ id: 7 });
   };
-  const api = createGitHubAPI({
-    token: "test-token",
-    repository: "melodic-software/ci-runner",
-    fetchImpl,
-  });
+  const api = gitHubAPI(fetchImpl);
   const input = releaseInput();
 
   await api.createDraft(input);
@@ -397,11 +381,7 @@ test("API errors report method, path, status, message, and diagnostic headers wi
         },
       },
     );
-  const api = createGitHubAPI({
-    token: "secret-token",
-    repository: "melodic-software/ci-runner",
-    fetchImpl,
-  });
+  const api = gitHubAPI(fetchImpl, "secret-token");
 
   const error = await api.createDraft(releaseInput()).then(
     () => assert.fail("expected rejection"),
