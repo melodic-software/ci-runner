@@ -53,9 +53,6 @@
       "checkJsonschemaFiles": ".github/dependabot.yml",
       "checkJsonschemaBuiltinSchema": "vendor.dependabot"
     },
-    "codeql": {
-      "languages": ["actions", "go"]
-    },
     "prContract": {
       "draft": "allow",
       "exemptAuthors": ["dependabot[bot]", "melodic-standards-sync[bot]"]
