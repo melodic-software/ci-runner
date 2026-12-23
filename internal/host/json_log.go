@@ -53,6 +53,7 @@ type JSONLogSink struct {
 	syncFile      func(*os.File) error
 	path          string
 	size          uint64
+	flushedSize   uint64
 	day           string
 	lastCleanupAt time.Time
 
@@ -201,9 +202,18 @@ func (s *JSONLogSink) flush() error {
 		return nil
 	}
 	if err := s.writer.Flush(); err != nil {
-		s.writer.Reset(s.file)
-		return fmt.Errorf("flush controller log: %w", err)
+		flushErr := fmt.Errorf("flush controller log: %w", err)
+		if info, statErr := s.file.Stat(); statErr == nil && uint64(info.Size()) == s.flushedSize {
+			s.writer.Reset(s.file)
+			s.size = s.flushedSize
+			return flushErr
+		}
+		// The file may end in a partial record. Abandon it so the next event
+		// rotates to a new file instead of being appended to that fragment.
+		s.writer = nil
+		return errors.Join(flushErr, s.closeFileLocked())
 	}
+	s.flushedSize = s.size
 	return nil
 }
 
@@ -352,6 +362,7 @@ func (s *JSONLogSink) rotateLocked(now time.Time) error {
 	s.writer = bufio.NewWriterSize(file, structuredLogBufferBytes)
 	s.path = path
 	s.size = 0
+	s.flushedSize = 0
 	s.day = now.UTC().Format("20060102")
 	return nil
 }
