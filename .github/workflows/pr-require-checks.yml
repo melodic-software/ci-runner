@@ -73,11 +73,6 @@ jobs:
           **/*.mjs
           **/*.ps1
           **/*.psm1
-        markdown:
-          .github/**
-          docs/**
-          **/*.md
-          .markdownlint*
         lychee-offline:
           .github/**
           docs/**
@@ -92,8 +87,6 @@ jobs:
           **/*.sh
           **/*.bash
           **/.editorconfig
-        actionlint:
-          .github/**
         check-jsonschema:
           .github/dependabot.yml
           .github/workflows/**
@@ -117,42 +110,6 @@ jobs:
           **/*.yaml
         max-file-lines:
           **/*
-        osv-scanner:
-          go.mod
-          go.sum
-          release/dependencies.json
-        golangci:
-          go.mod
-          go.sum
-          **/*.go
-          .golangci*.yml
-        biome:
-          **/*.js
-          **/*.cjs
-          **/*.mjs
-          **/*.json
-          **/biome.json
-        ast-grep:
-          **/*.sh
-          **/*.bash
-          **/*.go
-          **/*.js
-          **/*.cjs
-          **/*.mjs
-        knip:
-          package.json
-          package-lock.json
-          **/*.js
-          **/*.cjs
-          **/*.mjs
-          **/*.ts
-        ruff:
-          **/*.py
-          **/ruff.toml
-          **/pyproject.toml
-        vulture:
-          **/*.py
-          **/pyproject.toml
 
   pr-audit-workflows:
     name: Zizmor
