@@ -56,7 +56,7 @@ function parseCallers(file, source) {
     }
     callers.push(match.groups.reference);
   }
-  return callers.sort();
+  return callers.sort((left, right) => left.localeCompare(right));
 }
 
 function readCallers(repositoryRoot) {
@@ -140,16 +140,16 @@ async function main() {
   const callers = readCallers(resolve(__dirname, "..", ".."));
   verifyOwnedCallers(callers);
   for (const path of await findRetiredWorkflows(callers)) {
-    console.log(
-      `::warning file=${path}::standards no longer syncs this workflow. Fix: delete it, or add its callers to ownedCallers in ${inventoryPath} if this repository now owns it.`,
+    process.stdout.write(
+      `::warning file=${path}::standards no longer syncs this workflow. Fix: delete it, or add its callers to ownedCallers in ${inventoryPath} if this repository now owns it.\n`,
     );
   }
-  console.log("Every ci-workflows caller runs at main and has an owner.");
+  process.stdout.write("Every ci-workflows caller runs at main and has an owner.\n");
 }
 
 if (require.main === module) {
   main().catch((error) => {
-    console.error(error.message);
+    process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
   });
 }

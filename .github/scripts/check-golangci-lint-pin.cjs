@@ -130,10 +130,10 @@ function parseArgs(argv) {
 if (require.main === module) {
   verifyPin(parseArgs(process.argv.slice(2)))
     .then(({ localVersion }) => {
-      console.log(`golangci-lint pin matches ci-workflows main (${localVersion}).`);
+      process.stdout.write(`golangci-lint pin matches ci-workflows main (${localVersion}).\n`);
     })
     .catch((error) => {
-      console.error(error.message);
+      process.stderr.write(`${error.message}\n`);
       process.exitCode = 1;
     });
 }

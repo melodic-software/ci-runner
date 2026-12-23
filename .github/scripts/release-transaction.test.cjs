@@ -178,6 +178,10 @@ function response(body, status = 200) {
   });
 }
 
+function sortedAssetNames(assets) {
+  return assets.map((asset) => asset.name).sort((left, right) => left.localeCompare(right));
+}
+
 test("publishes a new exact four-asset release", async () => {
   const input = releaseInput();
   const api = new FakeReleaseAPI();
@@ -187,10 +191,7 @@ test("publishes a new exact four-asset release", async () => {
   assert.equal(result.state, "published");
   assert.equal(api.releases.length, 1);
   assert.equal(api.releases[0].draft, false);
-  assert.deepEqual(
-    api.releases[0].assets.map((asset) => asset.name).sort(),
-    input.assets.map((asset) => asset.name).sort(),
-  );
+  assert.deepEqual(sortedAssetNames(api.releases[0].assets), sortedAssetNames(input.assets));
 });
 
 test("recovers when the draft creation response is lost", async () => {
