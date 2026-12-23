@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,10 +25,7 @@ import (
 func TestReconcilerCreatesOneWarmWorkerAndAdvertisesFullServiceCapacity(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if got := harness.runtime.startCount(); got != 1 {
 		t.Fatalf("start count = %d, want 1", got)
 	}
@@ -53,10 +51,7 @@ func TestReconcilerAppliesInteractiveCapWhilePresent(t *testing.T) {
 	harness.controller.config.Resources.InteractiveMaximumConcurrentWorkers = 1
 	harness.controller.config.Resources.InteractiveIdleThreshold = config.Duration{Duration: 5 * time.Minute}
 	harness.controller.deps.Presence = newPresence(time.Minute)
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	presence := result.Observed.Presence
 	if !presence.InteractiveCapActive || presence.InputIdleSeconds == nil || *presence.InputIdleSeconds != 60 {
 		t.Fatalf("presence = %+v, want interactive cap active at 60s idle", presence)
@@ -78,27 +73,11 @@ func TestReconcilerLogsInteractiveCapTransitions(t *testing.T) {
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
 	countTransitions := func() (activated, deactivated int) {
-		logs.mu.Lock()
-		defer logs.mu.Unlock()
-		for _, event := range logs.events {
-			switch event.Code {
-			case "interactive-cap-activated":
-				activated++
-			case "interactive-cap-deactivated":
-				deactivated++
-			}
-		}
-		return activated, deactivated
-	}
-	step := func() {
-		t.Helper()
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		return len(logs.withCode("interactive-cap-activated")), len(logs.withCode("interactive-cap-deactivated"))
 	}
 
-	step()
-	step()
+	harness.mustStep(t, context.Background())
+	harness.mustStep(t, context.Background())
 	if activated, deactivated := countTransitions(); activated != 1 || deactivated != 0 {
 		t.Fatalf("after two present steps: activated=%d deactivated=%d, want 1/0", activated, deactivated)
 	}
@@ -106,25 +85,15 @@ func TestReconcilerLogsInteractiveCapTransitions(t *testing.T) {
 		t.Fatalf("activation event = %+v, want timestamped message with idle 60s", event)
 	}
 	presence.idle.Store(int64(10 * time.Minute))
-	step()
-	step()
+	harness.mustStep(t, context.Background())
+	harness.mustStep(t, context.Background())
 	if activated, deactivated := countTransitions(); activated != 1 || deactivated != 1 {
 		t.Fatalf("after two idle steps: activated=%d deactivated=%d, want 1/1", activated, deactivated)
 	}
 }
 
 func gateEvents(logs *testLogSink) (blocked, cleared []LogEvent) {
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	for _, event := range logs.events {
-		switch event.Code {
-		case "resource-gate-blocked":
-			blocked = append(blocked, event)
-		case "resource-gate-cleared":
-			cleared = append(cleared, event)
-		}
-	}
-	return blocked, cleared
+	return logs.withCode("resource-gate-blocked"), logs.withCode("resource-gate-cleared")
 }
 
 func TestCPUBlockedPoolWaitsForBusyWorkerBeforeServingExtraAssignment(t *testing.T) {
@@ -171,15 +140,9 @@ func TestReconcilerLogsResourceGateTransitionsOnce(t *testing.T) {
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
-	step := func() {
-		t.Helper()
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-	}
 
-	step()
-	step()
+	harness.mustStep(t, context.Background())
+	harness.mustStep(t, context.Background())
 	blocked, cleared := gateEvents(logs)
 	if len(blocked) != 1 || len(cleared) != 0 {
 		t.Fatalf("after two high-CPU steps: blocked=%d cleared=%d, want 1/0", len(blocked), len(cleared))
@@ -191,8 +154,8 @@ func TestReconcilerLogsResourceGateTransitionsOnce(t *testing.T) {
 	}
 
 	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 32 << 30, CPUUtilizationPercent: 10})
-	step()
-	step()
+	harness.mustStep(t, context.Background())
+	harness.mustStep(t, context.Background())
 	blocked, cleared = gateEvents(logs)
 	if len(blocked) != 1 || len(cleared) != 1 {
 		t.Fatalf("after two low-CPU steps: blocked=%d cleared=%d, want 1/1", len(blocked), len(cleared))
@@ -202,10 +165,10 @@ func TestReconcilerLogsResourceGateTransitionsOnce(t *testing.T) {
 	}
 
 	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 32 << 30, CPUUtilizationPercent: 90})
-	step()
+	harness.mustStep(t, context.Background())
 	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 32 << 30, CPUUtilizationPercent: math.NaN()})
-	step()
-	step()
+	harness.mustStep(t, context.Background())
+	harness.mustStep(t, context.Background())
 	blocked, _ = gateEvents(logs)
 	if len(blocked) != 3 || blocked[2].ResourceGate.Reason != "invalid-observation" || blocked[2].ResourceGate.CPUPercent != nil {
 		t.Fatalf("blocked events after a reason change = %d, last=%+v; want cpu then invalid-observation with no CPU sample", len(blocked), blocked[len(blocked)-1].ResourceGate)
@@ -229,16 +192,12 @@ func TestReconcilerSeedsResourceGateLogFromCheckpoint(t *testing.T) {
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	if blocked, cleared := gateEvents(logs); len(blocked) != 0 || len(cleared) != 0 {
 		t.Fatalf("gate already blocked at restart logged blocked=%d cleared=%d, want 0/0", len(blocked), len(cleared))
 	}
 	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 32 << 30, CPUUtilizationPercent: 10})
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	if blocked, cleared := gateEvents(logs); len(blocked) != 0 || len(cleared) != 1 {
 		t.Fatalf("after recovery: blocked=%d cleared=%d, want 0/1", len(blocked), len(cleared))
 	}
@@ -259,16 +218,11 @@ func TestReconcilerPublishesPreviousTickCost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
 		harness.controller.deps.Resources = slowResources{ResourceMonitor: harness.controller.deps.Resources, delay: time.Second}
-		first, err := harness.controller.Step(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		first := harness.mustStep(t, context.Background())
 		if first.Observed.Controller.LastTickDurationSeconds != 0 {
 			t.Fatalf("first tick duration = %v, want 0 before any tick completed", first.Observed.Controller.LastTickDurationSeconds)
 		}
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		harness.mustStep(t, context.Background())
 		stored, err := harness.store.LoadObserved(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -286,14 +240,9 @@ func TestReconcilerReportsPriorCheckpointAgeForFreshnessTelemetry(t *testing.T) 
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		harness.mustStep(t, context.Background())
 		time.Sleep(11 * time.Second)
-		result, err := harness.controller.Step(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := harness.mustStep(t, context.Background())
 		if result.CheckpointAge != 11*time.Second || !result.CheckpointAgeValid {
 			t.Fatalf("checkpoint age = %s, want 11s", result.CheckpointAge)
 		}
@@ -357,9 +306,7 @@ func TestReconcilerStartsWorkerWithTargetEffectiveLimits(t *testing.T) {
 		CPUs: &cpus, Memory: &memory, MemorySwap: &memorySwap, PIDs: &pids,
 	}
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	requests := harness.runtime.startRequests()
 	if len(requests) != 1 {
 		t.Fatalf("start requests = %#v", requests)
@@ -378,9 +325,7 @@ func TestReconcilerStartsWorkerWithTargetSeccompProfile(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.GitHub.Targets[0].SeccompProfile = "userns"
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	requests := harness.runtime.startRequests()
 	if len(requests) != 1 || requests[0].SeccompProfile != "userns" {
 		t.Fatalf("start requests = %#v, want one with seccomp profile userns", requests)
@@ -395,10 +340,7 @@ func TestEnabledStartsDesktopBeforeWorkerInventory(t *testing.T) {
 	harness.desktop.trace = trace
 	harness.runtime.trace = trace
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if got := harness.desktop.startCount(); got != 1 {
 		t.Fatalf("Desktop starts = %d, want 1", got)
 	}
@@ -406,7 +348,7 @@ func TestEnabledStartsDesktopBeforeWorkerInventory(t *testing.T) {
 		t.Fatalf("worker starts = %d, want 1", got)
 	}
 	entries := trace.snapshot()
-	desktopStart, firstInventory := indexOf(entries, "desktop:start"), indexOf(entries, "workers:list")
+	desktopStart, firstInventory := slices.Index(entries, "desktop:start"), slices.Index(entries, "workers:list")
 	if desktopStart < 0 || firstInventory < 0 || desktopStart > firstInventory {
 		t.Fatalf("operation order = %v; Desktop must start before Docker inventory", entries)
 	}
@@ -580,10 +522,7 @@ func TestStoppedDesktopIsHealthyWhenModeDoesNotRequireEngine(t *testing.T) {
 			harness := newHarness(t, test.mode)
 			harness.desktop.status = model.DesktopStatus{}
 
-			result, err := harness.controller.Step(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
+			result := harness.mustStep(t, context.Background())
 			if result.Observed.Phase != test.phase {
 				t.Fatalf("phase = %s, want %s; problems=%#v", result.Observed.Phase, test.phase, result.Observed.Problems)
 			}
@@ -616,10 +555,7 @@ func TestDesktopBootstrapRecoversAfterTransientStartFailure(t *testing.T) {
 	}
 
 	harness.desktop.setStartError(nil)
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if second.Observed.Phase != model.PhaseReady || harness.runtime.startCount() != 1 {
 		t.Fatalf("second observed = %#v; workers=%#v", second.Observed, harness.runtime.snapshot())
 	}
@@ -656,22 +592,16 @@ func TestReconcilerAdvertisesZeroBeforeDrainRemoval(t *testing.T) {
 		{ID: "idle", PoolID: "org", State: model.WorkerIdle},
 	}
 	harness.controller.deps.ScaleSets = &tracingScaleSet{Client: harness.scaleSets, trace: trace}
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Phase != model.PhaseDraining || !harness.runtime.hasWorker("idle") {
 		t.Fatalf("first quiescence observation = %#v workers=%#v", first.Observed, harness.runtime.snapshot())
 	}
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if result.Observed.Phase != model.PhaseDraining {
 		t.Fatalf("phase = %s", result.Observed.Phase)
 	}
 	entries := trace.snapshot()
-	statisticsIndex, deregisterIndex, removeIndex := indexOf(entries, "statistics:0"), indexOf(entries, "deregister:org:1001"), indexOf(entries, "remove:idle")
+	statisticsIndex, deregisterIndex, removeIndex := slices.Index(entries, "statistics:0"), slices.Index(entries, "deregister:org:1001"), slices.Index(entries, "remove:idle")
 	if statisticsIndex < 0 || deregisterIndex < 0 || removeIndex < 0 || statisticsIndex > deregisterIndex || deregisterIndex > removeIndex {
 		t.Fatalf("operation order = %v", entries)
 	}
@@ -684,64 +614,37 @@ func TestDrainNeverRetiresOnAssignmentAfterFirstZeroPoll(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeDisabled)
 	harness.runtime.workers = []model.Worker{{ID: "idle", Name: "runner", PoolID: "org", RunnerID: 44, State: model.WorkerIdle}}
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 		t.Fatalf("first observation = %#v", first.Observed.Pools[0])
 	}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if !harness.runtime.hasWorker("idle") || second.Observed.Pools[0].ZeroCapacityConfirmations != 0 {
 		t.Fatalf("assignment race retired worker: %#v", second.Observed)
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "remove-runner" {
-			t.Fatal("assignment race deregistered a potentially active runner")
-		}
+	if harness.countCalls("remove-runner") != 0 {
+		t.Fatal("assignment race deregistered a potentially active runner")
 	}
 }
 
 func TestEnabledPoolShrinksThreeIdleWorkersToOneThroughTwoZeroPolls(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-	}
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	harness.runtime.workers = numberedIdleWorkers(3)
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Phase != model.PhaseDraining || first.Observed.Pools[0].MaxCapacity != 0 || first.Observed.Pools[0].ZeroCapacityConfirmations != 1 || len(harness.runtime.snapshot()) != 3 {
 		t.Fatalf("first quiesce = %#v workers=%#v", first.Observed, harness.runtime.snapshot())
 	}
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if len(harness.runtime.snapshot()) != 1 || second.Observed.Pools[0].MaxCapacity != 0 || second.Observed.Pools[0].ZeroCapacityConfirmations != 2 {
 		t.Fatalf("second quiesce = %#v workers=%#v", second.Observed, harness.runtime.snapshot())
 	}
-	third, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	third := harness.mustStep(t, context.Background())
 	if third.Observed.Pools[0].MaxCapacity != 3 || third.Observed.Phase != model.PhaseReady {
 		t.Fatalf("restored pool = %#v", third.Observed)
 	}
-	removed := 0
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "remove-runner" {
-			removed++
-		}
-	}
-	if removed != 2 {
+	if removed := harness.countCalls("remove-runner"); removed != 2 {
 		t.Fatalf("runner deregistrations = %d, want exactly two", removed)
 	}
 }
@@ -750,56 +653,23 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Resources.MaximumConcurrentWorkers = 2
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-		{ID: "idle-4", Name: "runner-4", PoolID: "org", RunnerID: 44, State: model.WorkerIdle},
-		{ID: "idle-5", Name: "runner-5", PoolID: "org", RunnerID: 45, State: model.WorkerIdle},
-	}
+	harness.runtime.workers = numberedIdleWorkers(5)
 	logger := &testLogSink{}
 	harness.controller.deps.Logs = logger
 
-	countRemovals := func() int {
-		removed := 0
-		for _, call := range harness.scaleSets.SnapshotCalls() {
-			if call.Operation == "remove-runner" {
-				removed++
-			}
-		}
-		return removed
-	}
-	countDeferrals := func() int {
-		logger.mu.Lock()
-		defer logger.mu.Unlock()
-		deferred := 0
-		for _, event := range logger.events {
-			if event.Code == "worker-retirement-deferred-step-budget" {
-				deferred++
-			}
-		}
-		return deferred
-	}
-
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Pools[0].ZeroCapacityConfirmations != 1 || len(harness.runtime.snapshot()) != 5 {
 		t.Fatalf("first quiesce poll = %#v workers=%#v", first.Observed.Pools[0], harness.runtime.snapshot())
 	}
 
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := countRemovals(); got != 2 {
+	second := harness.mustStep(t, context.Background())
+	if got := harness.countCalls("remove-runner"); got != 2 {
 		t.Fatalf("deregistrations after capped step = %d, want exactly 2 (MaximumConcurrentWorkers)", got)
 	}
 	if got := len(harness.runtime.snapshot()); got != 3 {
 		t.Fatalf("workers remaining after capped step = %d, want 3 (1 kept + 2 deferred)", got)
 	}
-	if got := countDeferrals(); got != 2 {
+	if got := len(logger.withCode("worker-retirement-deferred-step-budget")); got != 2 {
 		t.Fatalf("worker-retirement-deferred-step-budget events = %d, want exactly 2", got)
 	}
 	if second.Observed.Phase != model.PhaseDraining {
@@ -807,13 +677,11 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 	}
 
 	const maxAdditionalSteps = 6
-	previousRemovals := countRemovals()
+	previousRemovals := harness.countCalls("remove-runner")
 	converged := false
 	for i := range maxAdditionalSteps {
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		removals := countRemovals()
+		harness.mustStep(t, context.Background())
+		removals := harness.countCalls("remove-runner")
 		if delta := removals - previousRemovals; delta > 2 {
 			t.Fatalf("additional step %d issued %d new deregistrations, want at most 2 (MaximumConcurrentWorkers)", i, delta)
 		}
@@ -826,7 +694,7 @@ func TestWorkerRetirementCapsDeregistrationsPerStepAndDefersRemainder(t *testing
 	if !converged {
 		t.Fatalf("workers did not converge to the single kept worker within %d additional steps; remaining=%#v", maxAdditionalSteps, harness.runtime.snapshot())
 	}
-	if got := countRemovals(); got != 4 {
+	if got := harness.countCalls("remove-runner"); got != 4 {
 		t.Fatalf("cumulative deregistrations after convergence = %d, want exactly 4 (all originally-excess workers eventually drained, none dropped)", got)
 	}
 }
@@ -835,17 +703,11 @@ func TestWorkerRetirementRotatesStartingWorkerToAvoidHeadOfLineBlocker(t *testin
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Resources.MaximumConcurrentWorkers = 1
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-	}
+	harness.runtime.workers = numberedIdleWorkers(3)
 	persistentErr := errors.New("persistent deregistration failure")
 	harness.controller.deps.ScaleSets = &runnerRemovalFailureClient{Client: harness.scaleSets, failRunnerID: 41, err: persistentErr}
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 
 	const maxSteps = 8
 	idle2Removed := false
@@ -897,24 +759,9 @@ func TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Resources.MaximumConcurrentWorkers = 2
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-		{ID: "idle-4", Name: "runner-4", PoolID: "org", RunnerID: 44, State: model.WorkerIdle},
-		{ID: "idle-5", Name: "runner-5", PoolID: "org", RunnerID: 45, State: model.WorkerIdle},
-	}
+	harness.runtime.workers = numberedIdleWorkers(5)
 	const wantWorkers = 5
 
-	checksIssued := func() int {
-		checks := 0
-		for _, call := range harness.scaleSets.SnapshotCalls() {
-			if call.Operation == "runner-registration" {
-				checks++
-			}
-		}
-		return checks
-	}
 	accountedFor := func() map[int64]bool {
 		accounted := map[int64]bool{}
 		for _, call := range harness.scaleSets.SnapshotCalls() {
@@ -928,10 +775,8 @@ func TestRegistrationCheckCapsCallsPerStepAndRotatesCandidates(t *testing.T) {
 	const maxSteps = 8
 	previousChecks := 0
 	for step := range maxSteps {
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		checks := checksIssued()
+		harness.mustStep(t, context.Background())
+		checks := harness.countCalls("runner-registration")
 		if delta := checks - previousChecks; delta > 2 {
 			t.Fatalf("step %d issued %d new registration checks, want at most 2 (MaximumConcurrentWorkers)", step, delta)
 		}
@@ -965,10 +810,7 @@ func TestAssignedExcessKeepsBothListenersOpenUntilWorkClears(t *testing.T) {
 				step := func(assigned, capacity, confirmations, count int) {
 					t.Helper()
 					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: assigned}
-					result, err := h.controller.Step(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
+					result := h.mustStep(t, t.Context())
 					p, q := result.Observed.Pools[0], result.Observed.Pools[1]
 					if !p.CapacityAcknowledged || !q.CapacityAcknowledged || q.MaxCapacity != 1 ||
 						p.MaxCapacity != capacity || p.TotalAssignedJobs != assigned || p.DesiredWorkers != assigned+3 ||
@@ -1045,10 +887,7 @@ func TestAssignedExcessRetiresBeforeStartingWaitingSibling(t *testing.T) {
 				steps = []observation{{1, 4, 0}, {0, 4, 0}, {0, 4, 0}}
 			}
 			for i, want := range steps {
-				result, err := h.controller.Step(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
+				result := h.mustStep(t, t.Context())
 				requests := h.runtime.startRequests()
 				if result.Observed.Pools[0].ZeroCapacityConfirmations != want.zeros ||
 					result.Observed.Pools[1].MaxCapacity != want.starts ||
@@ -1089,9 +928,7 @@ func TestContestedWarmStartWaitsForFreshDemand(t *testing.T) {
 			} else {
 				h.controller.config.Resources.MaximumConcurrentWorkers = 2
 			}
-			if _, err := h.controller.Step(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			h.mustStep(t, t.Context())
 			requireFirstVacancy(t, h, tc.want)
 		})
 	}
@@ -1109,18 +946,13 @@ func TestAssignedReviewGetsFirstVacancyAcrossPollFailure(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := competingPools(t)
-			if _, err := h.controller.Step(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			h.mustStep(t, t.Context())
 			h.controller.config.Resources.MaximumConcurrentWorkers = 2
 			h.runtime.workers[0].State = model.WorkerBusy
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
 			for range 3 {
-				result, err := h.controller.Step(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
+				result := h.mustStep(t, t.Context())
 				if !hasProblem(result.Observed.Problems, "assigned-job-capacity-unavailable", "review") {
 					t.Fatal("missing blocked review assignment")
 				}
@@ -1152,9 +984,7 @@ func TestAssignedReviewGetsFirstVacancyAcrossPollFailure(t *testing.T) {
 					h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
 				}
 			}
-			if _, err := h.controller.Step(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			h.mustStep(t, t.Context())
 			requireFirstVacancy(t, h, tc.want)
 		})
 	}
@@ -1245,10 +1075,7 @@ func TestDrainLimitAfterFailedSave(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1 + limit}
-			next, err := h.controller.Step(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := h.mustStep(t, ctx)
 			pool := next.Observed.Pools[0]
 			if !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.DrainServiceCapacity != limit ||
 				h.runtime.startCount() != 0 || !hasProblem(next.Observed.Problems, "assigned-job-capacity-unavailable", "org") {
@@ -1350,10 +1177,7 @@ func TestDrainLimitAfterEnsureFailure(t *testing.T) {
 			}
 			delete(h.scaleSets.Errors, "ensure:org")
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: tc.assigned}
-			next, err := h.controller.Step(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := h.mustStep(t, ctx)
 			pool := next.Observed.Pools[0]
 			if !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.DrainServiceCapacity != tc.started ||
 				h.runtime.startCount() != tc.started || h.desktop.startCount() != tc.started ||
@@ -1411,10 +1235,7 @@ func TestDrainLimitBelongsToScaleSet(t *testing.T) {
 				h.scaleSets.Identities["org"] = scaleset.Identity{ScaleSetID: id, ListenerID: "after"}
 			}
 			h.scaleSets.Stats[fmt.Sprintf("statistics:%d", id)] = scaleset.Statistics{TotalAssignedJobs: 1}
-			next, err := h.controller.Step(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := h.mustStep(t, ctx)
 			pool := next.Observed.Pools[0]
 			if pool.ScaleSetID != id || !pool.CapacityAcknowledged || pool.MaxCapacity != 0 || pool.TotalAssignedJobs != 1 ||
 				pool.DrainServiceCapacity != tc.expectedStarts || h.runtime.startCount() != tc.expectedStarts {
@@ -1469,9 +1290,7 @@ func TestDrainLimitReservesPriorityUntilListenerRefresh(t *testing.T) {
 			h.scaleSets.Identities["review"] = scaleset.Identity{ScaleSetID: 2, ListenerID: "after"}
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: tc.review}
-			if _, err := h.controller.Step(ctx); err != nil {
-				t.Fatal(err)
-			}
+			h.mustStep(t, ctx)
 			if starts := h.runtime.startRequests(); len(starts) != 1 || starts[0].PoolID != tc.want {
 				t.Fatalf("want one %s start, workers=%+v", tc.want, h.runtime.snapshot())
 			}
@@ -1502,9 +1321,7 @@ func TestUnconfirmedAssignmentCannotStartAfterEnsureFailure(t *testing.T) {
 				t.Fatal("lost or confirmed the last known assignment during listener failure")
 			}
 			delete(h.scaleSets.Errors, "ensure:org")
-			if _, err := h.controller.Step(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			h.mustStep(t, t.Context())
 			if h.runtime.startCount() != 0 {
 				t.Fatal("launched from a stale count before the replacement listener reported zero")
 			}
@@ -1517,10 +1334,7 @@ func TestVacantReviewSlotSurvivesRegularWarmup(t *testing.T) {
 	h := competingPools(t)
 	h.controller.config.Resources.MaximumConcurrentWorkers = 2
 	for range 2 {
-		result, err := h.controller.Step(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := h.mustStep(t, t.Context())
 		pools := result.Observed.Pools
 		if len(pools) != 2 || pools[0].MaxCapacity != 1 || pools[1].MaxCapacity != 1 || !pools[0].CapacityAcknowledged || !pools[1].CapacityAcknowledged || h.runtime.startCount() != 1 || h.runtime.startRequests()[0].PoolID != "org" {
 			t.Fatalf("want one warm regular and one open review slot, got %+v", pools)
@@ -1529,9 +1343,7 @@ func TestVacantReviewSlotSurvivesRegularWarmup(t *testing.T) {
 	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 	h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
 	for range 3 {
-		if _, err := h.controller.Step(t.Context()); err != nil {
-			t.Fatal(err)
-		}
+		h.mustStep(t, t.Context())
 		if h.runtime.startCount() != 2 || h.runtime.startRequests()[1].PoolID != "review" || len(h.runtime.snapshot()) != 2 {
 			t.Fatalf("unserved review or duplicate start: workers=%+v", h.runtime.snapshot())
 		}
@@ -1578,10 +1390,7 @@ func TestAssignedExcessBusyWorkerExitsDuringFirstPoll(t *testing.T) {
 			h.runtime.workers = h.runtime.workers[1:]
 		}
 	}
-	result, err := h.controller.Step(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := h.mustStep(t, t.Context())
 	if result.Observed.Phase != model.PhaseDraining || result.Observed.Pools[0].MaxCapacity != 6 ||
 		len(result.Observed.Problems) != 0 || len(h.runtime.snapshot()) != 5 {
 		t.Fatalf("positive-to-empty poll: %+v", result.Observed)
@@ -1591,45 +1400,26 @@ func TestAssignedExcessBusyWorkerExitsDuringFirstPoll(t *testing.T) {
 func TestEnabledQuiescePreservesAllWorkersWhenAssignmentArrives(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-	}
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	harness.runtime.workers = numberedIdleWorkers(3)
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 		t.Fatalf("first pool = %#v", first.Observed.Pools[0])
 	}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if len(harness.runtime.snapshot()) != 3 || second.Observed.Pools[0].ZeroCapacityConfirmations != 0 {
 		t.Fatalf("assignment during quiesce removed capacity: %#v", second.Observed)
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "remove-runner" {
-			t.Fatal("assignment during quiesce deregistered a worker")
-		}
+	if harness.countCalls("remove-runner") != 0 {
+		t.Fatal("assignment during quiesce deregistered a worker")
 	}
 }
 
 func TestEnabledQuiesceResumesAfterRestartAndSecondZeroPoll(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-	}
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	harness.runtime.workers = numberedIdleWorkers(3)
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 		t.Fatalf("first pool = %#v", first.Observed.Pools[0])
 	}
@@ -1638,17 +1428,11 @@ func TestEnabledQuiesceResumesAfterRestartAndSecondZeroPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness.controller = restarted
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if len(harness.runtime.snapshot()) != 3 || second.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 		t.Fatalf("reused an empty poll across restart: %#v workers=%#v", second.Observed, harness.runtime.snapshot())
 	}
-	third, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	third := harness.mustStep(t, context.Background())
 	if len(harness.runtime.snapshot()) != 1 || third.Observed.Pools[0].ZeroCapacityConfirmations != 2 {
 		t.Fatalf("two fresh empty polls did not quiesce: %#v workers=%#v", third.Observed, harness.runtime.snapshot())
 	}
@@ -1662,15 +1446,10 @@ func TestSingleExcessIdleRunnerRemainsAvailableWithoutPoolQuiesce(t *testing.T) 
 		{ID: "canceled", Name: "runner-canceled", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
 	}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{}
 	for range 3 {
-		result, err := harness.controller.Step(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
+		result := harness.mustStep(t, context.Background())
 		if result.Observed.Phase != model.PhaseReady || result.Observed.Pools[0].MaxCapacity != 3 {
 			t.Fatalf("single excess worker interrupted pool service: %#v", result.Observed)
 		}
@@ -1678,10 +1457,8 @@ func TestSingleExcessIdleRunnerRemainsAvailableWithoutPoolQuiesce(t *testing.T) 
 	if len(harness.runtime.snapshot()) != 2 {
 		t.Fatalf("single excess worker was retired instead of left for natural convergence: %#v", harness.runtime.snapshot())
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "remove-runner" {
-			t.Fatal("single excess runner was deregistered while the pool remained available")
-		}
+	if harness.countCalls("remove-runner") != 0 {
+		t.Fatal("single excess runner was deregistered while the pool remained available")
 	}
 }
 
@@ -1693,10 +1470,7 @@ func TestMissingJITRegistrationReplacesOrphanedWarmContainerInSameStep(t *testin
 	}}
 	harness.scaleSets.MissingRunners[42] = true
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	workers := harness.runtime.snapshot()
 	if len(workers) != 1 || workers[0].ID == "orphan" || harness.runtime.startCount() != 1 {
 		t.Fatalf("orphan was not replaced: observed=%#v workers=%#v starts=%d", result.Observed, workers, harness.runtime.startCount())
@@ -1704,10 +1478,8 @@ func TestMissingJITRegistrationReplacesOrphanedWarmContainerInSameStep(t *testin
 	if result.Observed.Phase != model.PhaseReady || result.Observed.Pools[0].DesiredWorkers != 1 {
 		t.Fatalf("replacement did not restore ready capacity: %#v", result.Observed)
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "remove-runner" && call.ScaleSetID == 42 {
-			t.Fatal("already-missing GitHub runner was deregistered instead of retiring only its idle container")
-		}
+	if harness.countRunnerCalls("remove-runner", 42) != 0 {
+		t.Fatal("already-missing GitHub runner was deregistered instead of retiring only its idle container")
 	}
 }
 
@@ -1720,10 +1492,7 @@ func TestMissingJITRegistrationFinalBusyRacePreservesWorker(t *testing.T) {
 	harness.runtime.acquireOnRemove = "racing"
 	harness.scaleSets.MissingRunners[42] = true
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	workers := harness.runtime.snapshot()
 	if len(workers) != 1 || workers[0].ID != "racing" || workers[0].State != model.WorkerBusy || harness.runtime.startCount() != 0 {
 		t.Fatalf("final busy race was not preserved: observed=%#v workers=%#v", result.Observed, workers)
@@ -1768,10 +1537,8 @@ func TestPostCapacityInventoryFailureSkipsMissingRegistrationCleanup(t *testing.
 	if !harness.runtime.hasWorker("idle") || harness.runtime.startCount() != 0 {
 		t.Fatalf("stale inventory mutated worker capacity: %#v", harness.runtime.snapshot())
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "runner-registration" && call.ScaleSetID == 42 {
-			t.Fatal("registration was checked from stale pre-capacity worker state")
-		}
+	if harness.countRunnerCalls("runner-registration", 42) != 0 {
+		t.Fatal("registration was checked from stale pre-capacity worker state")
 	}
 	assertProblemCode(t, result.Observed.Problems, "worker-refresh-error")
 }
@@ -1813,9 +1580,7 @@ func TestStepLoadsTheJobCatalogIndependentOfWorkerCount(t *testing.T) {
 			harness.runtime.workers = append(harness.runtime.workers, model.Worker{ID: name, Name: name, PoolID: "org", RunnerID: int64(index + 1), State: model.WorkerIdle})
 			harness.jobs.active["org\x00"+name] = "job-" + name
 		}
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		harness.mustStep(t, context.Background())
 		return harness.jobs.loadCount()
 	}
 	one, many := loads(1), loads(8)
@@ -1831,17 +1596,13 @@ func TestDurableActiveJobOverridesJobWritableIdleState(t *testing.T) {
 	harness.jobs.active["org\x00runner"] = "job-1"
 	harness.scaleSets.MissingRunners[44] = true
 	for range 2 {
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		harness.mustStep(t, context.Background())
 	}
 	if !harness.runtime.hasWorker("idle") {
 		t.Fatal("job-writable idle state overrode durable active-job evidence")
 	}
-	for _, call := range harness.scaleSets.SnapshotCalls() {
-		if call.Operation == "runner-registration" && call.ScaleSetID == 44 {
-			t.Fatal("active-job evidence was ignored in favor of a registration lookup")
-		}
+	if harness.countRunnerCalls("runner-registration", 44) != 0 {
+		t.Fatal("active-job evidence was ignored in favor of a registration lookup")
 	}
 }
 
@@ -1851,10 +1612,7 @@ func TestDrainRetainsIdleWorkerForAssignedJobUntilHookReportsBusy(t *testing.T) 
 	harness.runtime.workers = []model.Worker{{ID: "assigned", Name: "assigned", PoolID: "org", State: model.WorkerIdle}}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if !harness.runtime.hasWorker("assigned") || first.Observed.Pools[0].MaxCapacity != 0 || first.Observed.Pools[0].TotalAssignedJobs != 1 {
 		t.Fatalf("first drain removed an assigned-but-not-yet-busy worker: %#v", first.Observed)
 	}
@@ -1863,10 +1621,7 @@ func TestDrainRetainsIdleWorkerForAssignedJobUntilHookReportsBusy(t *testing.T) 
 	harness.runtime.workers[0].State = model.WorkerBusy
 	harness.runtime.workers[0].JobID = "job-1"
 	harness.runtime.mu.Unlock()
-	second, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := harness.mustStep(t, context.Background())
 	if !harness.runtime.hasWorker("assigned") || len(second.Observed.Workers) != 1 || second.Observed.Workers[0].State != model.WorkerBusy {
 		t.Fatalf("assigned worker was not preserved after becoming busy: %#v", second.Observed.Workers)
 	}
@@ -1883,10 +1638,7 @@ func TestDrainWarningNeverTerminatesBusyWork(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	assertProblemCode(t, result.Observed.Problems, "drain-warning")
 	if !harness.runtime.hasWorker("busy") {
 		t.Fatal("warning threshold terminated busy work")
@@ -1899,17 +1651,11 @@ func TestGamingRacePreservesNewlyBusyWorkerAndDefersShutdown(t *testing.T) {
 	harness.runtime.workers = []model.Worker{{ID: "racing", PoolID: "org", State: model.WorkerIdle}}
 	harness.runtime.acquireOnRemove = "racing"
 	harness.desktop.status.RunningWSLCount = 1
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if !harness.runtime.hasWorker("racing") || first.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 		t.Fatalf("first quiescence observation removed worker: %#v", first.Observed)
 	}
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if harness.desktop.stopCount() != 0 || harness.desktop.wslCount() != 0 {
 		t.Fatal("gaming shutdown proceeded after worker acquired work")
 	}
@@ -1927,9 +1673,7 @@ func TestGamingRacePreservesNewlyBusyWorkerAndDefersShutdown(t *testing.T) {
 func TestReconcilerRestartUsesInventoryWithoutDuplicateWorker(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	second, err := NewReconciler(harness.controller.config, "test-version", harness.controller.deps)
 	if err != nil {
 		t.Fatal(err)
@@ -2034,22 +1778,14 @@ func TestDesiredChangeCancelsLongPollAndImmediatelyAdvertisesZero(t *testing.T) 
 	if err := harness.controller.setWatchIntervalForTest(5 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case result := <-done:
-		if len(result.Observed.Pools) != 1 || !result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].MaxCapacity != 0 {
-			t.Fatalf("observed pools = %#v", result.Observed.Pools)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("desired-state change did not interrupt and replace the long poll")
+	result := awaitResult(t, done, "desired-state change did not interrupt and replace the long poll")
+	if len(result.Observed.Pools) != 1 || !result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].MaxCapacity != 0 {
+		t.Fatalf("observed pools = %#v", result.Observed.Pools)
 	}
 	if got := blocking.capacitiesSnapshot(); fmt.Sprint(got) != "[3 0]" {
 		t.Fatalf("advertised capacities = %v, want [3 0]", got)
@@ -2064,22 +1800,14 @@ func TestDesiredChangeCancelsEnsureRetryBeforeAnyCapacityPoll(t *testing.T) {
 	if err := harness.controller.setWatchIntervalForTest(5 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "scale-set ensure did not begin")
 	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case result := <-done:
-		if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
-			t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("desired change did not cancel Ensure promptly")
+	result := awaitResult(t, done, "desired change did not cancel Ensure promptly")
+	if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
+		t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
 	}
 }
 
@@ -2091,22 +1819,14 @@ func TestDesiredChangeCancelsDockerDesktopStart(t *testing.T) {
 	if err := harness.controller.setWatchIntervalForTest(5 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := harness.startStep(context.Background())
 	waitForSignal(t, desktop.entered, "Docker Desktop start did not begin")
 	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case result := <-done:
-		if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
-			t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("desired change did not cancel Docker Desktop start promptly")
+	result := awaitResult(t, done, "desired change did not cancel Docker Desktop start promptly")
+	if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
+		t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
 	}
 }
 
@@ -2125,20 +1845,12 @@ func TestPowerChangeCancelsLongPollAndImmediatelyAdvertisesZero(t *testing.T) {
 	if err := harness.controller.setWatchIntervalForTest(5 * time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	power.set(false)
-	select {
-	case result := <-done:
-		if len(result.Observed.Pools) != 1 || !result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].MaxCapacity != 0 {
-			t.Fatalf("observed pools = %#v", result.Observed.Pools)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("power change did not interrupt and replace the long poll")
+	result := awaitResult(t, done, "power change did not interrupt and replace the long poll")
+	if len(result.Observed.Pools) != 1 || !result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].MaxCapacity != 0 {
+		t.Fatalf("observed pools = %#v", result.Observed.Pools)
 	}
 	if got := blocking.capacitiesSnapshot(); fmt.Sprint(got) != "[3 0]" {
 		t.Fatalf("advertised capacities = %v, want [3 0]", got)
@@ -2150,10 +1862,7 @@ func TestFreshAdmissionAfterJITPreventsStartAfterDesiredChange(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	flipping := &desiredFlippingScaleSet{Client: harness.scaleSets, store: harness.store, now: harness.now}
 	harness.controller.deps.ScaleSets = flipping
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if harness.runtime.startCount() != 0 {
 		t.Fatal("worker started from a stale pre-JIT desired-state snapshot")
 	}
@@ -2169,10 +1878,7 @@ func TestDesiredFlipAfterAcquireServicesAssignedJobWhileCapacityStaysZero(t *tes
 	flipping := &desiredFlippingScaleSet{Client: harness.scaleSets, store: harness.store, now: harness.now, flipAfter: 2}
 	harness.controller.deps.ScaleSets = flipping
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if harness.runtime.startCount() != 1 || len(result.Observed.Workers) != 1 {
 		t.Fatalf("acquired job was stranded after desired flip: starts=%d observed=%#v", harness.runtime.startCount(), result.Observed)
 	}
@@ -2188,10 +1894,7 @@ func TestResourceDerivedPlanAdmitsOnlySafeMultiWorkerSlots(t *testing.T) {
 	harness.controller.deps.Resources = staticResources{snapshot: model.ResourceSnapshot{
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 24 << 30, CPUUtilizationPercent: 10,
 	}}
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if harness.runtime.startCount() != 1 || result.Observed.Pools[0].MaxCapacity != 1 {
 		t.Fatalf("starts=%d pools=%#v, want one 8-GiB slot above the 25%% floor", harness.runtime.startCount(), result.Observed.Pools)
 	}
@@ -2205,10 +1908,7 @@ func TestLowMemoryStepRetainsSatisfiedIdleWarmCapacity(t *testing.T) {
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 20 << 30, CPUUtilizationPercent: 10,
 	}}
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if !harness.runtime.hasWorker("idle") || harness.runtime.startCount() != 0 {
 		t.Fatalf("low-memory step changed satisfied worker inventory: %#v", harness.runtime.snapshot())
 	}
@@ -2236,9 +1936,7 @@ func TestFreshAdmissionReservesExactMixedProfileMemory(t *testing.T) {
 		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 48 << 30, CPUUtilizationPercent: 10,
 	}}
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	requests := harness.runtime.startRequests()
 	if len(requests) != 2 || requests[0].PoolID != "org" || requests[1].PoolID != "codeql" {
 		t.Fatalf("start requests = %#v", requests)
@@ -2270,9 +1968,7 @@ func TestFreshAdmissionSkipsNewlyOversizedStartAndContinuesSmallerPool(t *testin
 		initial, initial, contracted,
 	}}
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	requests := harness.runtime.startRequests()
 	if len(requests) != 2 || requests[0].PoolID != "codeql" || requests[1].PoolID != "org" {
 		t.Fatalf("start requests = %#v, want one CodeQL start followed by the smaller ordinary start", requests)
@@ -2410,10 +2106,7 @@ func TestDeletedScaleSetIdentityIsRecreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness.scaleSets.Errors["statistics:99"] = &scaleset.Error{Kind: scaleset.ErrorNotFound, StatusCode: 404, Operation: "statistics"}
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if got := result.Observed.Pools[0].ScaleSetID; got == 99 || got == 0 {
 		t.Fatalf("scale set ID = %d, want recreated identity", got)
 	}
@@ -2433,9 +2126,7 @@ func TestTransientScaleSetErrorUsesRetryPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		if _, err := harness.controller.Step(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		harness.mustStep(t, context.Background())
 		if flaky.attemptCount() != 2 {
 			t.Fatalf("ensure attempts = %d", flaky.attemptCount())
 		}
@@ -2448,7 +2139,7 @@ func TestTransientScaleSetErrorUsesRetryPolicy(t *testing.T) {
 func TestCorruptObservedStateQuarantinesAndAdvertisesZeroWithoutLifecycleMutation(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	badStore := &corruptObservedStore{Store: harness.store}
+	badStore := newCorruptObservedStore(harness.store)
 	harness.controller.deps.State = badStore
 	result, err := harness.controller.Step(context.Background())
 	if err == nil || !badStore.quarantined {
@@ -2474,7 +2165,7 @@ func TestCorruptObservedStateQuarantinesAndAdvertisesZeroWithoutLifecycleMutatio
 func TestTransientObservedLoadDoesNotQuarantineOrDisableFleet(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	badStore := &transientObservedStore{Store: harness.store}
+	badStore := &failingObservedStore{Store: harness.store, loadErr: fmt.Errorf("lock state: %w", errors.New("sharing violation"))}
 	harness.controller.deps.State = badStore
 	result, err := harness.controller.Step(context.Background())
 	if err == nil {
@@ -2498,10 +2189,7 @@ func TestMissingDesiredStateDefaultsDisabled(t *testing.T) {
 	harness := newHarness(t, model.ModeDisabled)
 	harness.store = statepkg.NewMemoryStore()
 	harness.controller.deps.State = harness.store
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	desired, err := harness.store.LoadDesired(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -2542,11 +2230,7 @@ func TestPreStartFailureDeregistersJITButAmbiguousStartDoesNot(t *testing.T) {
 			if _, err := harness.controller.Step(context.Background()); err == nil {
 				t.Fatal("expected worker start failure")
 			}
-			removed := false
-			for _, call := range harness.scaleSets.SnapshotCalls() {
-				removed = removed || call.Operation == "remove-runner"
-			}
-			if removed != test.wantRemove {
+			if removed := harness.countCalls("remove-runner") != 0; removed != test.wantRemove {
 				t.Fatalf("runner removed=%t, want %t; calls=%#v", removed, test.wantRemove, harness.scaleSets.SnapshotCalls())
 			}
 		})
@@ -2576,36 +2260,13 @@ func (p *testEngineMemory) callCount() int {
 	return p.calls
 }
 
-func newProbeReconciler(t *testing.T, cfg config.Config, desktop *testDesktop, probe *testEngineMemory) *Reconciler {
-	t.Helper()
-	store := statepkg.NewMemoryStore()
-	now := time.Date(2026, 7, 9, 20, 0, 0, 0, time.UTC)
-	if err := store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	controller, err := NewReconciler(cfg, "test-version", Dependencies{
-		ScaleSets:    scaleset.NewFake(),
-		Workers:      &testRuntime{},
-		Desktop:      desktop,
-		Power:        staticPower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}},
-		Resources:    staticResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}},
-		State:        store,
-		Jobs:         &testJobLookup{active: map[string]string{}},
-		EngineMemory: probe,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return controller
-}
-
 func TestStepProbesEngineMemoryOncePerVMLifecycle(t *testing.T) {
 	t.Parallel()
-	desktop := &testDesktop{status: model.DesktopStatus{DesktopRunning: true, EngineReachable: true}}
 	probe := &testEngineMemory{total: 8 << 30}
 	cfg := validControllerConfig()
 	cfg.Resources.WorkerMemoryBudget = config.ByteSize(36 << 30)
-	controller := newProbeReconciler(t, cfg, desktop, probe)
+	harness := newHarnessWith(t, model.ModeEnabled, cfg, probe)
+	controller, desktop := harness.controller, harness.desktop
 
 	result, err := controller.Step(context.Background())
 	if err != nil {
@@ -2646,11 +2307,11 @@ func TestStepProbesEngineMemoryOncePerVMLifecycle(t *testing.T) {
 
 func TestStepKeepsEngineMemoryProbeThroughUnknownDesktopStatus(t *testing.T) {
 	t.Parallel()
-	desktop := &testDesktop{status: model.DesktopStatus{DesktopRunning: true, EngineReachable: true}}
 	probe := &testEngineMemory{total: 8 << 30}
 	cfg := validControllerConfig()
 	cfg.Resources.WorkerMemoryBudget = config.ByteSize(36 << 30)
-	controller := newProbeReconciler(t, cfg, desktop, probe)
+	harness := newHarnessWith(t, model.ModeEnabled, cfg, probe)
+	controller, desktop := harness.controller, harness.desktop
 
 	if _, err := controller.Step(context.Background()); err != nil {
 		t.Fatal(err)
@@ -2686,42 +2347,21 @@ func TestStepKeepsEngineMemoryProbeThroughUnknownDesktopStatus(t *testing.T) {
 
 func TestBudgetBasisStartBurstDoesNotDeflateFloorInput(t *testing.T) {
 	t.Parallel()
-	store := statepkg.NewMemoryStore()
-	now := time.Date(2026, 7, 9, 20, 0, 0, 0, time.UTC)
-	if err := store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
-	runtime := &testRuntime{}
-	desktop := &testDesktop{status: model.DesktopStatus{DesktopRunning: true, EngineReachable: true}}
 	cfg := validControllerConfig()
 	cfg.GitHub.Targets[0].WarmIdle = 3
 	cfg.Resources.WorkerMemoryBudget = config.ByteSize(36 << 30)
-	controller, err := NewReconciler(cfg, "test-version", Dependencies{
-		ScaleSets:    scaleset.NewFake(),
-		Workers:      runtime,
-		Desktop:      desktop,
-		Power:        staticPower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}},
-		Resources:    staticResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 20 << 30, CPUUtilizationPercent: 10}},
-		State:        store,
-		Jobs:         &testJobLookup{active: map[string]string{}},
-		EngineMemory: &testEngineMemory{total: 40 << 30},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(runtime.startRequests()); got != 3 {
+	harness := newHarnessWith(t, model.ModeEnabled, cfg, &testEngineMemory{total: 40 << 30})
+	harness.controller.deps.Resources = staticResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 20 << 30, CPUUtilizationPercent: 10}}
+	harness.mustStep(t, context.Background())
+	if got := len(harness.runtime.startRequests()); got != 3 {
 		t.Fatalf("start requests = %d, want the full 3-worker warm burst", got)
 	}
 }
 
 func TestStepSkipsEngineMemoryProbeWithoutBudget(t *testing.T) {
 	t.Parallel()
-	desktop := &testDesktop{status: model.DesktopStatus{DesktopRunning: true, EngineReachable: true}}
 	probe := &testEngineMemory{total: 8 << 30}
-	controller := newProbeReconciler(t, validControllerConfig(), desktop, probe)
+	controller := newHarnessWith(t, model.ModeEnabled, validControllerConfig(), probe).controller
 
 	if _, err := controller.Step(context.Background()); err != nil {
 		t.Fatal(err)
@@ -2744,16 +2384,9 @@ type harness struct {
 func TestObservedStateRecordsWhyTheControllerDrainsAndClearsItOnRecovery(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	harness.runtime.workers = []model.Worker{
-		{ID: "idle-1", Name: "runner-1", PoolID: "org", RunnerID: 41, State: model.WorkerIdle},
-		{ID: "idle-2", Name: "runner-2", PoolID: "org", RunnerID: 42, State: model.WorkerIdle},
-		{ID: "idle-3", Name: "runner-3", PoolID: "org", RunnerID: 43, State: model.WorkerIdle},
-	}
+	harness.runtime.workers = numberedIdleWorkers(3)
 
-	first, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := harness.mustStep(t, context.Background())
 	if first.Observed.Phase != model.PhaseDraining {
 		t.Fatalf("phase = %s, want draining", first.Observed.Phase)
 	}
@@ -2764,13 +2397,8 @@ func TestObservedStateRecordsWhyTheControllerDrainsAndClearsItOnRecovery(t *test
 		t.Fatal("a drain that names its reason must also stamp when it started")
 	}
 
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	third, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
+	third := harness.mustStep(t, context.Background())
 	if third.Observed.Phase != model.PhaseReady {
 		t.Fatalf("phase = %s, want ready once the pool converged", third.Observed.Phase)
 	}
@@ -2784,10 +2412,7 @@ func TestObservedStateSeparatesAnOperatorDrainFromAConvergenceQuiesce(t *testing
 	harness := newHarness(t, model.ModeDisabled)
 	harness.runtime.workers = []model.Worker{{ID: "idle", Name: "runner", PoolID: "org", RunnerID: 44, State: model.WorkerIdle}}
 
-	result, err := harness.controller.Step(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := harness.mustStep(t, context.Background())
 	if result.Observed.Phase != model.PhaseDraining {
 		t.Fatalf("phase = %s, want draining", result.Observed.Phase)
 	}
@@ -2798,6 +2423,11 @@ func TestObservedStateSeparatesAnOperatorDrainFromAConvergenceQuiesce(t *testing
 
 func newHarness(t *testing.T, mode model.Mode) *harness {
 	t.Helper()
+	return newHarnessWith(t, mode, validControllerConfig(), nil)
+}
+
+func newHarnessWith(t *testing.T, mode model.Mode, cfg config.Config, engineMemory EngineMemoryProbe) *harness {
+	t.Helper()
 	store := statepkg.NewMemoryStore()
 	now := time.Now().UTC()
 	if err := store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: mode, UpdatedAt: now}); err != nil {
@@ -2807,19 +2437,88 @@ func newHarness(t *testing.T, mode model.Mode) *harness {
 	desktop := &testDesktop{status: model.DesktopStatus{DesktopRunning: true, EngineReachable: true}}
 	scaleSets := scaleset.NewFake()
 	jobs := &testJobLookup{active: map[string]string{}}
-	controller, err := NewReconciler(validControllerConfig(), "test-version", Dependencies{
-		ScaleSets: scaleSets,
-		Workers:   runtime,
-		Desktop:   desktop,
-		Power:     staticPower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}},
-		Resources: staticResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}},
-		State:     store,
-		Jobs:      jobs,
+	controller, err := NewReconciler(cfg, "test-version", Dependencies{
+		ScaleSets:    scaleSets,
+		Workers:      runtime,
+		Desktop:      desktop,
+		Power:        staticPower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}},
+		Resources:    staticResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}},
+		State:        store,
+		Jobs:         jobs,
+		EngineMemory: engineMemory,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &harness{controller: controller, store: store, runtime: runtime, desktop: desktop, scaleSets: scaleSets, jobs: jobs, now: now}
+}
+
+func (h *harness) mustStep(t *testing.T, ctx context.Context) ReconcileResult {
+	t.Helper()
+	result, err := h.controller.Step(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func (h *harness) startStep(ctx context.Context) <-chan ReconcileResult {
+	done := make(chan ReconcileResult, 1)
+	go func() {
+		result, _ := h.controller.Step(ctx)
+		done <- result
+	}()
+	return done
+}
+
+func awaitResult(t *testing.T, done <-chan ReconcileResult, message string) ReconcileResult {
+	t.Helper()
+	select {
+	case result := <-done:
+		return result
+	case <-time.After(time.Second):
+		t.Fatal(message)
+		return ReconcileResult{}
+	}
+}
+
+func (h *harness) countCalls(operation string) int {
+	count := 0
+	for _, call := range h.scaleSets.SnapshotCalls() {
+		if call.Operation == operation {
+			count++
+		}
+	}
+	return count
+}
+
+func (h *harness) countRunnerCalls(operation string, runnerID int64) int {
+	count := 0
+	for _, call := range h.scaleSets.SnapshotCalls() {
+		if call.Operation == operation && call.ScaleSetID == runnerID {
+			count++
+		}
+	}
+	return count
+}
+
+func numberedIdleWorkers(count int) []model.Worker {
+	workers := make([]model.Worker, 0, count)
+	for number := 1; number <= count; number++ {
+		workers = append(workers, model.Worker{
+			ID: fmt.Sprintf("idle-%d", number), Name: fmt.Sprintf("runner-%d", number),
+			PoolID: "org", RunnerID: int64(40 + number), State: model.WorkerIdle,
+		})
+	}
+	return workers
+}
+
+func busyWorker() []model.Worker {
+	return []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
+}
+
+func lostPoll() *scaleset.Error {
+	return &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
 }
 
 type testJobLookup struct {
@@ -3293,7 +2992,6 @@ func (s *flakyEnsure) attemptCount() int { s.mu.Lock(); defer s.mu.Unlock(); ret
 type firstBlockingScaleSet struct {
 	scaleset.Client
 	entered    chan struct{}
-	once       sync.Once
 	mu         sync.Mutex
 	calls      int
 	capacities []int
@@ -3336,7 +3034,7 @@ func (s *firstBlockingScaleSet) Statistics(ctx context.Context, identity scalese
 	s.capacities = append(s.capacities, max)
 	s.mu.Unlock()
 	if call == 1 {
-		s.once.Do(func() { close(s.entered) })
+		close(s.entered)
 		<-ctx.Done()
 		return scaleset.Statistics{}, ctx.Err()
 	}
@@ -3437,32 +3135,23 @@ func requireStepStopped(t *testing.T, err error) {
 	}
 }
 
-type corruptObservedStore struct {
+type failingObservedStore struct {
 	statepkg.Store
+	loadErr     error
 	quarantined bool
 }
 
-func (*corruptObservedStore) LoadObserved(context.Context) (model.ObservedState, error) {
-	return model.ObservedState{}, fmt.Errorf("%w: decode observed.json: invalid character", statepkg.ErrCorruptObserved)
+func (s *failingObservedStore) LoadObserved(context.Context) (model.ObservedState, error) {
+	return model.ObservedState{}, s.loadErr
 }
 
-func (s *corruptObservedStore) QuarantineObserved(context.Context) error {
+func (s *failingObservedStore) QuarantineObserved(context.Context) error {
 	s.quarantined = true
 	return nil
 }
 
-type transientObservedStore struct {
-	statepkg.Store
-	quarantined bool
-}
-
-func (*transientObservedStore) LoadObserved(context.Context) (model.ObservedState, error) {
-	return model.ObservedState{}, fmt.Errorf("lock state: %w", errors.New("sharing violation"))
-}
-
-func (s *transientObservedStore) QuarantineObserved(context.Context) error {
-	s.quarantined = true
-	return nil
+func newCorruptObservedStore(store statepkg.Store) *failingObservedStore {
+	return &failingObservedStore{Store: store, loadErr: fmt.Errorf("%w: decode observed.json: invalid character", statepkg.ErrCorruptObserved)}
 }
 
 type testLogSink struct {
@@ -3509,19 +3198,23 @@ func TestWriteLogDetachesCancellationAndPreservesValues(t *testing.T) {
 		t.Fatalf("diagnostic context value = %v, want trace-123", got)
 	}
 }
+
+func (s *testLogSink) withCode(code string) []LogEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var matched []LogEvent
+	for _, event := range s.events {
+		if event.Code == code {
+			matched = append(matched, event)
+		}
+	}
+	return matched
+}
+
 func (s *testLogSink) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return fmt.Sprintf("%#v", s.events)
-}
-
-func indexOf(values []string, target string) int {
-	for index, value := range values {
-		if value == target {
-			return index
-		}
-	}
-	return -1
 }
 
 func assertProblemCode(t *testing.T, problems []model.Problem, code string) {
@@ -3671,31 +3364,15 @@ func (r *snapshotTrackingRuntime) counts() (full, snapshots int) {
 	return r.fullLists, r.snapshotLists
 }
 
-type delayedStatisticsScaleSets struct {
-	ScaleSetClient
-	delay time.Duration
-}
-
-func (s delayedStatisticsScaleSets) Statistics(ctx context.Context, identity scaleset.Identity, advertisedCapacity int) (scaleset.Statistics, error) {
-	timer := time.NewTimer(s.delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return scaleset.Statistics{}, ctx.Err()
-	case <-timer.C:
-	}
-	return s.ScaleSetClient.Statistics(ctx, identity, advertisedCapacity)
-}
-
 func TestPollCadenceAndRefreshesUseListSnapshotInsteadOfFullList(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
 		tracker := &snapshotTrackingRuntime{testRuntime: harness.runtime}
 		harness.controller.deps.Workers = tracker
-		harness.controller.deps.ScaleSets = delayedStatisticsScaleSets{
-			ScaleSetClient: harness.scaleSets,
-			delay:          2*harness.controller.config.Controller.ReconcileInterval.Duration + time.Second,
+		harness.controller.deps.ScaleSets = &delayedScaleSet{
+			Client: harness.scaleSets,
+			delay:  2*harness.controller.config.Controller.ReconcileInterval.Duration + time.Second,
 		}
 
 		if _, err := harness.controller.Step(context.Background()); err != nil {
@@ -3757,18 +3434,13 @@ func TestWatchSafetyInputsIgnoresWatchCancellationDuringProbes(t *testing.T) {
 					harness.controller.deps.State = cancellingDesiredStore{Store: harness.store, cancel: stopWatch}
 				}
 
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					harness.controller.watchSafetyInputs(
-						watchCtx,
-						model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled},
-						model.PowerSnapshot{ACConnected: true},
-						cancelStep,
-						false,
-					)
-				}()
-				<-done
+				harness.controller.watchSafetyInputs(
+					watchCtx,
+					model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled},
+					model.PowerSnapshot{ACConnected: true},
+					cancelStep,
+					false,
+				)
 				if cause := context.Cause(stepCtx); cause != nil {
 					t.Fatalf("step context canceled with %v, want nil when watch context stops during probe", cause)
 				}

@@ -76,7 +76,7 @@ func TestPartialCapacityAfterRestart(t *testing.T) {
 			h.controller.backoff.MaxAttempts = 1
 			existing := 0
 			if tc.busy {
-				h.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
+				h.runtime.workers = busyWorker()
 				existing = 1
 			}
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
@@ -91,7 +91,7 @@ func TestPartialCapacityAfterRestart(t *testing.T) {
 			}
 			probe := &launchObserver{Client: h.scaleSets, h: h}
 			h.controller.deps.ScaleSets = probe
-			fault := &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
+			fault := lostPoll()
 			h.scaleSets.Errors["statistics:1"] = fault
 			if _, err := h.controller.Step(ctx); !errors.Is(err, fault) || probe.offer != 1 || h.runtime.startCount() != 0 {
 				t.Fatalf("failed offer: %v offer=%d starts=%d", err, probe.offer, h.runtime.startCount())
@@ -124,7 +124,7 @@ func TestPartialCapacityWhilePeerShrinkIsUnconfirmed(t *testing.T) {
 	}
 	h.controller.config.GitHub.Targets[1].Priority = 20
 	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
-	fault := &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
+	fault := lostPoll()
 	h.scaleSets.Errors["statistics:2"] = fault
 	for i, want := range []int{1, 1, 2, 2} {
 		var wantErr error
@@ -150,7 +150,7 @@ func TestUntrustedStartupThenReenable(t *testing.T) {
 			h.controller.backoff.MaxAttempts = 1
 			existing := 0
 			if busy {
-				h.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
+				h.runtime.workers = busyWorker()
 				existing = 1
 			}
 			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
@@ -170,7 +170,7 @@ func TestUntrustedStartupThenReenable(t *testing.T) {
 			}
 			probe := &launchObserver{Client: h.scaleSets, h: h}
 			h.controller.deps.ScaleSets = probe
-			fault := &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
+			fault := lostPoll()
 			h.scaleSets.Errors["statistics:1"] = fault
 			if _, err := h.controller.Step(ctx); !errors.Is(err, fault) || h.runtime.startCount() != 0 {
 				t.Fatalf("offer not confirmed: err=%v starts=%d", err, h.runtime.startCount())
