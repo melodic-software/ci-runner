@@ -35,7 +35,8 @@ foreach ($retired in @('runner', 'githubActions', 'zizmor', 'actionlint')) {
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
 $freshnessMonitor = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\Test-DependencyFreshness.ps1')
 
-Assert-ContainsAll -Text $freshnessMonitor -Message 'Dependency freshness monitor is missing a fail-closed integrity/aging contract: ' -Fragments @(
+Assert-ContainsAll -Text $freshnessMonitor -Message (
+    'Dependency freshness monitor is missing a fail-closed integrity/aging contract: ') -Fragments @(
     'Get-FirstUnadoptedReleaseDate',
     'Get-ReleaseForVersion',
     'Get-RunnerAdoptionCandidate',
@@ -92,7 +93,8 @@ if ($dependencies.go.linuxAmd64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
 if ($dependencies.uv.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
     throw 'uv linux-x64 archive must have an exact lowercase SHA-256 pin'
 }
-Assert-ContainsAll -Text $dockerfile -Message 'Dockerfile dependency pin disagrees with release/dependencies.json: ' -Fragments $dockerfilePins
+Assert-ContainsAll -Text $dockerfile -Fragments $dockerfilePins -Message (
+    'Dockerfile dependency pin disagrees with release/dependencies.json: ')
 
 $workerVerifier = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\verify-worker-image.sh')
 $rootlessDotnetContract = @(
@@ -102,8 +104,10 @@ $rootlessDotnetContract = @(
     'NUGET_PACKAGES=/home/runner/.nuget/packages',
     'PATH=/home/runner/.dotnet:/home/runner/.dotnet/tools:${PATH}'
 )
-Assert-ContainsAll -Text $dockerfile -Message 'Dockerfile is missing the rootless .NET worker contract: ' -Fragments $rootlessDotnetContract
-Assert-ContainsAll -Text $workerVerifier -Message 'Worker image verifier is missing the rootless .NET/toolcache contract: ' -Fragments @(
+Assert-ContainsAll -Text $dockerfile -Fragments $rootlessDotnetContract -Message (
+    'Dockerfile is missing the rootless .NET worker contract: ')
+Assert-ContainsAll -Text $workerVerifier -Message (
+    'Worker image verifier is missing the rootless .NET/toolcache contract: ') -Fragments @(
     'image_env DOTNET_INSTALL_DIR',
     'image_env DOTNET_ROOT',
     'image_env NUGET_PACKAGES',
@@ -155,7 +159,8 @@ $requiredInstallerFragments = @(
     'docker buildx version',
     'https://github.com/docker/buildx/releases/download/'
 )
-Assert-ContainsAll -Text $buildxInstaller -Message 'Verified Buildx installer is missing required behavior: ' -Fragments $requiredInstallerFragments
+Assert-ContainsAll -Text $buildxInstaller -Fragments $requiredInstallerFragments -Message (
+    'Verified Buildx installer is missing required behavior: ')
 
 $buildKitReference = "$($dependencies.buildKit.image)@$($dependencies.buildKit.digest)"
 $scannerReference = "$($dependencies.buildKitSbomScanner.image)@$($dependencies.buildKitSbomScanner.digest)"
@@ -229,7 +234,8 @@ if ($setupBuildxMatches.Count -eq 0) {
 }
 foreach ($match in $setupBuildxMatches) {
     $block = $match.Groups['block'].Value
-    Assert-ContainsAll -Text $block -Message 'Every setup-buildx block must use the reviewed verified-builder contract: missing ' -Fragments @(
+    Assert-ContainsAll -Text $block -Message (
+        'Every setup-buildx block must use the reviewed verified-builder contract: missing ') -Fragments @(
         'cache-binary: false',
         "image=$buildKitReference",
         'buildkitd-flags: --debug=false'
@@ -264,7 +270,8 @@ if (-not $workerAttestationMatch.Success) {
     throw 'Release workflow is missing the worker attestation step'
 }
 $workerAttestationBlock = $workerAttestationMatch.Groups['block'].Value
-Assert-ContainsAll -Text $workerAttestationBlock -Message 'Worker attestation must explicitly request an artifact storage record: ' -Fragments @(
+Assert-ContainsAll -Text $workerAttestationBlock -Message (
+    'Worker attestation must explicitly request an artifact storage record: ') -Fragments @(
     'id: worker-attestation',
     'push-to-registry: true',
     'create-storage-record: true'
@@ -277,7 +284,8 @@ if (-not $storageRecordCheckMatch.Success) {
     throw 'Release workflow is missing the worker storage-record fail-closed check'
 }
 $storageRecordCheckBlock = $storageRecordCheckMatch.Groups['block'].Value
-Assert-ContainsAll -Text $storageRecordCheckBlock -Message 'Worker storage-record check is missing required fail-closed behavior: ' -Fragments @(
+Assert-ContainsAll -Text $storageRecordCheckBlock -Message (
+    'Worker storage-record check is missing required fail-closed behavior: ') -Fragments @(
     "if: `${{ steps.release.outputs.exists != 'true' }}",
     'STORAGE_RECORD_IDS: ${{ steps.worker-attestation.outputs.storage-record-ids }}',
     '[[ "$STORAGE_RECORD_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]]'
@@ -285,7 +293,8 @@ Assert-ContainsAll -Text $storageRecordCheckBlock -Message 'Worker storage-recor
 if ([regex]::Matches($releaseWorkflow, '(?m)^\s+create-storage-record:\s*true\s*$').Count -ne 1) {
     throw 'Only the worker attestation may request an artifact storage record'
 }
-Assert-ContainsAll -Text $releaseTransaction -Message 'Resumable release transaction is missing a fail-closed contract: ' -Fragments @(
+Assert-ContainsAll -Text $releaseTransaction -Message (
+    'Resumable release transaction is missing a fail-closed contract: ') -Fragments @(
     'transactionMarker(sourceSHA)',
     'more than one release exists for the requested tag',
     'await api.deleteAsset(actual.id)',
