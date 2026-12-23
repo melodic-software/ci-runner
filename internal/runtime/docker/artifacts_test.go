@@ -96,11 +96,7 @@ func TestFinalizeRequiresBothArtifactsWithoutClosingTheRecord(t *testing.T) {
 	store := newTestJobStore(t, filepath.Join(root, "state"))
 	sink := newArtifactSinkForTest(t, root, store, defaultArtifactPolicy())
 	metadata := testArtifactMetadata("container-incomplete", "runner-incomplete")
-	writer, err := sink.OpenLog(context.Background(), metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
+	if err := writeLogArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
 	if err := sink.Finalize(context.Background(), metadata); err == nil {
@@ -169,22 +165,10 @@ func TestTotalCapDeletesOldestFinalizedArtifactsFirst(t *testing.T) {
 		MaxFileSizeBytes: 10, RawDiagnosticMaxInputBytes: 20,
 		Retention: 24 * time.Hour, TotalCapBytes: 15, CleanupEvery: time.Nanosecond,
 	})
-	closed := false
-	now := time.Now().UTC()
-	paths := map[string]string{}
-	for index, name := range []string{"oldest", "newest"} {
-		path := filepath.Join(root, "logs", name+".log")
-		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths[name] = path
-		if _, err := store.Upsert(context.Background(), jobindex.Patch{
-			PoolID: "org", RunnerName: name, ContainerID: "container-" + name, LogPath: path,
-			FinalizedAt: now.Add(time.Duration(index-2) * time.Minute), Open: &closed,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	paths := seedCapEntries(t, root, store, time.Now().UTC(), []capEntry{
+		{name: "oldest", age: 2 * time.Minute},
+		{name: "newest", age: time.Minute},
+	})
 	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -324,23 +308,13 @@ func TestArtifactSinkHardensAndVerifiesEveryPublishedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := testArtifactMetadata("container-acl", "runner-acl")
-	writer, err := sink.OpenLog(context.Background(), metadata)
-	if err != nil {
+	if err := writeLogArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Close(); err != nil {
+	if err := writeDiagnosticArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
-	if err := sink.WriteDiagnostics(context.Background(), metadata, strings.NewReader("diagnostics")); err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := ParseResourceEvidence(strings.NewReader(completeResourceEvidence))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if newlyPersisted, err := sink.WriteResourceEvidence(context.Background(), metadata, evidence); err != nil || !newlyPersisted {
-		t.Fatalf("resource evidence newlyPersisted=%t error=%v", newlyPersisted, err)
-	}
+	persistNewResourceEvidence(t, sink, metadata)
 	record, err := store.FindByRunner(context.Background(), metadata.PoolID, metadata.WorkerName)
 	if err != nil {
 		t.Fatal(err)
@@ -362,28 +336,17 @@ func TestResourceEvidenceIsDurableAndRequiredBeforeFinalization(t *testing.T) {
 	store := newTestJobStore(t, filepath.Join(root, "state"))
 	sink := newArtifactSinkForTest(t, root, store, defaultArtifactPolicy())
 	metadata := testArtifactMetadata("container-resources", "runner-resources")
-	writer, err := sink.OpenLog(context.Background(), metadata)
-	if err != nil {
+	if err := writeLogArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := sink.WriteDiagnostics(context.Background(), metadata, strings.NewReader("diagnostics")); err != nil {
+	if err := writeDiagnosticArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
 	if err := sink.Finalize(context.Background(), metadata); err == nil {
 		t.Fatal("worker finalized without terminal resource evidence")
 	}
-	evidence, err := ParseResourceEvidence(strings.NewReader(completeResourceEvidence))
-	if err != nil {
-		t.Fatal(err)
-	}
-	newlyPersisted, err := sink.WriteResourceEvidence(context.Background(), metadata, evidence)
-	if err != nil || !newlyPersisted {
-		t.Fatalf("resource evidence newlyPersisted=%t error=%v", newlyPersisted, err)
-	}
-	if newlyPersisted, err = sink.WriteResourceEvidence(context.Background(), metadata, evidence); err != nil || newlyPersisted {
+	evidence := persistNewResourceEvidence(t, sink, metadata)
+	if newlyPersisted, err := sink.WriteResourceEvidence(context.Background(), metadata, evidence); err != nil || newlyPersisted {
 		t.Fatalf("resource evidence retry newlyPersisted=%t error=%v", newlyPersisted, err)
 	}
 	if err := sink.Finalize(context.Background(), metadata); err != nil {
@@ -415,23 +378,13 @@ func TestCleanupDerivesAndRemovesResourceSidecarWithoutIndexField(t *testing.T) 
 	policy.Retention = time.Nanosecond
 	sink := newArtifactSinkForTest(t, root, store, policy)
 	metadata := testArtifactMetadata("container-clean-resources", "runner-clean-resources")
-	writer, err := sink.OpenLog(context.Background(), metadata)
-	if err != nil {
+	if err := writeLogArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Close(); err != nil {
+	if err := writeDiagnosticArtifact(sink, metadata); err != nil {
 		t.Fatal(err)
 	}
-	if err := sink.WriteDiagnostics(context.Background(), metadata, strings.NewReader("diagnostics")); err != nil {
-		t.Fatal(err)
-	}
-	evidence, err := ParseResourceEvidence(strings.NewReader(completeResourceEvidence))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if newlyPersisted, err := sink.WriteResourceEvidence(context.Background(), metadata, evidence); err != nil || !newlyPersisted {
-		t.Fatalf("resource evidence newlyPersisted=%t error=%v", newlyPersisted, err)
-	}
+	persistNewResourceEvidence(t, sink, metadata)
 	if err := sink.Finalize(context.Background(), metadata); err != nil {
 		t.Fatal(err)
 	}
@@ -461,13 +414,8 @@ func TestCleanupSweepsOrphansWhenTheCatalogIsAbsent(t *testing.T) {
 	store := newTestJobStore(t, filepath.Join(root, "state"))
 	sink := newArtifactSinkForTest(t, root, store, defaultArtifactPolicy())
 	orphan := filepath.Join(root, "logs", "stranded.log")
-	if err := os.WriteFile(orphan, []byte("stranded"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	old := time.Now().Add(-24 * time.Hour)
-	if err := os.Chtimes(orphan, old, old); err != nil {
-		t.Fatal(err)
-	}
+	writeAgedFile(t, orphan, []byte("stranded"), old)
 
 	if err := sink.CleanupNow(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -506,13 +454,8 @@ func TestCleanupDeletesNothingWhenTheCatalogCannotBeRead(t *testing.T) {
 	root := t.TempDir()
 	sink := newArtifactSinkForTest(t, root, failingJobStore{}, defaultArtifactPolicy())
 	orphan := filepath.Join(root, "logs", "unknown.log")
-	if err := os.WriteFile(orphan, []byte("unknown"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	old := time.Now().Add(-24 * time.Hour)
-	if err := os.Chtimes(orphan, old, old); err != nil {
-		t.Fatal(err)
-	}
+	writeAgedFile(t, orphan, []byte("unknown"), old)
 
 	if err := sink.CleanupNow(context.Background(), nil); err == nil {
 		t.Fatal("an unreadable catalog must surface as an error")
@@ -526,10 +469,7 @@ func TestCapSweepProtectsOpenRecordsAndInFlightTemporaries(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	store := newTestJobStore(t, filepath.Join(root, "state"))
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 64, RawDiagnosticMaxInputBytes: 128,
-		Retention: 24 * time.Hour, TotalCapBytes: 64, CleanupEvery: time.Nanosecond,
-	})
+	sink := newArtifactSinkForTest(t, root, store, capSweepPolicy(64))
 	now := time.Now().UTC()
 	open := true
 	closed := false
@@ -582,10 +522,7 @@ func TestProtectedCountedBytesDoNotForceHealthyArtifactDeletion(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	store := newTestJobStore(t, filepath.Join(root, "state"))
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 32, RawDiagnosticMaxInputBytes: 128,
-		Retention: 24 * time.Hour, TotalCapBytes: 32, CleanupEvery: time.Nanosecond,
-	})
+	sink := newArtifactSinkForTest(t, root, store, capSweepPolicy(32))
 	now := time.Now().UTC()
 	closed := false
 	healthyPath := filepath.Join(root, "logs", "healthy.log")
@@ -617,10 +554,7 @@ func TestCapSweepProtectsDegradedMetadataPathsForAdoptedContainer(t *testing.T) 
 	t.Parallel()
 	root := t.TempDir()
 	store := newTestJobStore(t, filepath.Join(root, "state"))
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 32, RawDiagnosticMaxInputBytes: 128,
-		Retention: 24 * time.Hour, TotalCapBytes: 32, CleanupEvery: time.Nanosecond,
-	})
+	sink := newArtifactSinkForTest(t, root, store, capSweepPolicy(32))
 	containerID := "abcdef0123456789"
 	adopted := testArtifactMetadata(containerID, "runner-live")
 	degradedDiag := filepath.Join(root, "diag", artifactBaseName(degradedArtifactMetadata(containerID))+"-diag.tar.gz")
@@ -639,21 +573,13 @@ func TestCapSweepEvictsUnreferencedOrphansOldestFirst(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	store := newTestJobStore(t, filepath.Join(root, "state"))
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 32, RawDiagnosticMaxInputBytes: 128,
-		Retention: 24 * time.Hour, TotalCapBytes: 32, CleanupEvery: time.Nanosecond,
-	})
+	sink := newArtifactSinkForTest(t, root, store, capSweepPolicy(32))
 	now := time.Now().UTC()
 	paths := map[string]string{}
 	for index, name := range []string{"oldest-orphan", "newest-orphan"} {
 		path := filepath.Join(root, "logs", name+".log")
-		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 20), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		modTime := now.Add(time.Duration(index-1) * time.Hour)
-		if err := os.Chtimes(path, modTime, modTime); err != nil {
-			t.Fatal(err)
-		}
+		writeAgedFile(t, path, bytes.Repeat([]byte{byte('a' + index)}, 20), modTime)
 		paths[name] = path
 	}
 	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
@@ -671,10 +597,7 @@ func TestCleanupPerPathReferenceSurvivesSiblingPathStatError(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	store := newTestJobStore(t, filepath.Join(root, "state"))
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 32, RawDiagnosticMaxInputBytes: 128,
-		Retention: 24 * time.Hour, TotalCapBytes: 32, CleanupEvery: time.Nanosecond,
-	})
+	sink := newArtifactSinkForTest(t, root, store, capSweepPolicy(32))
 	now := time.Now().UTC()
 	closed := false
 	logPath := filepath.Join(root, "logs", "valid.log")
@@ -800,10 +723,14 @@ func TestRetentionSweepStopsWhenTheContextIsCancelled(t *testing.T) {
 type countingJobStore struct {
 	jobindex.Store
 	loads, upserts int
+	failLoads      map[int]error
 }
 
 func (s *countingJobStore) Load(ctx context.Context) (jobindex.Catalog, error) {
 	s.loads++
+	if err, ok := s.failLoads[s.loads]; ok {
+		return jobindex.Catalog{}, err
+	}
 	return s.Store.Load(ctx)
 }
 
@@ -827,7 +754,7 @@ func (failingJobStore) Upsert(context.Context, jobindex.Patch) (jobindex.Record,
 	return jobindex.Record{}, nil
 }
 
-func newArtifactSinkForTest(t *testing.T, root string, store jobindex.Store, policy ArtifactPolicy) *FileArtifactSink {
+func newArtifactSinkForTest(t testing.TB, root string, store jobindex.Store, policy ArtifactPolicy) *FileArtifactSink {
 	t.Helper()
 	sink, err := NewFileArtifactSink(filepath.Join(root, "logs"), filepath.Join(root, "diag"), store, testJobACL{}, policy)
 	if err != nil {
@@ -841,6 +768,50 @@ func defaultArtifactPolicy() ArtifactPolicy {
 		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
 		Retention: time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: time.Minute,
 	}
+}
+
+func persistNewResourceEvidence(t *testing.T, sink *FileArtifactSink, metadata ArtifactMetadata) ResourceEvidence {
+	t.Helper()
+	evidence, err := ParseResourceEvidence(strings.NewReader(completeResourceEvidence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newlyPersisted, err := sink.WriteResourceEvidence(context.Background(), metadata, evidence); err != nil || !newlyPersisted {
+		t.Fatalf("resource evidence newlyPersisted=%t error=%v", newlyPersisted, err)
+	}
+	return evidence
+}
+
+func capSweepPolicy(limit uint64) ArtifactPolicy {
+	return ArtifactPolicy{
+		MaxFileSizeBytes: limit, RawDiagnosticMaxInputBytes: 128,
+		Retention: 24 * time.Hour, TotalCapBytes: limit, CleanupEvery: time.Nanosecond,
+	}
+}
+
+type capEntry struct {
+	name, result string
+	age          time.Duration
+}
+
+func seedCapEntries(t *testing.T, root string, store jobindex.Store, now time.Time, entries []capEntry) map[string]string {
+	t.Helper()
+	closed := false
+	paths := make(map[string]string, len(entries))
+	for index, entry := range entries {
+		path := filepath.Join(root, "logs", entry.name+".log")
+		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths[entry.name] = path
+		if _, err := store.Upsert(context.Background(), jobindex.Patch{
+			PoolID: "org", RunnerName: entry.name, ContainerID: "container-" + entry.name,
+			Result: entry.result, LogPath: path, FinalizedAt: now.Add(-entry.age), Open: &closed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
 }
 
 func testArtifactMetadata(containerID, runnerName string) ArtifactMetadata {
@@ -882,34 +853,15 @@ func (a *recordingArtifactACL) wasHardened(path string) bool {
 	return a.hardened[filepath.Clean(path)]
 }
 
-type scriptedLoadJobStore struct {
-	jobindex.Store
-	loads     int
-	failLoads map[int]error
-}
-
-func (s *scriptedLoadJobStore) Load(ctx context.Context) (jobindex.Catalog, error) {
-	s.loads++
-	if err, ok := s.failLoads[s.loads]; ok {
-		return jobindex.Catalog{}, err
-	}
-	return s.Store.Load(ctx)
-}
-
-func TestCanceledCleanupDoesNotAdvanceScheduleAndRetriesImmediately(t *testing.T) {
-	t.Parallel()
+func newFailedSweepSink(t *testing.T, now *time.Time, sweepErr error) (*FileArtifactSink, *countingJobStore, string) {
+	t.Helper()
 	root := t.TempDir()
 	baseStore := newTestJobStore(t, filepath.Join(root, "state"))
-	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	store := &scriptedLoadJobStore{
-		Store:     baseStore,
-		failLoads: map[int]error{2: context.Canceled},
-	}
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
-		Retention: 24 * time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: 24 * time.Hour,
-	})
-	sink.now = func() time.Time { return now }
+	store := &countingJobStore{Store: baseStore, failLoads: map[int]error{2: sweepErr}}
+	policy := defaultArtifactPolicy()
+	policy.Retention, policy.CleanupEvery = 24*time.Hour, 24*time.Hour
+	sink := newArtifactSinkForTest(t, root, store, policy)
+	sink.now = func() time.Time { return *now }
 	expiredPath := filepath.Join(root, "logs", "expired.log")
 	if err := os.WriteFile(expiredPath, []byte("expired"), 0o600); err != nil {
 		t.Fatal(err)
@@ -921,6 +873,13 @@ func TestCanceledCleanupDoesNotAdvanceScheduleAndRetriesImmediately(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return sink, store, expiredPath
+}
+
+func TestCanceledCleanupDoesNotAdvanceScheduleAndRetriesImmediately(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sink, _, expiredPath := newFailedSweepSink(t, &now, context.Canceled)
 
 	if err := sink.AdoptAndCleanup(context.Background(), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("first sweep error = %v, want context.Canceled", err)
@@ -939,30 +898,9 @@ func TestCanceledCleanupDoesNotAdvanceScheduleAndRetriesImmediately(t *testing.T
 
 func TestFailedCleanupRetriesAfterBoundedBackoffInsteadOfFullCleanupEvery(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	baseStore := newTestJobStore(t, filepath.Join(root, "state"))
 	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	transientErr := errors.New("temporary disk error")
-	store := &scriptedLoadJobStore{
-		Store:     baseStore,
-		failLoads: map[int]error{2: transientErr},
-	}
-	sink := newArtifactSinkForTest(t, root, store, ArtifactPolicy{
-		MaxFileSizeBytes: 1 << 20, RawDiagnosticMaxInputBytes: 2 << 20,
-		Retention: 24 * time.Hour, TotalCapBytes: 4 << 20, CleanupEvery: 24 * time.Hour,
-	})
-	sink.now = func() time.Time { return now }
-	expiredPath := filepath.Join(root, "logs", "expired.log")
-	if err := os.WriteFile(expiredPath, []byte("expired"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	closed := false
-	if _, err := baseStore.Upsert(context.Background(), jobindex.Patch{
-		PoolID: "org", RunnerName: "expired", ContainerID: "container-expired",
-		LogPath: expiredPath, FinalizedAt: now.Add(-48 * time.Hour), Open: &closed,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	sink, store, expiredPath := newFailedSweepSink(t, &now, transientErr)
 
 	if err := sink.AdoptAndCleanup(context.Background(), nil); !errors.Is(err, transientErr) {
 		t.Fatalf("first sweep error = %v, want transient error", err)
@@ -1006,31 +944,12 @@ func TestTotalCapEvictsSucceededArtifactsBeforeNonSucceeded(t *testing.T) {
 	})
 	sink.now = func() time.Time { return now }
 
-	closed := false
-	entries := []struct {
-		name   string
-		result string
-		age    time.Duration
-	}{
+	paths := seedCapEntries(t, root, store, now, []capEntry{
 		{name: "old-failed", result: "failed", age: 4 * time.Hour},
 		{name: "old-canceled", result: "canceled", age: 3 * time.Hour},
 		{name: "newer-succeeded", result: "Succeeded", age: 2 * time.Hour},
 		{name: "newest-success", result: "success", age: 1 * time.Hour},
-	}
-	paths := make(map[string]string, len(entries))
-	for index, entry := range entries {
-		path := filepath.Join(root, "logs", entry.name+".log")
-		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths[entry.name] = path
-		if _, err := store.Upsert(context.Background(), jobindex.Patch{
-			PoolID: "org", RunnerName: entry.name, ContainerID: "container-" + entry.name,
-			Result: entry.result, LogPath: path, FinalizedAt: now.Add(-entry.age), Open: &closed,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 
 	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -1058,32 +977,13 @@ func TestTotalCapStillEvictsExpiredFailuresAndFallsBackToNonSucceededOverCap(t *
 	})
 	sink.now = func() time.Time { return now }
 
-	closed := false
-	entries := []struct {
-		name   string
-		result string
-		age    time.Duration
-	}{
+	paths := seedCapEntries(t, root, store, now, []capEntry{
 		{name: "expired-failed", result: "failed", age: 30 * time.Hour},
 		{name: "older-failed", result: "failed", age: 3 * time.Hour},
 		{name: "middle-unknown", result: "", age: 2 * time.Hour},
 		{name: "newer-failed", result: "failed", age: 1 * time.Hour},
 		{name: "recent-succeeded", result: "succeeded", age: 30 * time.Minute},
-	}
-	paths := make(map[string]string, len(entries))
-	for index, entry := range entries {
-		path := filepath.Join(root, "logs", entry.name+".log")
-		if err := os.WriteFile(path, bytes.Repeat([]byte{byte('a' + index)}, 10), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		paths[entry.name] = path
-		if _, err := store.Upsert(context.Background(), jobindex.Patch{
-			PoolID: "org", RunnerName: entry.name, ContainerID: "container-" + entry.name,
-			Result: entry.result, LogPath: path, FinalizedAt: now.Add(-entry.age), Open: &closed,
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 
 	if err := sink.AdoptAndCleanup(context.Background(), nil); err != nil {
 		t.Fatal(err)

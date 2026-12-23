@@ -23,12 +23,7 @@ func (s missingReply) Statistics(ctx context.Context, id scaleset.Identity, offe
 
 func TestDiagnosticLostAcknowledgement(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []drainTransition{
-		{"first positive", 0, 1, 1, 1},
-		{"shrink", 3, 1, 2, 1},
-		{"zero with work", 3, 0, 2, 3},
-		{"empty zero", 3, 0, 0, 0},
-	} {
+	for _, tc := range drainTransitions {
 		for _, rejected := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/rejected_%t", tc.name, rejected), func(t *testing.T) {
 				h := liveDrainOffer(t, tc.prior, tc.offered)
@@ -46,12 +41,7 @@ func TestDiagnosticLostAcknowledgement(t *testing.T) {
 				if !errors.Is(err, fault) || len(result.Observed.Pools) != 1 || result.Observed.Pools[0].CapacityAcknowledged {
 					t.Fatalf("missing fault: %v pools=%+v", err, result.Observed.Pools)
 				}
-				var offers []int
-				for _, call := range h.scaleSets.SnapshotCalls() {
-					if call.Operation == "statistics" {
-						offers = append(offers, call.MaxCapacity)
-					}
-				}
+				offers := offeredCapacities(h.scaleSets.SnapshotCalls(), 1)
 				if len(offers) != 1 || offers[0] != tc.offered {
 					t.Fatalf("offers=%v want %d", offers, tc.offered)
 				}

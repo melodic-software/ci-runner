@@ -37,6 +37,16 @@ const (
 	PhaseDegraded            Phase = "degraded"
 )
 
+func (p Phase) Valid() bool {
+	switch p {
+	case PhaseStarting, PhaseReady, PhaseResourceConstrained, PhasePowerSuspended,
+		PhaseDraining, PhaseDisabled, PhaseGaming, PhaseDegraded:
+		return true
+	default:
+		return false
+	}
+}
+
 // QuiesceReason names why the controller is holding capacity at zero and
 // draining. It is diagnostic output only: no value selects or changes a phase.
 type QuiesceReason string

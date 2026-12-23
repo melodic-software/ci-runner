@@ -14,18 +14,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const (
-	daclSecurityInformation          = 0x00000004
-	protectedDACLSecurityInformation = 0x80000000
-)
-
-const (
-	securityDescriptorDACLProtected = 0x1000
-	accessAllowedACEType            = 0
-	objectInheritACE                = 0x1
-	containerInheritACE             = 0x2
-	fileAllAccess                   = 0x001f01ff
-)
+const fileAllAccess = 0x001f01ff
 
 var (
 	advapi32                                = syscall.NewLazyDLL("advapi32.dll")
@@ -99,7 +88,7 @@ func setFileDACL(path, sddl string) (resultErr error) {
 	}
 	result, _, callErr = procSetFileSecurity.Call(
 		uintptr(unsafe.Pointer(pathPointer)),
-		daclSecurityInformation|protectedDACLSecurityInformation,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		descriptor,
 	)
 	if result == 0 {
@@ -113,7 +102,7 @@ func verifyFileDACL(path, currentSID string, directory bool) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	var control uint16
+	var control windows.SECURITY_DESCRIPTOR_CONTROL
 	var revision uint32
 	result, _, callErr := procGetSecurityDescriptorControl.Call(
 		uintptr(unsafe.Pointer(&descriptor[0])),
@@ -123,7 +112,7 @@ func verifyFileDACL(path, currentSID string, directory bool) (resultErr error) {
 	if result == 0 {
 		return fmt.Errorf("read security descriptor control: %w", callError(callErr))
 	}
-	if control&securityDescriptorDACLProtected == 0 {
+	if control&windows.SE_DACL_PROTECTED == 0 {
 		return errors.New("ACL inheritance is not protected")
 	}
 
@@ -162,7 +151,7 @@ func verifyFileDACL(path, currentSID string, directory bool) (resultErr error) {
 
 	expectedFlags := byte(0)
 	if directory {
-		expectedFlags = objectInheritACE | containerInheritACE
+		expectedFlags = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 	}
 	currentCount, systemCount := 0, 0
 	for index := range acl.AceCount {
@@ -170,7 +159,7 @@ func verifyFileDACL(path, currentSID string, directory bool) (resultErr error) {
 		if err := windows.GetAce(acl, uint32(index), &ace); err != nil {
 			return fmt.Errorf("read ACL entry %d: %w", index, err)
 		}
-		if ace.Header.AceType != accessAllowedACEType || ace.Header.AceFlags != expectedFlags || ace.Mask != fileAllAccess {
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags != expectedFlags || ace.Mask != fileAllAccess {
 			return fmt.Errorf("ACL entry %d is not the expected inheritable full-control allow entry", index)
 		}
 		sidPointer := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
@@ -198,7 +187,7 @@ func readFileSecurityDescriptor(path string) ([]byte, error) {
 	var required uint32
 	_, _, callErr := procGetFileSecurity.Call(
 		uintptr(unsafe.Pointer(pointer)),
-		daclSecurityInformation,
+		windows.DACL_SECURITY_INFORMATION,
 		0,
 		0,
 		uintptr(unsafe.Pointer(&required)),
@@ -209,7 +198,7 @@ func readFileSecurityDescriptor(path string) ([]byte, error) {
 	descriptor := make([]byte, required)
 	result, _, callErr := procGetFileSecurity.Call(
 		uintptr(unsafe.Pointer(pointer)),
-		daclSecurityInformation,
+		windows.DACL_SECURITY_INFORMATION,
 		uintptr(unsafe.Pointer(&descriptor[0])),
 		uintptr(required),
 		uintptr(unsafe.Pointer(&required)),

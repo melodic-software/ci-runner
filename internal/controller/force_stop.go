@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/melodic-software/ci-runner/internal/control"
 	"github.com/melodic-software/ci-runner/internal/model"
 )
 
@@ -20,13 +21,9 @@ type ForceStopRuntime interface {
 	ForceStop(context.Context, string) error
 }
 
-type ForceStopTarget struct {
-	WorkerID string            `json:"workerId"`
-	PoolID   string            `json:"poolId"`
-	Name     string            `json:"name"`
-	State    model.WorkerState `json:"state"`
-	JobID    string            `json:"jobId,omitempty"`
-}
+// ForceStopTarget is the control protocol's own type, so targets cross the
+// control plane without conversion.
+type ForceStopTarget = control.ForceStopTarget
 
 // ForceStopPreview returns the exact set that must be shown before typed
 // confirmation. Callers must first request disabled mode and observe every

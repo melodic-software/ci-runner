@@ -109,13 +109,8 @@ func TestPollHistoryDiscardsObsoleteAssignmentAfterLostSave(t *testing.T) {
 			h := newHarness(t, model.ModeEnabled)
 			ctx := t.Context()
 			h.controller.config.GitHub.Targets[0].WarmIdle = 0
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
-				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 2,
-				MaxCapacity: 3, DrainServiceCapacity: 3, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
-			h.runtime.workers = []model.Worker{{ID: "a", PoolID: "org", State: model.WorkerBusy}, {ID: "b", PoolID: "org", State: model.WorkerBusy}}
+			saveAssignedOffer(t, h, 3)
+			h.runtime.workers = busyPair()
 			store := &lostPollSave{StateStore: h.store, Client: h.scaleSets, fault: errors.New("lost close")}
 			h.controller.deps.State, h.controller.deps.ScaleSets = store, store
 			if failed {

@@ -737,10 +737,7 @@ func TestSaveWritesCompactJSONReadableByStrictSchemaV1Decoder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var legacy struct {
-		SchemaVersion int            `json:"schemaVersion"`
-		Records       []legacyRecord `json:"records"`
-	}
+	var legacy legacyCatalog
 	decoder := json.NewDecoder(bytes.NewReader(rawCatalog))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&legacy); err != nil {

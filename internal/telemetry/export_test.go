@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -22,10 +22,7 @@ func TestServiceResourceIdentityContract(t *testing.T) {
 		"service.instance.id": "melo-desk-001",
 		"host.name":           "melo-desk-001",
 	}
-	got := make(map[string]string, len(identity.Attributes()))
-	for _, attr := range identity.Attributes() {
-		got[string(attr.Key)] = attr.Value.String()
-	}
+	got := resourceAttributes(identity)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resource identity = %#v, want %#v", got, want)
 	}
@@ -46,14 +43,8 @@ func TestServiceResourceIdentityContract(t *testing.T) {
 	_, finish := recorder.BeginReconcile(context.Background())
 	finish(ReconcileSnapshot{Valid: true, Phase: "ready"}, nil)
 
-	var collected metricdata.ResourceMetrics
-	if err := reader.Collect(context.Background(), &collected); err != nil {
-		t.Fatal(err)
-	}
-	metricAttrs := make(map[string]string, len(collected.Resource.Attributes()))
-	for _, attr := range collected.Resource.Attributes() {
-		metricAttrs[string(attr.Key)] = attr.Value.String()
-	}
+	collected := collectMetrics(t, reader)
+	metricAttrs := resourceAttributes(collected.Resource)
 	if !reflect.DeepEqual(metricAttrs, want) {
 		t.Fatalf("metric resource = %#v, want %#v", metricAttrs, want)
 	}
@@ -61,19 +52,22 @@ func TestServiceResourceIdentityContract(t *testing.T) {
 	if len(gotSpans) != 1 {
 		t.Fatalf("spans = %d, want 1", len(gotSpans))
 	}
-	spanAttrs := make(map[string]string, len(gotSpans[0].Resource.Attributes()))
-	for _, attr := range gotSpans[0].Resource.Attributes() {
-		spanAttrs[string(attr.Key)] = attr.Value.String()
-	}
+	spanAttrs := resourceAttributes(gotSpans[0].Resource)
 	if !reflect.DeepEqual(spanAttrs, want) {
 		t.Fatalf("span resource = %#v, want %#v", spanAttrs, want)
 	}
 }
 
-func TestOTELHeadersAreNeverEchoedInProblems(t *testing.T) {
-	for _, variable := range telemetryEnvironmentVariables() {
-		t.Setenv(variable, "")
+func resourceAttributes(source *resource.Resource) map[string]string {
+	attributes := make(map[string]string, len(source.Attributes()))
+	for _, attr := range source.Attributes() {
+		attributes[string(attr.Key)] = attr.Value.String()
 	}
+	return attributes
+}
+
+func TestOTELHeadersAreNeverEchoedInProblems(t *testing.T) {
+	clearTelemetryEnvironment(t)
 	const secretHeader = "Authorization=Bearer super-secret-otlp-token"
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", secretHeader)
 	t.Setenv("OTEL_TRACES_EXPORTER", "invalid-exporter")
@@ -89,9 +83,7 @@ func TestOTELHeadersAreNeverEchoedInProblems(t *testing.T) {
 }
 
 func TestTelemetryIsDisabledWhenStandardOTELConfigurationIsUnset(t *testing.T) {
-	for _, variable := range telemetryEnvironmentVariables() {
-		t.Setenv(variable, "")
-	}
+	clearTelemetryEnvironment(t)
 	provider, problems := NewFromEnv(context.Background(), Options{HostID: "melo-desk-001", Version: "1.2.3"})
 	if len(problems) != 0 {
 		t.Fatalf("problems = %v", problems)
@@ -105,9 +97,7 @@ func TestTelemetryIsDisabledWhenStandardOTELConfigurationIsUnset(t *testing.T) {
 }
 
 func TestConfiguredExportUsesReviewedSettingsInsteadOfSignalEnvironment(t *testing.T) {
-	for _, variable := range telemetryEnvironmentVariables() {
-		t.Setenv(variable, "")
-	}
+	clearTelemetryEnvironment(t)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 	t.Setenv("OTEL_TRACES_EXPORTER", "none")
 	provider, problems := NewFromEnv(context.Background(), Options{
@@ -136,9 +126,7 @@ func TestHTTPSignalEndpointUsesStandardSignalPaths(t *testing.T) {
 }
 
 func TestOTELSDKDisabledOverridesConfiguredEndpoint(t *testing.T) {
-	for _, variable := range telemetryEnvironmentVariables() {
-		t.Setenv(variable, "")
-	}
+	clearTelemetryEnvironment(t)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
 	provider, problems := NewFromEnv(context.Background(), Options{HostID: "melo-desk-001", Version: "1.2.3"})
@@ -148,9 +136,7 @@ func TestOTELSDKDisabledOverridesConfiguredEndpoint(t *testing.T) {
 }
 
 func TestInvalidSDKDisabledFailsSafelyWithoutExporter(t *testing.T) {
-	for _, variable := range telemetryEnvironmentVariables() {
-		t.Setenv(variable, "")
-	}
+	clearTelemetryEnvironment(t)
 	t.Setenv("OTEL_SDK_DISABLED", "sometimes")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
 	provider, problems := NewFromEnv(context.Background(), Options{HostID: "melo-desk-001", Version: "1.2.3"})
@@ -198,12 +184,15 @@ func mapLookup(values map[string]string) environmentLookup {
 	}
 }
 
-func telemetryEnvironmentVariables() []string {
-	return []string{
+func clearTelemetryEnvironment(t *testing.T) {
+	t.Helper()
+	for _, variable := range []string{
 		"OTEL_SDK_DISABLED", "OTEL_TRACES_EXPORTER", "OTEL_METRICS_EXPORTER",
 		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL",
 		"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
 		"OTEL_METRIC_EXPORT_INTERVAL", "OTEL_METRIC_EXPORT_TIMEOUT",
+	} {
+		t.Setenv(variable, "")
 	}
 }

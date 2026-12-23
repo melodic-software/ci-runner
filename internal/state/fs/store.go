@@ -47,12 +47,6 @@ type AccessController interface {
 	Harden(string) error
 }
 
-// ReplaceFileAtomic and SyncDirectory expose the same platform durability
-// primitives to other state files (notably jobs.json) without duplicating
-// Windows MoveFileExW semantics.
-func ReplaceFileAtomic(source, target string) error { return atomicReplace(source, target) }
-func SyncDirectory(path string) error               { return syncDirectory(path) }
-
 type unknownFieldPolicy int
 
 const (
@@ -147,7 +141,11 @@ func (s *Store) SaveRestartReceipt(ctx context.Context, value model.RestartRecei
 // same-volume hard link while leaving the source in place. Leaving the corrupt
 // source until a later successful atomic SaveObserved means a crash can never
 // turn recovery into an unsafe "state missing" startup.
-func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
+func (s *Store) QuarantineObserved(ctx context.Context) error {
+	return s.withLock(ctx, s.quarantineObservedLocked)
+}
+
+func (s *Store) withLock(ctx context.Context, action func() error) (resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -160,6 +158,10 @@ func (s *Store) QuarantineObserved(ctx context.Context) (resultErr error) {
 			resultErr = errors.Join(resultErr, fmt.Errorf("unlock state: %w", unlockErr))
 		}
 	}()
+	return action()
+}
+
+func (s *Store) quarantineObservedLocked() error {
 	source := filepath.Join(s.directory, observedFilename)
 	sourceInfo, err := os.Stat(source)
 	if err != nil {
@@ -275,20 +277,11 @@ func parseCorruptObservedEvidence(name string) (corruptObservedEvidence, bool) {
 	return corruptObservedEvidence{name: name, stamp: core[:separator], attempt: attempt}, true
 }
 
-func (s *Store) load(ctx context.Context, name string, destination any, unknown unknownFieldPolicy) (resultErr error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	unlock, err := s.locker.Lock(ctx)
-	if err != nil {
-		return fmt.Errorf("lock state: %w", err)
-	}
-	defer func() {
-		if unlockErr := unlock(); unlockErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("unlock state: %w", unlockErr))
-		}
-	}()
+func (s *Store) load(ctx context.Context, name string, destination any, unknown unknownFieldPolicy) error {
+	return s.withLock(ctx, func() error { return s.loadLocked(name, destination, unknown) })
+}
 
+func (s *Store) loadLocked(name string, destination any, unknown unknownFieldPolicy) (resultErr error) {
 	file, err := os.Open(filepath.Join(s.directory, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return state.ErrNotFound
@@ -326,20 +319,11 @@ func (s *Store) load(ctx context.Context, name string, destination any, unknown 
 	return nil
 }
 
-func (s *Store) save(ctx context.Context, name string, value any) (resultErr error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	unlock, err := s.locker.Lock(ctx)
-	if err != nil {
-		return fmt.Errorf("lock state: %w", err)
-	}
-	defer func() {
-		if unlockErr := unlock(); unlockErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("unlock state: %w", unlockErr))
-		}
-	}()
+func (s *Store) save(ctx context.Context, name string, value any) error {
+	return s.withLock(ctx, func() error { return s.saveLocked(name, value) })
+}
 
+func (s *Store) saveLocked(name string, value any) error {
 	if err := os.MkdirAll(s.directory, 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
@@ -425,7 +409,7 @@ func validateObserved(value model.ObservedState) error {
 	if value.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported schemaVersion %d", value.SchemaVersion)
 	}
-	if !validPhase(value.Phase) {
+	if !value.Phase.Valid() {
 		return fmt.Errorf("unsupported phase %q", value.Phase)
 	}
 	if value.HeartbeatAt.IsZero() {
@@ -479,17 +463,6 @@ func validateRestartReceipt(value model.RestartReceipt) error {
 		return errors.New("completedAt is required")
 	}
 	return nil
-}
-
-func validPhase(value model.Phase) bool {
-	switch value {
-	case model.PhaseStarting, model.PhaseReady, model.PhaseResourceConstrained,
-		model.PhasePowerSuspended, model.PhaseDraining, model.PhaseDisabled,
-		model.PhaseGaming, model.PhaseDegraded:
-		return true
-	default:
-		return false
-	}
 }
 
 var _ state.Store = (*Store)(nil)

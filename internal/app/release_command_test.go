@@ -1,23 +1,13 @@
 package app
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestValidateReleaseCandidateUsesStrictCompatibilityLoader(t *testing.T) {
 	manifest := validCompatibilityManifest()
-	contents, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "compatibility.json")
-	if err := os.WriteFile(path, contents, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := writeCompatibilityManifest(t, manifest)
 	result, err := validateReleaseCandidate(path, "1.2.3", "1.2.3")
 	if err != nil {
 		t.Fatalf("validateReleaseCandidate: %v", err)
@@ -33,14 +23,7 @@ func TestValidateReleaseCandidateRejectsWrongBinaryAndManifestEvidence(t *testin
 	}
 	manifest := validCompatibilityManifest()
 	manifest.Evidence.WorkerProvenance = "oci://wrong#provenance"
-	contents, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "compatibility.json")
-	if err := os.WriteFile(path, contents, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := writeCompatibilityManifest(t, manifest)
 	if _, err := validateReleaseCandidate(path, "1.2.3", "1.2.3"); err == nil || !strings.Contains(err.Error(), "worker provenance") {
 		t.Fatalf("expected evidence mismatch, got %v", err)
 	}

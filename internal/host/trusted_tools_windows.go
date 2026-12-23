@@ -52,7 +52,7 @@ func verifyTrustedExecutable(path string) (string, error) {
 		return "", fmt.Errorf("trusted executable path %q is not an absolute local-drive path", clean)
 	}
 	current := volume + string(filepath.Separator)
-	remainder := strings.TrimLeft(strings.TrimPrefix(clean, volume), `\/`)
+	remainder := strings.TrimPrefix(clean, volume)
 	for _, component := range strings.FieldsFunc(remainder, func(value rune) bool { return value == '\\' || value == '/' }) {
 		current = filepath.Join(current, component)
 		pointer, err := windows.UTF16PtrFromString(current)

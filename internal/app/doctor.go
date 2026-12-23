@@ -75,7 +75,7 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 			checks = append(checks, DoctorCheck{Name: "controller-control-plane", Healthy: false, Detail: err.Error()})
 		} else {
 			liveStatus = &status
-			healthy := status.ProcessID != 0 && validPhase(status.Phase) && status.Phase != model.PhaseDegraded && strings.TrimSpace(status.Version) != "" && !status.ShuttingDown
+			healthy := status.ProcessID != 0 && status.Phase.Valid() && status.Phase != model.PhaseDegraded && strings.TrimSpace(status.Version) != "" && !status.ShuttingDown
 			detail := fmt.Sprintf("pid=%d phase=%s version=%s activeJobs=%d shuttingDown=%t", status.ProcessID, status.Phase, displayValue(status.Version), status.ActiveJobCount, status.ShuttingDown)
 			checks = append(checks, DoctorCheck{Name: "controller-control-plane", Healthy: healthy, Detail: detail})
 		}
@@ -93,7 +93,7 @@ func (a *Application) doctor(ctx context.Context, args []string) int {
 		age := now.Sub(observed.HeartbeatAt)
 		futureTolerance := 2 * a.dependencies.Config.Controller.ReconcileInterval.Duration
 		fresh := !observed.HeartbeatAt.IsZero() && age <= maximumAge && age >= -futureTolerance
-		healthy := observed.SchemaVersion == 1 && validPhase(observed.Phase) && observed.Phase != model.PhaseDegraded && fresh
+		healthy := observed.SchemaVersion == 1 && observed.Phase.Valid() && observed.Phase != model.PhaseDegraded && fresh
 		if liveStatus != nil && observed.Version != liveStatus.Version {
 			healthy = false
 		}
@@ -307,16 +307,6 @@ func listenerAcknowledgementGrace(cfg config.Config) time.Duration {
 			listenerAcknowledgementConvergenceLegs,
 		),
 	)
-}
-
-func validPhase(phase model.Phase) bool {
-	switch phase {
-	case model.PhaseStarting, model.PhaseReady, model.PhaseResourceConstrained, model.PhasePowerSuspended,
-		model.PhaseDraining, model.PhaseDisabled, model.PhaseGaming, model.PhaseDegraded:
-		return true
-	default:
-		return false
-	}
 }
 
 func observedFreshnessLimit(cfg config.Config) time.Duration {

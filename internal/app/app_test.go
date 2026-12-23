@@ -426,33 +426,42 @@ func TestConfigValidateJSONIsReadOnlyAndStable(t *testing.T) {
 	}
 }
 
+func connectController(application *Application, controlClient *fakeControllerControl, handle *fakeProcessHandle) *fakeTaskStarter {
+	tasks := &fakeTaskStarter{}
+	application.dependencies.Control = controlClient
+	application.dependencies.Processes = fakeProcessObserver{handle: handle}
+	application.dependencies.Tasks = tasks
+	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	return tasks
+}
+
+func replacementControl(first, replacement control.Status) *fakeControllerControl {
+	return &fakeControllerControl{
+		statuses:     []control.Status{first, {}, replacement},
+		statusErrors: []error{nil, control.ErrUnavailable, nil},
+	}
+}
+
 func TestControllerRestartExplicitlyStartsCanonicalTaskAfterCleanHandshake(t *testing.T) {
 	store := state.NewMemoryStore()
 	now := time.Now().UTC()
 	_ = store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, Phase: model.PhaseDisabled, HeartbeatAt: now})
 	application, out, _ := newTestApplication(t, "", store, nil)
-	controlClient := &fakeControllerControl{
-		statuses: []control.Status{
-			{ProcessID: 100, Version: buildinfo.Version, Phase: model.PhaseDisabled},
-			{},
-			{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
-		},
-		statusErrors: []error{nil, control.ErrUnavailable, nil},
-	}
+	controlClient := replacementControl(
+		control.Status{ProcessID: 100, Version: buildinfo.Version, Phase: model.PhaseDisabled},
+		control.Status{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
+	)
 	handle := &fakeProcessHandle{exitCode: ControllerRestartExitCode}
 	receipts := application.dependencies.RestartReceipts.(*fakeRestartReceiptReader)
-	tasks := &fakeTaskStarter{onStart: func() {
+	tasks := connectController(application, controlClient, handle)
+	tasks.onStart = func() {
 		if !handle.waited {
 			t.Fatal("scheduled task was started before the old process exit was verified")
 		}
 		if receipts.loads != 1 {
 			t.Fatal("scheduled task was started before the exact durable restart receipt was verified")
 		}
-	}}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: handle}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	}
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOK {
 		t.Fatalf("exit code %d", code)
 	}
@@ -472,10 +481,7 @@ func TestControllerRestartExplicitlyStartsCanonicalTaskAfterCleanHandshake(t *te
 func TestControllerRestartRequestsGoroutineDumpWhenDrainWaitEnds(t *testing.T) {
 	application, _, errOut := newTestApplication(t, "", state.NewMemoryStore(), nil)
 	controlClient := &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version, Phase: model.PhaseReady}}}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{waitErr: context.Canceled}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, controlClient, &fakeProcessHandle{waitErr: context.Canceled})
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitRuntime {
 		t.Fatalf("exit code %d, want %d", code, ExitRuntime)
 	}
@@ -497,19 +503,11 @@ func TestControllerRestartDrainsBusyWorkWithoutForce(t *testing.T) {
 		Workers:       []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}},
 	})
 	application, out, _ := newTestApplication(t, "", store, nil)
-	controlClient := &fakeControllerControl{
-		statuses: []control.Status{
-			{ProcessID: 100, Version: buildinfo.Version, AssignedJobCount: 1, ActiveJobCount: 1, ActiveWorkerCount: 1},
-			{},
-			{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
-		},
-		statusErrors: []error{nil, control.ErrUnavailable, nil},
-	}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	controlClient := replacementControl(
+		control.Status{ProcessID: 100, Version: buildinfo.Version, AssignedJobCount: 1, ActiveJobCount: 1, ActiveWorkerCount: 1},
+		control.Status{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
+	)
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOK {
 		t.Fatalf("exit code %d, want success", code)
 	}
@@ -534,11 +532,8 @@ func TestControllerRestartRetriesCanonicalTaskAcrossIgnoreNewRace(t *testing.T) 
 		},
 		statusErrors: []error{nil, control.ErrUnavailable, control.ErrUnavailable, nil},
 	}
-	tasks := &fakeTaskStarter{errors: []error{nil, errors.New("task is already running")}}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
+	tasks.errors = []error{nil, errors.New("task is already running")}
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOK {
 		t.Fatalf("exit code %d, want success", code)
 	}
@@ -560,11 +555,8 @@ func TestControllerRestartFailsClosedWithoutVerifiedReplacement(t *testing.T) {
 		statusErrors: []error{nil},
 		statusErr:    control.ErrUnavailable,
 	}
-	tasks := &fakeTaskStarter{err: errors.New("scheduled task start failed")}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
+	tasks.err = errors.New("scheduled task start failed")
 	application.dependencies.Config.Controller.StartupTimeout.Duration = 30 * time.Millisecond
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOperationTimedOut {
 		t.Fatalf("exit code %d, want timeout", code)
@@ -581,19 +573,11 @@ func TestControllerRestartFailsClosedWithoutVerifiedReplacement(t *testing.T) {
 func TestControllerRestartRejectsReplacementAtWrongVersion(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
-	controlClient := &fakeControllerControl{
-		statuses: []control.Status{
-			{ProcessID: 100, Version: buildinfo.Version},
-			{},
-			{ProcessID: 200, Version: "unexpected"},
-		},
-		statusErrors: []error{nil, control.ErrUnavailable, nil},
-	}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	controlClient := replacementControl(
+		control.Status{ProcessID: 100, Version: buildinfo.Version},
+		control.Status{ProcessID: 200, Version: "unexpected"},
+	)
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
 	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
 	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
@@ -606,10 +590,7 @@ func TestControllerRestartRejectsReplacementAtWrongVersion(t *testing.T) {
 func TestControllerRestartNeverTreatsUnavailableAsProofOfShutdown(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{statusErrors: []error{control.ErrUnavailable}}
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 0}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, &fakeControllerControl{statusErrors: []error{control.ErrUnavailable}}, &fakeProcessHandle{exitCode: 0})
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitDegraded {
 		t.Fatalf("exit code %d, want degraded", code)
 	}
@@ -622,10 +603,7 @@ func TestControllerRestartRequiresDurableReceiptInsteadOfExitCode(t *testing.T) 
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
 	controlClient := &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
 	application.dependencies.RestartReceipts = &fakeRestartReceiptReader{err: state.ErrNotFound}
 	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
 	if code != ExitStateChanged {
@@ -639,18 +617,10 @@ func TestControllerRestartRequiresDurableReceiptInsteadOfExitCode(t *testing.T) 
 func TestControllerRestartAuthorizesWrongExitCodeWithVerifiedReceipt(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, out, _ := newTestApplication(t, "", store, nil)
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{
-		statuses: []control.Status{
-			{ProcessID: 100, Version: buildinfo.Version},
-			{},
-			{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
-		},
-		statusErrors: []error{nil, control.ErrUnavailable, nil},
-	}
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 143}}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	tasks := connectController(application, replacementControl(
+		control.Status{ProcessID: 100, Version: buildinfo.Version},
+		control.Status{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
+	), &fakeProcessHandle{exitCode: 143})
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOK {
 		t.Fatalf("exit code %d, want success", code)
 	}
@@ -662,10 +632,7 @@ func TestControllerRestartAuthorizesWrongExitCodeWithVerifiedReceipt(t *testing.
 func TestControllerRestartRejectsWrongExitCodeWithoutReceipt(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 1}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}, &fakeProcessHandle{exitCode: 1})
 	application.dependencies.RestartReceipts = &fakeRestartReceiptReader{err: state.ErrNotFound}
 	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
 	if code != ExitStateChanged {
@@ -679,10 +646,7 @@ func TestControllerRestartRejectsWrongExitCodeWithoutReceipt(t *testing.T) {
 func TestControllerRestartSurfacesReceiptReadFailureUnderWrongExitCode(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 1}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}, &fakeProcessHandle{exitCode: 1})
 	application.dependencies.RestartReceipts = &fakeRestartReceiptReader{err: errors.New("state store I/O failure")}
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitRuntime {
 		t.Fatalf("exit code %d, want runtime", code)
@@ -697,10 +661,7 @@ func TestControllerRestartRejectsWrongExitCodeWithMismatchedReceipt(t *testing.T
 	application, _, errOut := newTestApplication(t, "", store, nil)
 	receipts := application.dependencies.RestartReceipts.(*fakeRestartReceiptReader)
 	receipts.receipt.RequestID = "other-request"
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: 1}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}, &fakeProcessHandle{exitCode: 1})
 	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
 	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
@@ -724,10 +685,7 @@ func TestControllerRestartRejectsMismatchedCompletionReceipt(t *testing.T) {
 			application, _, errOut := newTestApplication(t, "", store, nil)
 			receipts := application.dependencies.RestartReceipts.(*fakeRestartReceiptReader)
 			mutate(&receipts.receipt)
-			tasks := &fakeTaskStarter{}
-			application.dependencies.Control = &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}
-			application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-			application.dependencies.Tasks = tasks
+			tasks := connectController(application, &fakeControllerControl{statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}}, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
 			if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitStateChanged {
 				t.Fatalf("exit code %d, want state-changed", code)
 			}
@@ -741,19 +699,11 @@ func TestControllerRestartRejectsMismatchedCompletionReceipt(t *testing.T) {
 func TestControllerRestartCanRejoinAuthenticatedDrain(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, _ := newTestApplication(t, "", store, nil)
-	controlClient := &fakeControllerControl{
-		statuses: []control.Status{
-			{ProcessID: 100, Version: buildinfo.Version, ShuttingDown: true, RestartRequestID: testRestartRequestID},
-			{},
-			{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
-		},
-		statusErrors: []error{nil, control.ErrUnavailable, nil},
-	}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{exitCode: ControllerRestartExitCode}}
-	application.dependencies.Tasks = tasks
-	application.dependencies.Config.Controller.ShutdownPollInterval.Duration = time.Millisecond
+	controlClient := replacementControl(
+		control.Status{ProcessID: 100, Version: buildinfo.Version, ShuttingDown: true, RestartRequestID: testRestartRequestID},
+		control.Status{ProcessID: 200, Version: buildinfo.Version, Phase: model.PhaseStarting},
+	)
+	tasks := connectController(application, controlClient, &fakeProcessHandle{exitCode: ControllerRestartExitCode})
 	if code := application.Run(context.Background(), []string{"host", "controller", "restart"}); code != ExitOK {
 		t.Fatalf("exit code %d, want success", code)
 	}
@@ -766,12 +716,9 @@ func TestControllerRestartRejectsAcknowledgementWithoutRequestID(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, _, errOut := newTestApplication(t, "", store, nil)
 	handle := &fakeProcessHandle{exitCode: ControllerRestartExitCode}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = &fakeControllerControl{
+	tasks := connectController(application, &fakeControllerControl{
 		statuses: []control.Status{{ProcessID: 100, Version: buildinfo.Version}}, omitRestartRequestID: true,
-	}
-	application.dependencies.Processes = fakeProcessObserver{handle: handle}
-	application.dependencies.Tasks = tasks
+	}, handle)
 	code := application.Run(context.Background(), []string{"host", "controller", "restart"})
 	if code != ExitStateChanged {
 		t.Fatalf("exit code %d, want state-changed", code)
@@ -787,10 +734,7 @@ func TestControllerStopForUpdateDrainsAndDoesNotRestartTask(t *testing.T) {
 	controlClient := &fakeControllerControl{statuses: []control.Status{{
 		ProcessID: 100, AssignedJobCount: 2, ActiveJobCount: 1, ActiveWorkerCount: 2,
 	}}}
-	tasks := &fakeTaskStarter{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, controlClient, &fakeProcessHandle{})
 	if code := application.Run(context.Background(), []string{"host", "controller", "stop-for-update"}); code != ExitOK {
 		t.Fatalf("exit code %d", code)
 	}
@@ -822,11 +766,8 @@ func TestHostRebootDrainsThenRestartsWithoutStartingTask(t *testing.T) {
 	controlClient := &fakeControllerControl{statuses: []control.Status{{
 		ProcessID: 100, AssignedJobCount: 2, ActiveJobCount: 1, ActiveWorkerCount: 2,
 	}}}
-	tasks := &fakeTaskStarter{}
 	reboot := &fakeRebootInitiator{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, controlClient, &fakeProcessHandle{})
 	application.dependencies.Reboot = reboot
 	if code := application.Run(context.Background(), []string{"host", "reboot"}); code != ExitOK {
 		t.Fatalf("exit code %d", code)
@@ -846,11 +787,8 @@ func TestHostRebootDryRunDrainsWithoutRestarting(t *testing.T) {
 	store := state.NewMemoryStore()
 	application, out, _ := newTestApplication(t, "", store, nil)
 	controlClient := &fakeControllerControl{statuses: []control.Status{{ProcessID: 100}}}
-	tasks := &fakeTaskStarter{}
 	reboot := &fakeRebootInitiator{}
-	application.dependencies.Control = controlClient
-	application.dependencies.Processes = fakeProcessObserver{handle: &fakeProcessHandle{}}
-	application.dependencies.Tasks = tasks
+	tasks := connectController(application, controlClient, &fakeProcessHandle{})
 	application.dependencies.Reboot = reboot
 	if code := application.Run(context.Background(), []string{"host", "reboot", "--dry-run"}); code != ExitOK {
 		t.Fatalf("exit code %d", code)

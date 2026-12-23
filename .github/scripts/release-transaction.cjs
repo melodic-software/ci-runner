@@ -30,11 +30,15 @@ function transactionMarker(sourceSHA) {
   return `<!-- ci-runner-release-transaction:v1:${sourceSHA} -->`;
 }
 
-function validateInput(input) {
+function validateTagBinding(input, invalidTagMessage) {
   invariant(REPOSITORY_PATTERN.test(input.repository), "release repository is invalid");
-  invariant(RELEASE_PATTERN.test(input.tag), "release tag is not strict supported SemVer");
+  invariant(RELEASE_PATTERN.test(input.tag), invalidTagMessage);
   invariant(SHA_PATTERN.test(input.sourceSHA), "release source SHA is invalid");
   invariant(input.ref === `refs/tags/${input.tag}`, "release ref does not match the requested tag");
+}
+
+function validateInput(input) {
+  validateTagBinding(input, "release tag is not strict supported SemVer");
   invariant(input.name === input.tag, "release name must equal its tag");
   invariant(
     input.marker === transactionMarker(input.sourceSHA),
@@ -237,6 +241,7 @@ async function reconcileRelease(input, api) {
 
 function createGitHubAPI(options) {
   const [owner, repository] = options.repository.split("/");
+  const repositoryPath = `/repos/${owner}/${repository}`;
   const apiURL = (options.apiURL || "https://api.github.com").replace(/\/$/, "");
   const uploadsURL = (options.uploadsURL || "https://uploads.github.com").replace(/\/$/, "");
   const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -284,9 +289,7 @@ function createGitHubAPI(options) {
   async function listReleases() {
     const releases = [];
     for (let page = 1; ; page += 1) {
-      const batch = await request(
-        `/repos/${owner}/${repository}/releases?per_page=100&page=${page}`,
-      );
+      const batch = await request(`${repositoryPath}/releases?per_page=100&page=${page}`);
       invariant(Array.isArray(batch), "GitHub release list is malformed");
       releases.push(...batch);
       if (batch.length < 100) {
@@ -297,7 +300,7 @@ function createGitHubAPI(options) {
 
   async function resolveTagCommit(tag) {
     const encodedTag = encodeURIComponent(tag);
-    const reference = await request(`/repos/${owner}/${repository}/git/ref/tags/${encodedTag}`);
+    const reference = await request(`${repositoryPath}/git/ref/tags/${encodedTag}`);
     let object = reference?.object;
     for (let depth = 0; depth < MAX_TAG_DEPTH; depth += 1) {
       invariant(
@@ -308,7 +311,7 @@ function createGitHubAPI(options) {
         return object.sha;
       }
       invariant(object.type === "tag", `remote tag has unsupported object type: ${object.type}`);
-      const tagObject = await request(`/repos/${owner}/${repository}/git/tags/${object.sha}`);
+      const tagObject = await request(`${repositoryPath}/git/tags/${object.sha}`);
       object = tagObject?.object;
     }
     throw new Error("remote tag nesting exceeds the supported depth");
@@ -317,9 +320,9 @@ function createGitHubAPI(options) {
   return {
     listReleases,
     resolveTagCommit,
-    getRelease: (id) => request(`/repos/${owner}/${repository}/releases/${id}`),
+    getRelease: (id) => request(`${repositoryPath}/releases/${id}`),
     createDraft: (input) =>
-      request(`/repos/${owner}/${repository}/releases`, {
+      request(`${repositoryPath}/releases`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -332,13 +335,13 @@ function createGitHubAPI(options) {
         }),
       }),
     deleteAsset: (id) =>
-      request(`/repos/${owner}/${repository}/releases/assets/${id}`, {
+      request(`${repositoryPath}/releases/assets/${id}`, {
         method: "DELETE",
       }),
     uploadAsset: async (releaseID, asset) => {
       const contents = await readFile(asset.path);
       return request(
-        `${uploadsURL}/repos/${owner}/${repository}/releases/${releaseID}/assets?name=${encodeURIComponent(asset.name)}`,
+        `${uploadsURL}${repositoryPath}/releases/${releaseID}/assets?name=${encodeURIComponent(asset.name)}`,
         {
           method: "POST",
           headers: {
@@ -350,7 +353,7 @@ function createGitHubAPI(options) {
       );
     },
     publishDraft: (id, input) =>
-      request(`/repos/${owner}/${repository}/releases/${id}`, {
+      request(`${repositoryPath}/releases/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -419,13 +422,7 @@ async function main(argv) {
 
   if (command === "verify-tag") {
     const input = inputFromEnvironment();
-    invariant(REPOSITORY_PATTERN.test(input.repository), "release repository is invalid");
-    invariant(RELEASE_PATTERN.test(input.tag), "release tag is invalid");
-    invariant(SHA_PATTERN.test(input.sourceSHA), "release source SHA is invalid");
-    invariant(
-      input.ref === `refs/tags/${input.tag}`,
-      "release ref does not match the requested tag",
-    );
+    validateTagBinding(input, "release tag is invalid");
     await assertRemoteTag(api, input);
     process.stdout.write(
       `${JSON.stringify({ tag: input.tag, sourceSHA: input.sourceSHA, valid: true })}\n`,

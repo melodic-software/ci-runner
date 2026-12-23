@@ -148,7 +148,6 @@ func TestDurableWriteSkipsDirectorySyncWhenAsked(t *testing.T) {
 	var stages []string
 	plan := newDurableWriteForTest(directory, target, &stages)
 	plan.SkipDirectorySync = true
-	plan.Directory = directory
 	if err := plan.WriteBytes([]byte("payload\n")); err != nil {
 		t.Fatalf("WriteBytes: %v", err)
 	}

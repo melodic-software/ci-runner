@@ -20,6 +20,18 @@ func (a *logACL) Harden(path string) error {
 	return nil
 }
 
+func newTestLogSink(t *testing.T, maxFileSize, totalCap config.ByteSize) (directory string, sink *JSONLogSink) {
+	t.Helper()
+	directory = filepath.Join(t.TempDir(), "controller")
+	sink, err := NewJSONLogSink(directory, config.LogClass{
+		MaxFileSize: maxFileSize, Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: totalCap,
+	}, 24*time.Hour, &logACL{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return directory, sink
+}
+
 func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "controller")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -81,13 +93,7 @@ func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
 }
 
 func TestJSONLogSinkEmitsAndRedactsCause(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(4096), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(8192),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory, sink := newTestLogSink(t, 4096, 8192)
 	if err := sink.Write(context.Background(), controller.LogEvent{
 		Code:    "scale-set-statistics-error",
 		Message: "scale-set poll failed (forbidden, HTTP 403)",
@@ -119,13 +125,7 @@ func TestJSONLogSinkEmitsAndRedactsCause(t *testing.T) {
 }
 
 func TestJSONLogSinkEmitsResourceGateFields(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(4096), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(8192),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory, sink := newTestLogSink(t, 4096, 8192)
 	cpu := 91.5
 	if err := sink.Write(context.Background(), controller.LogEvent{
 		Code: "resource-gate-blocked", Message: "resource gate blocked new listener capacity; jobs already assigned are still started",
@@ -162,13 +162,7 @@ func TestJSONLogSinkEmitsResourceGateFields(t *testing.T) {
 }
 
 func TestJSONLogSinkWritesAfterContextCancellation(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(1024), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(1024),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory, sink := newTestLogSink(t, 1024, 1024)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -199,20 +193,14 @@ func TestJSONLogSinkWritesAfterContextCancellation(t *testing.T) {
 }
 
 func TestJSONLogSinkBoundsCanceledPathWhenFileWorkerStalls(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(1024), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(1024),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, sink := newTestLogSink(t, 1024, 1024)
 	sink.writeTimeout = 25 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	sink.mu.Lock()
 	started := time.Now()
-	err = sink.Write(ctx, controller.LogEvent{Code: "stalled-cancellation-diagnostic"})
+	err := sink.Write(ctx, controller.LogEvent{Code: "stalled-cancellation-diagnostic"})
 	elapsed := time.Since(started)
 	sink.mu.Unlock()
 
@@ -228,13 +216,7 @@ func TestJSONLogSinkBoundsCanceledPathWhenFileWorkerStalls(t *testing.T) {
 }
 
 func TestJSONLogSinkCloseRemainsBoundedWhenFileWorkerNeverRecovers(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(1024), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(1024),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, sink := newTestLogSink(t, 1024, 1024)
 	sink.writeTimeout = 10 * time.Millisecond
 	sink.closeTimeout = 10 * time.Millisecond
 
@@ -243,7 +225,7 @@ func TestJSONLogSinkCloseRemainsBoundedWhenFileWorkerNeverRecovers(t *testing.T)
 		t.Fatalf("stalled write error = %v, want deadline exceeded", err)
 	}
 	started := time.Now()
-	err = sink.Close()
+	err := sink.Close()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("stalled close error = %v, want deadline exceeded", err)
 	}
@@ -256,13 +238,7 @@ func TestJSONLogSinkCloseRemainsBoundedWhenFileWorkerNeverRecovers(t *testing.T)
 }
 
 func TestJSONLogSinkCloseDrainsAcceptedWrites(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(4096), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(4096),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory, sink := newTestLogSink(t, 4096, 4096)
 
 	for _, code := range []string{"first", "second", "third"} {
 		if err := sink.Write(context.Background(), controller.LogEvent{Code: code}); err != nil {
@@ -291,13 +267,7 @@ func TestJSONLogSinkCloseDrainsAcceptedWrites(t *testing.T) {
 }
 
 func TestJSONLogSinkHealthReportsQueueTimeoutWithoutBlocking(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(1024), Retention: config.Duration{Duration: 24 * time.Hour}, TotalCap: config.ByteSize(1024),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, sink := newTestLogSink(t, 1024, 1024)
 	sink.writeTimeout = 2 * time.Millisecond
 	sink.closeTimeout = 2 * time.Millisecond
 	sink.mu.Lock()

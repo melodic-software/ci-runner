@@ -18,25 +18,16 @@ func TestCanceledPollForgetsPreviousAssignmentAuthority(t *testing.T) {
 		t.Run(string(tc.mode), func(t *testing.T) {
 			h := newHarness(t, tc.mode)
 			h.controller.config.GitHub.Targets[0].WarmIdle = 0
-			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
-				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 2,
-				MaxCapacity: tc.offer, DrainServiceCapacity: 3, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
-			h.runtime.workers = []model.Worker{{ID: "a", PoolID: "org", State: model.WorkerBusy}, {ID: "b", PoolID: "org", State: model.WorkerBusy}}
+			saveAssignedOffer(t, h, tc.offer)
+			h.runtime.workers = busyPair()
 			listener := newFirstBlockingScaleSet(h.scaleSets)
 			h.controller.deps.ScaleSets = listener
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.controller.Step(ctx)
-				done <- err
-			}()
+			done := startStep(ctx, h.controller)
 			waitForSignal(t, listener.entered, "listener did not open")
 			cancel()
-			if err := <-done; !errors.Is(err, context.Canceled) || fmt.Sprint(listener.capacitiesSnapshot()) != fmt.Sprintf("[%d]", tc.offer) {
+			if err := (<-done).err; !errors.Is(err, context.Canceled) || fmt.Sprint(listener.capacitiesSnapshot()) != fmt.Sprintf("[%d]", tc.offer) {
 				t.Fatalf("cancel: %v offers=%v", err, listener.capacitiesSnapshot())
 			}
 			saved, err := h.store.LoadObserved(t.Context())

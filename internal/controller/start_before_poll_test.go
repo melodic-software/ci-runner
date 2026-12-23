@@ -38,9 +38,7 @@ func TestWarmSlotStartsBeforeListenerPollReleased(t *testing.T) {
 func TestStartBeforePollDoesNotDuplicateWarmWorker(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	if _, err := harness.controller.Step(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	harness.mustStep(t, context.Background())
 	if got := harness.runtime.startCount(); got != 1 {
 		t.Fatalf("start count = %d, want exactly one warm worker", got)
 	}
@@ -97,23 +95,15 @@ func TestCancelStormStillReplenishesWarmPool(t *testing.T) {
 	harness.controller.deps.Resources = resources
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	if got := harness.runtime.startCount(); got != 1 {
 		t.Fatalf("warm pool was not replenished before the cancel storm: starts=%d", got)
 	}
 	resources.set(model.ResourceSnapshot{})
-	select {
-	case result := <-done:
-		if result.Observed.ResourceGate.Blocked && result.Observed.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
-			t.Fatalf("cancel storm did not fail closed on invalid observation: %#v", result.Observed.ResourceGate)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("invalid resource observation did not cancel the listener poll")
+	result := awaitResult(t, done, "invalid resource observation did not cancel the listener poll")
+	if result.Observed.ResourceGate.Blocked && result.Observed.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
+		t.Fatalf("cancel storm did not fail closed on invalid observation: %#v", result.Observed.ResourceGate)
 	}
 	if got := harness.runtime.startCount(); got != 1 {
 		t.Fatalf("cancel storm duplicated warm replenishment: starts=%d", got)
@@ -123,7 +113,7 @@ func TestCancelStormStillReplenishesWarmPool(t *testing.T) {
 func TestRecoveryOnlySkipsPrePollStarts(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	badStore := &corruptObservedStore{Store: harness.store}
+	badStore := newCorruptObservedStore(harness.store)
 	harness.controller.deps.State = badStore
 	result, err := harness.controller.Step(context.Background())
 	if err == nil || !badStore.quarantined {

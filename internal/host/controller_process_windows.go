@@ -10,13 +10,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const (
-	processSynchronize             = 0x00100000
-	processQueryLimitedInformation = 0x00001000
-	processWaitObject0             = 0x00000000
-	processWaitTimeout             = 0x00000102
-	processWaitPollMS              = 200
-)
+const processWaitPollMS = 200
 
 type ScheduledTaskCLI struct {
 	Runner         CommandRunner
@@ -43,7 +37,7 @@ func (WindowsProcessObserver) Open(processID uint32) (ProcessHandle, error) {
 	if processID == 0 {
 		return nil, errors.New("controller process ID is required")
 	}
-	handle, err := windows.OpenProcess(processSynchronize|processQueryLimitedInformation, false, processID)
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, processID)
 	if err != nil {
 		return nil, fmt.Errorf("open controller process %d: %w", processID, err)
 	}
@@ -61,13 +55,13 @@ func (p *windowsProcessHandle) Wait(ctx context.Context) (uint32, error) {
 	for {
 		result, waitErr := windows.WaitForSingleObject(p.handle, processWaitPollMS)
 		switch result {
-		case processWaitObject0:
+		case windows.WAIT_OBJECT_0:
 			var exitCode uint32
 			if err := windows.GetExitCodeProcess(p.handle, &exitCode); err != nil {
 				return 0, fmt.Errorf("read controller exit code: %w", err)
 			}
 			return exitCode, nil
-		case processWaitTimeout:
+		case uint32(windows.WAIT_TIMEOUT):
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}

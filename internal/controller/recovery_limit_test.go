@@ -79,9 +79,7 @@ func TestRecoveryLimitEnsureFailureWithHealthyPeer(t *testing.T) {
 	t.Parallel()
 	h := competingPools(t)
 	ctx := t.Context()
-	if _, err := h.controller.Step(ctx); err != nil {
-		t.Fatal(err)
-	}
+	h.mustStep(t, ctx)
 	h.scaleSets.Errors["ensure:org"] = &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403, Operation: "ensure"}
 	recorder := &notifyingStateStore{StateStore: h.store, saved: make(chan model.ObservedState, 8)}
 	h.controller.deps.State = recorder
@@ -126,8 +124,8 @@ func TestRecoveryLimitReenableAfterHeldDrain(t *testing.T) {
 			h := liveDrainOffer(t, 3, 0)
 			ctx := t.Context()
 			h.controller.backoff.MaxAttempts = 1
-			h.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
-			fault := &scaleset.Error{Kind: scaleset.ErrorTransport, Operation: "poll"}
+			h.runtime.workers = busyWorker()
+			fault := lostPoll()
 			h.controller.deps.ScaleSets = missingReply{Client: h.scaleSets, fault: fault}
 			if _, err := h.controller.Step(ctx); !errors.Is(err, fault) {
 				t.Fatal(err)
@@ -252,10 +250,8 @@ func TestRecoveryLimitSilentListener(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, model.ModeDisabled)
 			ctx := t.Context()
-			h.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
-			if _, err := h.controller.Step(ctx); err != nil {
-				t.Fatal(err)
-			}
+			h.runtime.workers = busyWorker()
+			h.mustStep(t, ctx)
 			h.controller.backoff = BackoffPolicy{Initial: time.Millisecond, Maximum: time.Millisecond, Multiplier: 1, MaxAttempts: 2}
 			client := &recoverySequence{Client: h.scaleSets}
 			h.controller.deps.ScaleSets = client

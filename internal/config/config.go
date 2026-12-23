@@ -252,22 +252,26 @@ func (t Target) EffectiveWorker(defaults Worker) Worker {
 // SeccompProfileForTarget returns the seccomp profile name configured for a
 // target, or empty for Docker's built-in default.
 func (c Config) SeccompProfileForTarget(id string) string {
-	for _, target := range c.GitHub.Targets {
-		if target.ID == id {
-			return target.SeccompProfile
-		}
-	}
-	return ""
+	target, _ := c.target(id)
+	return target.SeccompProfile
 }
 
 // WorkerForTarget resolves the exact runtime profile for a configured target.
 func (c Config) WorkerForTarget(id string) (Worker, bool) {
+	target, ok := c.target(id)
+	if !ok {
+		return Worker{}, false
+	}
+	return target.EffectiveWorker(c.Resources.Worker), true
+}
+
+func (c Config) target(id string) (Target, bool) {
 	for _, target := range c.GitHub.Targets {
 		if target.ID == id {
-			return target.EffectiveWorker(c.Resources.Worker), true
+			return target, true
 		}
 	}
-	return Worker{}, false
+	return Target{}, false
 }
 
 type PowerPolicy string
@@ -391,26 +395,16 @@ func Load(r io.Reader) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
-	if len(document.Content) == 1 {
-		if _, present := yamlMappingValue(document.Content[0], "healthWatchdog"); present {
-			cfg.Warnings = append(cfg.Warnings, "healthWatchdog is no longer supported and is ignored; remove it from the host configuration")
-		}
+	if _, present := yamlMappingValue(yamlDocumentRoot(&document), "healthWatchdog"); present {
+		cfg.Warnings = append(cfg.Warnings, "healthWatchdog is no longer supported and is ignored; remove it from the host configuration")
 	}
 	return cfg, nil
 }
 
 func validateResourceSchemaSyntax(document *yaml.Node) error {
-	root := dereferenceYAMLNode(document)
-	if root == nil || root.Kind != yaml.DocumentNode || len(root.Content) != 1 {
-		return nil
-	}
-	root = dereferenceYAMLNode(root.Content[0])
+	root := yamlDocumentRoot(document)
 	schema, ok := yamlMappingValue(root, "schemaVersion")
 	if !ok {
-		return nil
-	}
-	schema = dereferenceYAMLNode(schema)
-	if schema == nil {
 		return nil
 	}
 	schemaVersion, err := strconv.Atoi(schema.Value)
@@ -421,8 +415,7 @@ func validateResourceSchemaSyntax(document *yaml.Node) error {
 	if !ok {
 		return nil
 	}
-	resources = dereferenceYAMLNode(resources)
-	if resources == nil || resources.Kind != yaml.MappingNode {
+	if resources.Kind != yaml.MappingNode {
 		return nil
 	}
 	for index := 0; index+1 < len(resources.Content); index += 2 {
@@ -486,11 +479,7 @@ func rejectYAMLMergeKeys(document *yaml.Node) error {
 }
 
 func validateTargetResourceSyntax(document *yaml.Node) error {
-	root := dereferenceYAMLNode(document)
-	if root == nil || root.Kind != yaml.DocumentNode || len(root.Content) != 1 {
-		return nil
-	}
-	root = dereferenceYAMLNode(root.Content[0])
+	root := yamlDocumentRoot(document)
 	github, ok := yamlMappingValue(root, "github")
 	if !ok {
 		return nil
@@ -499,14 +488,12 @@ func validateTargetResourceSyntax(document *yaml.Node) error {
 	if !ok {
 		return nil
 	}
-	targets = dereferenceYAMLNode(targets)
-	if targets == nil || targets.Kind != yaml.SequenceNode {
+	if targets.Kind != yaml.SequenceNode {
 		return nil
 	}
 	for index, rawTarget := range targets.Content {
 		target := dereferenceYAMLNode(rawTarget)
 		if profile, present := yamlMappingValue(target, "seccompProfile"); present {
-			profile = dereferenceYAMLNode(profile)
 			if yamlNodeIsNull(profile) || profile.Kind == yaml.ScalarNode && strings.TrimSpace(profile.Value) == "" {
 				return fmt.Errorf("github.targets[%d].seccompProfile: must not be null or blank", index)
 			}
@@ -516,7 +503,6 @@ func validateTargetResourceSyntax(document *yaml.Node) error {
 			continue
 		}
 		path := fmt.Sprintf("github.targets[%d].resources", index)
-		resources = dereferenceYAMLNode(resources)
 		if yamlNodeIsNull(resources) {
 			return fmt.Errorf("%s: must not be null or blank", path)
 		}
@@ -525,18 +511,24 @@ func validateTargetResourceSyntax(document *yaml.Node) error {
 			continue
 		}
 		path += ".worker"
-		worker = dereferenceYAMLNode(worker)
 		if yamlNodeIsNull(worker) {
 			return fmt.Errorf("%s: must not be null or blank", path)
 		}
 		for _, field := range []string{"cpus", "memory", "memorySwap", "pids"} {
 			value, fieldPresent := yamlMappingValue(worker, field)
-			if fieldPresent && yamlNodeIsNull(dereferenceYAMLNode(value)) {
+			if fieldPresent && yamlNodeIsNull(value) {
 				return fmt.Errorf("%s.%s: must not be null or blank", path, field)
 			}
 		}
 	}
 	return nil
+}
+
+func yamlDocumentRoot(document *yaml.Node) *yaml.Node {
+	if document == nil || document.Kind != yaml.DocumentNode || len(document.Content) != 1 {
+		return nil
+	}
+	return dereferenceYAMLNode(document.Content[0])
 }
 
 func yamlMappingValue(mapping *yaml.Node, key string) (*yaml.Node, bool) {
@@ -546,7 +538,7 @@ func yamlMappingValue(mapping *yaml.Node, key string) (*yaml.Node, bool) {
 	}
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		if mapping.Content[index].Value == key {
-			return mapping.Content[index+1], true
+			return dereferenceYAMLNode(mapping.Content[index+1]), true
 		}
 	}
 	return nil, false

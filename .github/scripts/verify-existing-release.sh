@@ -103,22 +103,18 @@ version_symbol='github.com/melodic-software/ci-runner/internal/buildinfo.Version
 go run -trimpath -ldflags="-X ${version_symbol}=${version}" ./cmd/ci-runner \
   release validate --manifest "$(realpath "$manifest")" --version "$version" >/dev/null
 
-signer="$GITHUB_REPOSITORY/.github/workflows/release-publish-image.yml"
+attestation_policy=(
+  --repo "$GITHUB_REPOSITORY"
+  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-publish-image.yml"
+  --source-ref "$GITHUB_REF"
+  --source-digest "$GITHUB_SHA"
+  --deny-self-hosted-runners
+)
 for asset in "${expected[@]}"; do
-  gh attestation verify "dist/$asset" \
-    --repo "$GITHUB_REPOSITORY" \
-    --signer-workflow "$signer" \
-    --source-ref "$GITHUB_REF" \
-    --source-digest "$GITHUB_SHA" \
-    --deny-self-hosted-runners
+  gh attestation verify "dist/$asset" "${attestation_policy[@]}"
 done
 worker_digest="$(jq --exit-status --raw-output '.worker.digest' "$manifest")"
-gh attestation verify "oci://ghcr.io/$GITHUB_REPOSITORY@$worker_digest" \
-  --repo "$GITHUB_REPOSITORY" \
-  --signer-workflow "$signer" \
-  --source-ref "$GITHUB_REF" \
-  --source-digest "$GITHUB_SHA" \
-  --deny-self-hosted-runners
+gh attestation verify "oci://ghcr.io/$GITHUB_REPOSITORY@$worker_digest" "${attestation_policy[@]}"
 node .github/scripts/release-transaction.cjs verify-tag
 echo 'exists=true' >>"$GITHUB_OUTPUT"
 echo "worker_digest=$worker_digest" >>"$GITHUB_OUTPUT"

@@ -7,23 +7,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/melodic-software/ci-runner/internal/config"
 	"github.com/melodic-software/ci-runner/internal/controller"
 )
 
 func TestJSONLogSinkBuffersWritesWithoutSyncPerLine(t *testing.T) {
 	t.Parallel()
-	directory := filepath.Join(t.TempDir(), "controller")
-	sink, err := NewJSONLogSink(directory, config.LogClass{
-		MaxFileSize: config.ByteSize(64 << 10),
-		Retention:   config.Duration{Duration: 24 * time.Hour},
-		TotalCap:    config.ByteSize(128 << 10),
-	}, 24*time.Hour, &logACL{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	directory, sink := newTestLogSink(t, 64<<10, 128<<10)
 
 	var syncs atomic.Int32
 	sink.mu.Lock()

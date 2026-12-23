@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -35,11 +36,7 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		}
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
-		done := make(chan ReconcileResult, 1)
-		go func() {
-			result, _ := harness.controller.Step(context.Background())
-			done <- result
-		}()
+		done := startStep(context.Background(), harness.controller)
 		synctest.Wait()
 
 		checkpoint, err := harness.store.LoadObserved(context.Background())
@@ -49,7 +46,7 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		if checkpoint.ResourceGate.HealthySince == nil || !checkpoint.ResourceGate.HealthySince.Equal(now) {
 			t.Fatalf("healthy recovery start was not checkpointed before the long poll: %#v", checkpoint.ResourceGate)
 		}
-		result := <-done
+		result := (<-done).result
 		if result.Observed.Phase != model.PhaseReady || result.Observed.ResourceGate.Blocked {
 			t.Fatalf("resource gate did not recover: %#v", result.Observed)
 		}
@@ -69,16 +66,13 @@ func TestReturningUserWithdrawsCapacityFromOpenLongPoll(t *testing.T) {
 	harness.controller.deps.Presence = presence
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "unattended listener poll did not begin")
 	presence.idle.Store(int64(time.Second))
 
 	select {
-	case result := <-done:
+	case got := <-done:
+		result := got.result
 		if !result.Observed.Presence.InteractiveCapActive {
 			t.Fatalf("interactive cap not active after the user returned: %#v", result.Observed.Presence)
 		}
@@ -109,13 +103,9 @@ func TestPowerRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		harness.controller.deps.Power = &mutablePower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}}
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
-		done := make(chan ReconcileResult, 1)
-		go func() {
-			result, _ := harness.controller.Step(context.Background())
-			done <- result
-		}()
+		done := startStep(context.Background(), harness.controller)
 		synctest.Wait()
-		result := <-done
+		result := (<-done).result
 		if result.Observed.Phase != model.PhaseReady {
 			t.Fatalf("power gate did not recover: %#v", result.Observed)
 		}
@@ -129,27 +119,18 @@ func TestInvalidResourceObservationCancelsNonzeroPollAndPreservesRacingAssignmen
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}}
+	saveReadyPool(t, harness, 0, 3)
+	resources := &mutableResources{snapshot: healthyResources(64)}
 	harness.controller.deps.Resources = resources
 	blocking := newAssignmentOnCancelScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "nonzero listener poll did not begin")
 	resources.set(model.ResourceSnapshot{})
 
 	select {
-	case result := <-done:
+	case got := <-done:
+		result := got.result
 		if !result.Observed.ResourceGate.Blocked || result.Observed.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
 			t.Fatalf("invalid resource observation did not fail closed: %#v", result.Observed)
 		}
@@ -176,11 +157,7 @@ func TestPollCadenceLogsInteractiveCapActivationOnce(t *testing.T) {
 	harness.controller.deps.Logs = logs
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan struct{}, 1)
-	go func() {
-		_, _ = harness.controller.Step(context.Background())
-		done <- struct{}{}
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	presence.idle.Store(int64(time.Minute))
 
@@ -189,14 +166,7 @@ func TestPollCadenceLogsInteractiveCapActivationOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("interactive cap did not restart the listener poll")
 	}
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	var codes []string
-	for _, event := range logs.events {
-		if event.Code == "interactive-cap-activated" || event.Code == "listener-poll-superseded" {
-			codes = append(codes, event.Code)
-		}
-	}
+	codes := logs.codesAmong("interactive-cap-activated", "listener-poll-superseded")
 	if fmt.Sprint(codes) != "[interactive-cap-activated listener-poll-superseded]" {
 		t.Fatalf("cap and poll events = %v, want activation logged once before the poll restart", codes)
 	}
@@ -206,17 +176,13 @@ func TestPollCadenceLogsResourceGateBlockOnce(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}}
+	resources := &mutableResources{snapshot: healthyResources(64)}
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan struct{}, 1)
-	go func() {
-		_, _ = harness.controller.Step(context.Background())
-		done <- struct{}{}
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	resources.set(model.ResourceSnapshot{})
 
@@ -232,14 +198,7 @@ func TestPollCadenceLogsResourceGateBlockOnce(t *testing.T) {
 	if fields := blocked[0].ResourceGate; fields.Reason != "invalid-observation" || fields.TotalMemoryBytes != 0 || fields.AvailableMemoryPercent != nil {
 		t.Fatalf("cadence blocked fields = %+v", fields)
 	}
-	logs.mu.Lock()
-	defer logs.mu.Unlock()
-	var codes []string
-	for _, event := range logs.events {
-		if event.Code == "resource-gate-blocked" || event.Code == "listener-poll-superseded" {
-			codes = append(codes, event.Code)
-		}
-	}
+	codes := logs.codesAmong("resource-gate-blocked", "listener-poll-superseded")
 	if fmt.Sprint(codes) != "[resource-gate-blocked listener-poll-superseded]" {
 		t.Fatalf("gate and poll events = %v, want block logged once before the poll restart", codes)
 	}
@@ -249,24 +208,14 @@ func TestPollCadenceObservationFailureIsDurablyLogged(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}}
+	saveReadyPool(t, harness, 0, 3)
+	resources := &mutableResources{snapshot: healthyResources(64)}
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan struct{}, 1)
-	go func() {
-		_, _ = harness.controller.Step(context.Background())
-		done <- struct{}{}
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 	resources.setError(errors.New("resource monitor unavailable"))
 
@@ -307,11 +256,7 @@ func TestHeartbeatCheckpointDoesNotRestartStableLongPoll(t *testing.T) {
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
 		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() {
-			_, err := harness.controller.Step(ctx)
-			done <- err
-		}()
+		done := startStep(ctx, harness.controller)
 		synctest.Wait()
 		for len(notifying.saved) > 0 {
 			<-notifying.saved
@@ -327,7 +272,7 @@ func TestHeartbeatCheckpointDoesNotRestartStableLongPoll(t *testing.T) {
 			t.Fatalf("stable long poll was restarted: capacities=%v", got)
 		}
 		cancel()
-		requireStepStopped(t, <-done)
+		requireStepStopped(t, (<-done).err)
 	})
 }
 
@@ -341,11 +286,7 @@ func TestWorkerExitInterruptsLongPollAndStartsAssignedReplacements(t *testing.T)
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
 
 	harness.runtime.mu.Lock()
@@ -353,7 +294,8 @@ func TestWorkerExitInterruptsLongPollAndStartsAssignedReplacements(t *testing.T)
 	harness.runtime.mu.Unlock()
 
 	select {
-	case result := <-done:
+	case got := <-done:
+		result := got.result
 		if result.Observed.Pools[0].TotalAssignedJobs != 1 || result.Observed.Pools[0].DesiredWorkers != 2 {
 			t.Fatalf("assigned replacement plan was not observed: %#v", result.Observed)
 		}
@@ -382,33 +324,29 @@ func TestMemorySlotFlapDoesNotRestartNonzeroLongPoll(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10}}
+	resources := &mutableResources{snapshot: healthyResources(33)}
 	harness.controller.deps.Resources = resources
 	notifying := &notifyingStateStore{StateStore: harness.store, saved: make(chan model.ObservedState, 8)}
 	harness.controller.deps.State = notifying
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := harness.controller.Step(ctx)
-		done <- err
-	}()
+	done := startStep(ctx, harness.controller)
 	waitForSignal(t, blocking.entered, "memory-clamped listener poll did not begin")
 
-	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 41 << 30, CPUUtilizationPercent: 10})
+	resources.set(healthyResources(41))
 	waitForObserved(t, notifying.saved, func(observed model.ObservedState) bool {
 		return len(observed.Pools) == 1 && observed.Pools[0].DesiredWorkers == 3
 	}, "raised memory affordability was not checkpointed during the open poll")
-	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10})
+	resources.set(healthyResources(33))
 
 	if len(blocking.capacitiesSnapshot()) != 1 {
 		t.Fatalf("memory slot flap restarted the open listener poll: capacities=%v", blocking.capacitiesSnapshot())
 	}
 	cancel()
 	select {
-	case err := <-done:
-		requireStepStopped(t, err)
+	case got := <-done:
+		requireStepStopped(t, got.err)
 	case <-time.After(time.Second):
 		t.Fatal("canceled listener poll did not stop")
 	}
@@ -419,38 +357,21 @@ func TestPendingZeroToOneCapacityHoldsInsideMemoryBandBeforeAcknowledgement(t *t
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
 	harness.controller.config.GitHub.Targets[0].WarmIdle = 0
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{
-			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
-			MaxCapacity: 0, CapacityAcknowledged: true,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{
-		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 26 << 30, CPUUtilizationPercent: 10,
-	}}
+	saveReadyPool(t, harness, 0, 0)
+	resources := &mutableResources{snapshot: healthyResources(26)}
 	harness.controller.deps.Resources = resources
 	notifying := &notifyingStateStore{StateStore: harness.store, saved: make(chan model.ObservedState, 8)}
 	harness.controller.deps.State = notifying
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		_, err := harness.controller.Step(ctx)
-		done <- err
-	}()
+	done := startStep(ctx, harness.controller)
 	waitForSignal(t, blocking.entered, "zero-to-one listener poll did not begin")
 	for len(notifying.saved) > 0 {
 		<-notifying.saved
 	}
 
-	resources.set(model.ResourceSnapshot{
-		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 25 << 30, CPUUtilizationPercent: 10,
-	})
+	resources.set(healthyResources(25))
 	checkpoint := waitForObserved(t, notifying.saved, func(observed model.ObservedState) bool {
 		return observed.Resources.AvailableMemoryBytes == 25<<30
 	}, "in-band memory observation was not checkpointed during the pending poll")
@@ -463,8 +384,8 @@ func TestPendingZeroToOneCapacityHoldsInsideMemoryBandBeforeAcknowledgement(t *t
 
 	cancel()
 	select {
-	case err := <-done:
-		requireStepStopped(t, err)
+	case got := <-done:
+		requireStepStopped(t, got.err)
 	case <-time.After(time.Second):
 		t.Fatal("canceled pending listener poll did not stop")
 	}
@@ -474,34 +395,22 @@ func TestMemoryWithdrawalRestartsNonzeroLongPollAndServicesRemainder(t *testing.
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{
-			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
-			TotalAssignedJobs: 3, MaxCapacity: 3, CapacityAcknowledged: true,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	saveReadyPool(t, harness, 3, 3)
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 3}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 41 << 30, CPUUtilizationPercent: 10}}
+	resources := &mutableResources{snapshot: healthyResources(41)}
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "memory-funded listener poll did not begin")
 
-	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10})
+	resources.set(healthyResources(33))
 
 	select {
-	case result := <-done:
+	case got := <-done:
+		result := got.result
 		if harness.runtime.startCount() != 3 {
 			t.Fatalf("assigned jobs were not pre-started before the withdrawal restart: starts=%d", harness.runtime.startCount())
 		}
@@ -527,35 +436,18 @@ func TestSupersededListenerPollIsNotRecordedAsStatisticsError(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{
-			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
-			TotalAssignedJobs: 3, MaxCapacity: 3, CapacityAcknowledged: true,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	saveReadyPool(t, harness, 3, 3)
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 3}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 41 << 30, CPUUtilizationPercent: 10}}
+	resources := &mutableResources{snapshot: healthyResources(41)}
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
 	harness.controller.deps.Logs = logs
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	type outcome struct {
-		result ReconcileResult
-		err    error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		result, err := harness.controller.Step(context.Background())
-		done <- outcome{result: result, err: err}
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "memory-funded listener poll did not begin")
 
-	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10})
+	resources.set(healthyResources(33))
 
 	select {
 	case got := <-done:
@@ -589,16 +481,7 @@ func TestSupersededPollCheckpointRecordsCapacityAcknowledgedGauge(t *testing.T) 
 	harness.controller.deps.Telemetry = parking
 	defer parking.release()
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{
-			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
-			TotalAssignedJobs: 3, MaxCapacity: 3, CapacityAcknowledged: true,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	saveReadyPool(t, harness, 3, 3)
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 3}
 	if _, err := harness.controller.Step(context.Background()); err != nil {
 		t.Fatalf("baseline reconcile failed: %v", err)
@@ -607,20 +490,16 @@ func TestSupersededPollCheckpointRecordsCapacityAcknowledgedGauge(t *testing.T) 
 		t.Fatalf("baseline gauge = %d, want 1", got)
 	}
 
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 41 << 30, CPUUtilizationPercent: 10}}
+	resources := &mutableResources{snapshot: healthyResources(41)}
 	harness.controller.deps.Resources = resources
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan error, 1)
-	go func() {
-		_, err := harness.controller.Step(ctx)
-		done <- err
-	}()
+	done := startStep(ctx, harness.controller)
 	waitForSignal(t, blocking.entered, "memory-funded listener poll did not begin")
 
-	resources.set(model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 33 << 30, CPUUtilizationPercent: 10})
+	resources.set(healthyResources(33))
 	waitForSignal(t, parking.entered, "pending acknowledgement was not checkpointed before poll supersession")
 	if got := capacityAcknowledgedGauge(t, reader); got != 0 {
 		t.Fatalf("checkpoint gauge after durable poll checkpoint = %d, want 0", got)
@@ -629,8 +508,8 @@ func TestSupersededPollCheckpointRecordsCapacityAcknowledgedGauge(t *testing.T) 
 
 	cancel()
 	select {
-	case err := <-done:
-		requireStepStopped(t, err)
+	case got := <-done:
+		requireStepStopped(t, got.err)
 	case <-time.After(time.Second):
 		t.Fatal("canceled listener poll did not stop")
 	}
@@ -675,32 +554,15 @@ func TestPendingWithdrawalRerunPreservesRawAffordableRemainder(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
 	harness.controller.config.GitHub.Targets[0].WarmIdle = 0
-	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
-		Pools: []model.PoolObservation{{
-			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
-			MaxCapacity: 0, CapacityAcknowledged: true,
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{
-		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 34 << 30, CPUUtilizationPercent: 10,
-	}}
+	saveReadyPool(t, harness, 0, 0)
+	resources := &mutableResources{snapshot: healthyResources(34)}
 	harness.controller.deps.Resources = resources
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
-	done := make(chan ReconcileResult, 1)
-	go func() {
-		result, _ := harness.controller.Step(context.Background())
-		done <- result
-	}()
+	done := startStep(context.Background(), harness.controller)
 	waitForSignal(t, blocking.entered, "pending zero-to-two listener poll did not begin")
 
-	resources.set(model.ResourceSnapshot{
-		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 25 << 30, CPUUtilizationPercent: 10,
-	})
+	resources.set(healthyResources(25))
 
 	select {
 	case <-done:
@@ -808,15 +670,7 @@ func TestFailedLongPollPreservesCadenceAcknowledgementTransitionAge(t *testing.T
 		harness.controller.deps.State = notifying
 		blocking := newBlockingPollFailure(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
-		type outcome struct {
-			result ReconcileResult
-			err    error
-		}
-		done := make(chan outcome, 1)
-		go func() {
-			result, err := harness.controller.Step(context.Background())
-			done <- outcome{result: result, err: err}
-		}()
+		done := startStep(context.Background(), harness.controller)
 		synctest.Wait()
 		checkpoint := waitForObserved(t, notifying.saved, func(observed model.ObservedState) bool {
 			return len(observed.Pools) == 1 && !observed.Pools[0].CapacityAcknowledged
@@ -859,19 +713,28 @@ func (s *testLogSink) find(code string) (LogEvent, bool) {
 	return LogEvent{}, false
 }
 
+func (s *testLogSink) codesAmong(codes ...string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var logged []string
+	for _, event := range s.events {
+		if slices.Contains(codes, event.Code) {
+			logged = append(logged, event.Code)
+		}
+	}
+	return logged
+}
+
 type blockingPollFailure struct {
 	scaleset.Client
-	entered chan struct{}
 	release chan struct{}
-	once    sync.Once
 }
 
 func newBlockingPollFailure(client scaleset.Client) *blockingPollFailure {
-	return &blockingPollFailure{Client: client, entered: make(chan struct{}), release: make(chan struct{})}
+	return &blockingPollFailure{Client: client, release: make(chan struct{})}
 }
 
 func (s *blockingPollFailure) Statistics(context.Context, scaleset.Identity, int) (scaleset.Statistics, error) {
-	s.once.Do(func() { close(s.entered) })
 	<-s.release
 	return scaleset.Statistics{}, errors.New("listener poll failed")
 }
@@ -898,7 +761,7 @@ func TestMemoryFundingSlotsHonorsStaticBudget(t *testing.T) {
 	t.Parallel()
 	cfg := validControllerConfig()
 	cfg.Resources.WorkerMemoryBudget = config.ByteSize(36 << 30)
-	resources := model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 20 << 30, CPUUtilizationPercent: 10}
+	resources := healthyResources(20)
 	workers := []model.Worker{
 		{ID: "a", PoolID: "org", State: model.WorkerIdle, MemoryLimitBytes: 8 << 30},
 		{ID: "b", PoolID: "org", State: model.WorkerIdle, MemoryLimitBytes: 8 << 30},

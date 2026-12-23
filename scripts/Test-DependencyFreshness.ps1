@@ -72,6 +72,17 @@ function Get-FirstUnadoptedReleaseDate {
     [DateTimeOffset](($pending | Sort-Object { [DateTimeOffset]$_.published_at } | Select-Object -First 1).published_at)
 }
 
+function Get-ReleaseDriftDate {
+    param(
+        [object[]] $Releases,
+        [string] $PinnedVersion,
+        [object] $LatestRelease
+    )
+
+    $pendingDate = Get-FirstUnadoptedReleaseDate $Releases $PinnedVersion
+    if ($pendingDate) { $pendingDate } else { [DateTimeOffset]$LatestRelease.published_at }
+}
+
 function Get-ReleaseForVersion {
     param(
         [object[]] $Releases,
@@ -84,6 +95,20 @@ function Get-ReleaseForVersion {
         throw "Official repository $Repository does not have exactly one release for pinned version $Version"
     }
     $releaseMatches[0]
+}
+
+function Get-ChecksummedReleaseAsset {
+    param(
+        [object] $Release,
+        [string] $AssetName,
+        [string] $Product
+    )
+
+    $asset = $Release.assets | Where-Object { $_.name -eq $AssetName }
+    if (-not $asset -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
+        throw "Official $Product release is missing a checksummed $AssetName asset"
+    }
+    $asset
 }
 
 function Get-GitHubTagCommit {
@@ -111,16 +136,17 @@ function Get-GitHubTagCommit {
 
 function Get-OfficialImageIndexDigest {
     param(
-        [string] $Reference
+        [string] $Reference,
+        [string] $Label = 'image'
     )
 
     $inspection = & docker buildx imagetools inspect $Reference 2>&1
     if ($LASTEXITCODE -ne 0) {
-        throw "Unable to inspect official image $Reference`: $inspection"
+        throw "Unable to inspect official $Label $Reference`: $inspection"
     }
     $match = [regex]::Match(($inspection -join "`n"), '(?m)^Digest:\s+(sha256:[0-9a-f]{64})$')
     if (-not $match.Success) {
-        throw "Official image inspection did not return an index digest: $Reference"
+        throw "Official $Label inspection did not return an index digest: $Reference"
     }
     $match.Groups[1].Value
 }
@@ -171,6 +197,45 @@ function Add-Drift {
         })
 }
 
+function Get-HostedToolVersion {
+    param(
+        [string] $Tool
+    )
+
+    $match = [regex]::Match($hostedManifest, "(?m)^- $Tool ([0-9]+\.[0-9]+\.[0-9]+)\s*`$")
+    if (-not $match.Success) {
+        throw (
+            "Official Ubuntu 24.04 hosted-image manifest does not contain a parseable $Tool version: " +
+            $hostedManifestSha)
+    }
+    $match.Groups[1].Value
+}
+
+function Add-HostedFloorDrift {
+    param(
+        [string] $Name,
+        [string] $Repository,
+        [object[]] $Releases,
+        [string] $Pinned,
+        [string] $Hosted
+    )
+
+    $hostedRelease = Invoke-RestMethod `
+        -Headers $headers `
+        -Uri "https://api.github.com/repos/$Repository/releases/tags/v$Hosted"
+    $eligibleReleases = @($Releases | Where-Object {
+            $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
+            [version]$_.tag_name.TrimStart('v') -le [version]$Hosted
+        })
+    $driftDate = Get-ReleaseDriftDate -Releases $eligibleReleases -PinnedVersion $Pinned -LatestRelease $hostedRelease
+    Add-Drift `
+        -Name $Name `
+        -Pinned $Pinned `
+        -Latest $Hosted `
+        -PublishedAt $driftDate `
+        -Source $hostedManifestPage
+}
+
 function Add-IntegrityDrift {
     param(
         [string] $Name,
@@ -219,8 +284,10 @@ $effectiveRunnerMajorCooldownDays = if ($runnerDeprecation.overrideCooldown) { 0
 $runnerCandidates = Get-RunnerAdoptionCandidate $runnerReleases $runnerBase.version $now `
     $effectiveRunnerCooldownDays $effectiveRunnerMajorCooldownDays
 $runner = Get-LatestRelease $runnerCandidates.eligible
-$runnerPendingDate = Get-FirstUnadoptedReleaseDate $runnerCandidates.eligible $runnerBase.version
-$runnerDriftDate = if ($runnerPendingDate) { $runnerPendingDate } else { [DateTimeOffset]$runner.published_at }
+$runnerDriftDate = Get-ReleaseDriftDate `
+    -Releases $runnerCandidates.eligible `
+    -PinnedVersion $runnerBase.version `
+    -LatestRelease $runner
 $runnerCritical = $runnerCandidates.critical -or $runnerDeprecation.overrideCooldown
 Add-Drift `
     -Name 'actions-runner' `
@@ -235,10 +302,7 @@ $pinnedRunnerRelease = Get-ReleaseForVersion `
     -Version $runnerBase.version `
     -Repository 'actions/runner'
 $runnerAssetName = "actions-runner-linux-x64-$($runnerBase.version).tar.gz"
-$runnerAsset = $pinnedRunnerRelease.assets | Where-Object { $_.name -eq $runnerAssetName }
-if (-not $runnerAsset -or $runnerAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
-    throw "Official runner release is missing a checksummed $runnerAssetName asset"
-}
+$runnerAsset = Get-ChecksummedReleaseAsset -Release $pinnedRunnerRelease -AssetName $runnerAssetName -Product 'runner'
 $runnerNotesDigest = [regex]::Match(
     $pinnedRunnerRelease.body,
     '<!-- BEGIN SHA linux-x64 -->([0-9a-f]{64})<!-- END SHA linux-x64 -->')
@@ -254,8 +318,10 @@ Add-IntegrityDrift `
 
 $scaleSetReleases = Get-GitHubRelease 'actions/scaleset'
 $scaleSet = Get-LatestRelease $scaleSetReleases
-$scaleSetPendingDate = Get-FirstUnadoptedReleaseDate $scaleSetReleases $dependencies.scaleSetClient.version
-$scaleSetDriftDate = if ($scaleSetPendingDate) { $scaleSetPendingDate } else { [DateTimeOffset]$scaleSet.published_at }
+$scaleSetDriftDate = Get-ReleaseDriftDate `
+    -Releases $scaleSetReleases `
+    -PinnedVersion $dependencies.scaleSetClient.version `
+    -LatestRelease $scaleSet
 Add-Drift `
     -Name 'actions-scaleset' `
     -Pinned $dependencies.scaleSetClient.version `
@@ -279,19 +345,16 @@ foreach ($builder in @(
             Name = 'docker-buildx'
             Repository = 'docker/buildx'
             Manifest = $dependencies.buildx
-            Image = $null
         },
         @{
             Name = 'moby-buildkit'
             Repository = 'moby/buildkit'
             Manifest = $dependencies.buildKit
-            Image = 'moby/buildkit'
         },
         @{
             Name = 'buildkit-syft-scanner'
             Repository = 'docker/buildkit-syft-scanner'
             Manifest = $dependencies.buildKitSbomScanner
-            Image = 'docker/buildkit-syft-scanner'
         }
     )) {
     $releases = Get-GitHubRelease $builder.Repository
@@ -301,8 +364,10 @@ foreach ($builder in @(
     if (-not $latest) {
         throw "Official builder repository has no stable semantic release: $($builder.Repository)"
     }
-    $pendingDate = Get-FirstUnadoptedReleaseDate $semanticReleases $builder.Manifest.version
-    $driftDate = if ($pendingDate) { $pendingDate } else { [DateTimeOffset]$latest.published_at }
+    $driftDate = Get-ReleaseDriftDate `
+        -Releases $semanticReleases `
+        -PinnedVersion $builder.Manifest.version `
+        -LatestRelease $latest
     Add-Drift `
         -Name $builder.Name `
         -Pinned $builder.Manifest.version `
@@ -316,17 +381,14 @@ foreach ($builder in @(
 
     if ($builder.Name -eq 'docker-buildx') {
         $assetName = "buildx-v$($builder.Manifest.version).linux-amd64"
-        $asset = $pinnedRelease.assets | Where-Object name -eq $assetName
-        if (-not $asset -or $asset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
-            throw "Official Buildx release is missing a checksummed $assetName asset"
-        }
+        $asset = Get-ChecksummedReleaseAsset -Release $pinnedRelease -AssetName $assetName -Product 'Buildx'
         Add-IntegrityDrift `
             -Name 'docker-buildx-linux-amd64-digest' `
             -Pinned "sha256:$($builder.Manifest.linuxAmd64Sha256)" `
             -Observed $asset.digest `
             -PublishedAt ([DateTimeOffset]$pinnedRelease.published_at) `
             -Source $asset.browser_download_url
-    } elseif ($builder.Image) {
+    } else {
         $reference = $builder.Manifest.image
         $digest = Get-OfficialImageIndexDigest $reference
         $platformDigest = Get-OfficialLinuxAmd64Digest $reference
@@ -377,8 +439,10 @@ foreach ($action in $githubActions) {
     if (-not $latestAction) {
         throw "Official GitHub Action repository has no stable semantic release: $($action.repository)"
     }
-    $pendingDate = Get-FirstUnadoptedReleaseDate $semanticActionReleases $action.version
-    $driftDate = if ($pendingDate) { $pendingDate } else { [DateTimeOffset]$latestAction.published_at }
+    $driftDate = Get-ReleaseDriftDate `
+        -Releases $semanticActionReleases `
+        -PinnedVersion $action.version `
+        -LatestRelease $latestAction
     Add-Drift `
         -Name "github-action:$($action.repository)" `
         -Pinned $action.version `
@@ -401,8 +465,10 @@ foreach ($action in $githubActions) {
 
 $syftReleases = Get-GitHubRelease 'anchore/syft'
 $syft = Get-LatestRelease $syftReleases
-$syftPendingDate = Get-FirstUnadoptedReleaseDate $syftReleases $dependencies.syft.version
-$syftDriftDate = if ($syftPendingDate) { $syftPendingDate } else { [DateTimeOffset]$syft.published_at }
+$syftDriftDate = Get-ReleaseDriftDate `
+    -Releases $syftReleases `
+    -PinnedVersion $dependencies.syft.version `
+    -LatestRelease $syft
 Add-Drift `
     -Name 'syft' `
     -Pinned $dependencies.syft.version `
@@ -414,15 +480,7 @@ $pinnedSyftRelease = Get-ReleaseForVersion `
     -Version $dependencies.syft.version `
     -Repository 'anchore/syft'
 $pinnedSyftImage = $dependencies.syft.image
-$syftInspect = & docker buildx imagetools inspect $pinnedSyftImage 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw "Unable to inspect official Syft image $pinnedSyftImage`: $syftInspect"
-}
-$syftDigestMatch = [regex]::Match(($syftInspect -join "`n"), '(?m)^Digest:\s+(sha256:[0-9a-f]{64})$')
-if (-not $syftDigestMatch.Success) {
-    throw "Official Syft image inspection did not return an index digest: $pinnedSyftImage"
-}
-$observedSyftDigest = $syftDigestMatch.Groups[1].Value
+$observedSyftDigest = Get-OfficialImageIndexDigest $pinnedSyftImage 'Syft image'
 Add-IntegrityDrift `
     -Name 'syft-image-digest' `
     -Pinned $dependencies.syft.digest `
@@ -438,14 +496,15 @@ $latestVulnVersion = $vulnVersions | Sort-Object { [version]$_.TrimStart('v') } 
 $pendingVulnVersions = @($vulnVersions | Where-Object {
         [version]$_.TrimStart('v') -gt [version]$dependencies.govulncheck.version
     })
-$vulnInfo = Invoke-RestMethod -Uri "https://proxy.golang.org/golang.org/x/vuln/@v/$latestVulnVersion.info"
-$vulnDriftDate = [DateTimeOffset]$vulnInfo.Time
 if ($pendingVulnVersions.Count -gt 0) {
     $vulnDates = foreach ($version in $pendingVulnVersions) {
         $info = Invoke-RestMethod -Uri "https://proxy.golang.org/golang.org/x/vuln/@v/$version.info"
         [DateTimeOffset]$info.Time
     }
     $vulnDriftDate = $vulnDates | Sort-Object | Select-Object -First 1
+} else {
+    $vulnInfo = Invoke-RestMethod -Uri "https://proxy.golang.org/golang.org/x/vuln/@v/$latestVulnVersion.info"
+    $vulnDriftDate = [DateTimeOffset]$vulnInfo.Time
 }
 Add-Drift `
     -Name 'govulncheck' `
@@ -463,44 +522,25 @@ $hostedManifestSha = $hostedManifestCommit.sha
 $hostedManifestPage = "https://github.com/actions/runner-images/blob/$hostedManifestSha/$hostedManifestPath"
 $hostedManifest = Invoke-RestMethod `
     -Uri "https://raw.githubusercontent.com/actions/runner-images/$hostedManifestSha/$hostedManifestPath"
-$hostedPowerShellMatch = [regex]::Match($hostedManifest, '(?m)^- PowerShell ([0-9]+\.[0-9]+\.[0-9]+)\s*$')
-if (-not $hostedPowerShellMatch.Success) {
-    throw (
-        'Official Ubuntu 24.04 hosted-image manifest does not contain a parseable PowerShell version: ' +
-        $hostedManifestSha)
-}
-$hostedPowerShellVersion = $hostedPowerShellMatch.Groups[1].Value
+$hostedPowerShellVersion = Get-HostedToolVersion 'PowerShell'
 $powerShellReleases = Get-GitHubRelease 'PowerShell/PowerShell'
 if (Test-VersionBehindFloor $dependencies.powerShell.version $hostedPowerShellVersion) {
-    $powerShell = Invoke-RestMethod `
-        -Headers $headers `
-        -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/v$hostedPowerShellVersion"
-    $eligiblePowerShellReleases = @($powerShellReleases | Where-Object {
-            $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
-            [version]$_.tag_name.TrimStart('v') -le [version]$hostedPowerShellVersion
-        })
-    $powerShellPendingDate = Get-FirstUnadoptedReleaseDate $eligiblePowerShellReleases $dependencies.powerShell.version
-    $powerShellDriftDate = if ($powerShellPendingDate) {
-        $powerShellPendingDate
-    } else {
-        [DateTimeOffset]$powerShell.published_at
-    }
-    Add-Drift `
+    Add-HostedFloorDrift `
         -Name 'github-hosted-powershell' `
+        -Repository 'PowerShell/PowerShell' `
+        -Releases $powerShellReleases `
         -Pinned $dependencies.powerShell.version `
-        -Latest $hostedPowerShellVersion `
-        -PublishedAt $powerShellDriftDate `
-        -Source $hostedManifestPage
+        -Hosted $hostedPowerShellVersion
 }
 $pinnedPowerShellRelease = Get-ReleaseForVersion `
     -Releases $powerShellReleases `
     -Version $dependencies.powerShell.version `
     -Repository 'PowerShell/PowerShell'
 $powerShellAssetName = "powershell-$($dependencies.powerShell.version)-linux-x64.tar.gz"
-$powerShellAsset = $pinnedPowerShellRelease.assets | Where-Object { $_.name -eq $powerShellAssetName }
-if (-not $powerShellAsset -or $powerShellAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
-    throw "Official PowerShell release is missing a checksummed $powerShellAssetName asset"
-}
+$powerShellAsset = Get-ChecksummedReleaseAsset `
+    -Release $pinnedPowerShellRelease `
+    -AssetName $powerShellAssetName `
+    -Product 'PowerShell'
 Add-IntegrityDrift `
     -Name 'powershell-archive-digest' `
     -Pinned "sha256:$($dependencies.powerShell.linuxX64ArchiveSha256)" `
@@ -508,37 +548,19 @@ Add-IntegrityDrift `
     -PublishedAt ([DateTimeOffset]$pinnedPowerShellRelease.published_at) `
     -Source $powerShellAsset.browser_download_url
 
-$hostedGhMatch = [regex]::Match($hostedManifest, '(?m)^- GitHub CLI ([0-9]+\.[0-9]+\.[0-9]+)\s*$')
-if (-not $hostedGhMatch.Success) {
-    throw (
-        'Official Ubuntu 24.04 hosted-image manifest does not contain a parseable GitHub CLI version: ' +
-        $hostedManifestSha)
-}
-$hostedGhVersion = $hostedGhMatch.Groups[1].Value
+$hostedGhVersion = Get-HostedToolVersion 'GitHub CLI'
 $ghReleases = Get-GitHubRelease 'cli/cli'
 if (Test-VersionBehindFloor $dependencies.gh.version $hostedGhVersion) {
-    $gh = Invoke-RestMethod `
-        -Headers $headers `
-        -Uri "https://api.github.com/repos/cli/cli/releases/tags/v$hostedGhVersion"
-    $eligibleGhReleases = @($ghReleases | Where-Object {
-            $_.tag_name -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
-            [version]$_.tag_name.TrimStart('v') -le [version]$hostedGhVersion
-        })
-    $ghPendingDate = Get-FirstUnadoptedReleaseDate $eligibleGhReleases $dependencies.gh.version
-    $ghDriftDate = if ($ghPendingDate) { $ghPendingDate } else { [DateTimeOffset]$gh.published_at }
-    Add-Drift `
+    Add-HostedFloorDrift `
         -Name 'github-hosted-gh' `
+        -Repository 'cli/cli' `
+        -Releases $ghReleases `
         -Pinned $dependencies.gh.version `
-        -Latest $hostedGhVersion `
-        -PublishedAt $ghDriftDate `
-        -Source $hostedManifestPage
+        -Hosted $hostedGhVersion
 }
 $pinnedGhRelease = Get-ReleaseForVersion -Releases $ghReleases -Version $dependencies.gh.version -Repository 'cli/cli'
 $ghAssetName = "gh_$($dependencies.gh.version)_linux_amd64.tar.gz"
-$ghAsset = $pinnedGhRelease.assets | Where-Object { $_.name -eq $ghAssetName }
-if (-not $ghAsset -or $ghAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
-    throw "Official GitHub CLI release is missing a checksummed $ghAssetName asset"
-}
+$ghAsset = Get-ChecksummedReleaseAsset -Release $pinnedGhRelease -AssetName $ghAssetName -Product 'GitHub CLI'
 Add-IntegrityDrift `
     -Name 'gh-archive-digest' `
     -Pinned "sha256:$($dependencies.gh.linuxAmd64ArchiveSha256)" `
@@ -614,8 +636,7 @@ Add-IntegrityDrift `
 
 $uvReleases = Get-GitHubRelease 'astral-sh/uv'
 $uv = Get-LatestRelease $uvReleases
-$uvPendingDate = Get-FirstUnadoptedReleaseDate $uvReleases $dependencies.uv.version
-$uvDriftDate = if ($uvPendingDate) { $uvPendingDate } else { [DateTimeOffset]$uv.published_at }
+$uvDriftDate = Get-ReleaseDriftDate -Releases $uvReleases -PinnedVersion $dependencies.uv.version -LatestRelease $uv
 Add-Drift `
     -Name 'uv' `
     -Pinned $dependencies.uv.version `
@@ -627,10 +648,7 @@ $pinnedUvRelease = Get-ReleaseForVersion `
     -Version $dependencies.uv.version `
     -Repository 'astral-sh/uv'
 $uvAssetName = 'uv-x86_64-unknown-linux-gnu.tar.gz'
-$uvAsset = $pinnedUvRelease.assets | Where-Object { $_.name -eq $uvAssetName }
-if (-not $uvAsset -or $uvAsset.digest -notmatch '^sha256:[0-9a-f]{64}$') {
-    throw "Official uv release is missing a checksummed $uvAssetName asset"
-}
+$uvAsset = Get-ChecksummedReleaseAsset -Release $pinnedUvRelease -AssetName $uvAssetName -Product 'uv'
 Add-IntegrityDrift `
     -Name 'uv-archive-digest' `
     -Pinned "sha256:$($dependencies.uv.linuxX64ArchiveSha256)" `
@@ -639,15 +657,7 @@ Add-IntegrityDrift `
     -Source $uvAsset.browser_download_url
 
 $runnerImage = $runnerBase.image
-$inspect = & docker buildx imagetools inspect $runnerImage 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw "Unable to inspect official runner image $runnerImage`: $inspect"
-}
-$digestMatch = [regex]::Match(($inspect -join "`n"), '(?m)^Digest:\s+(sha256:[0-9a-f]{64})$')
-if (-not $digestMatch.Success) {
-    throw "Official runner image inspection did not return an index digest: $runnerImage"
-}
-$observedRunnerDigest = $digestMatch.Groups[1].Value
+$observedRunnerDigest = Get-OfficialImageIndexDigest $runnerImage 'runner image'
 Add-IntegrityDrift `
     -Name 'actions-runner-image-digest' `
     -Pinned $runnerBase.digest `

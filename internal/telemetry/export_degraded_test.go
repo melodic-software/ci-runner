@@ -2,17 +2,20 @@ package telemetry
 
 import (
 	"errors"
-	"sync"
 	"testing"
 	"time"
 )
 
+func newRecordingSink(notices *[]ExportNotice, tracesEnabled, metricsEnabled bool) *exportDegradedSink {
+	return newExportDegradedSink(func(notice ExportNotice) {
+		*notices = append(*notices, notice)
+	}, time.Minute, tracesEnabled, metricsEnabled)
+}
+
 func TestExportDegradedSinkLogsUnreachableOnce(t *testing.T) {
 	t.Parallel()
 	var notices []ExportNotice
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		notices = append(notices, notice)
-	}, time.Minute, true, true)
+	sink := newRecordingSink(&notices, true, true)
 
 	exportErr := errors.New(`traces export: exporter export timeout: rpc error: code = Unavailable desc = connection refused`)
 	for range 5 {
@@ -31,12 +34,7 @@ func TestExportDegradedSinkEmitsSummaryAfterInterval(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(0, 0)
 	var notices []ExportNotice
-	var mu sync.Mutex
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		mu.Lock()
-		notices = append(notices, notice)
-		mu.Unlock()
-	}, time.Minute, false, true)
+	sink := newRecordingSink(&notices, false, true)
 	sink.now = func() time.Time { return now }
 
 	exportErr := errors.New("metrics export: exporter export timeout: dial tcp 127.0.0.1:4317: connect: connection refused")
@@ -47,8 +45,6 @@ func TestExportDegradedSinkEmitsSummaryAfterInterval(t *testing.T) {
 	now = now.Add(time.Minute)
 	sink.handle(exportErr)
 
-	mu.Lock()
-	defer mu.Unlock()
 	if len(notices) != 2 {
 		t.Fatalf("notices = %#v, want unreachable + summary", notices)
 	}
@@ -60,9 +56,7 @@ func TestExportDegradedSinkEmitsSummaryAfterInterval(t *testing.T) {
 func TestExportDegradedSinkLogsRestoredAfterSuccess(t *testing.T) {
 	t.Parallel()
 	var notices []ExportNotice
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		notices = append(notices, notice)
-	}, time.Minute, true, false)
+	sink := newRecordingSink(&notices, true, false)
 
 	exportErr := errors.New("traces export: exporter export timeout")
 	sink.handle(exportErr)
@@ -84,9 +78,7 @@ func TestExportDegradedSinkLogsRestoredAfterSuccess(t *testing.T) {
 func TestExportDegradedSinkRestoresOnlyAfterAllSignalsRecover(t *testing.T) {
 	t.Parallel()
 	var notices []ExportNotice
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		notices = append(notices, notice)
-	}, time.Minute, true, true)
+	sink := newRecordingSink(&notices, true, true)
 
 	traceErr := errors.New("traces export: exporter export timeout")
 	metricErr := errors.New("metrics export: exporter export timeout")
@@ -109,9 +101,7 @@ func TestExportDegradedSinkRestoresOnlyAfterAllSignalsRecover(t *testing.T) {
 func TestExportDegradedSinkPassesThroughNonExportErrors(t *testing.T) {
 	t.Parallel()
 	var notices []ExportNotice
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		notices = append(notices, notice)
-	}, time.Minute, true, true)
+	sink := newRecordingSink(&notices, true, true)
 
 	otherErr := errors.New("duplicate metric instrument registration")
 	sink.handle(otherErr)
@@ -125,9 +115,7 @@ func TestExportDegradedSinkPassesThroughNonExportErrors(t *testing.T) {
 func TestExportDegradedSinkStartupProbeDoesNotDuplicateUnreachableNotice(t *testing.T) {
 	t.Parallel()
 	var notices []ExportNotice
-	sink := newExportDegradedSink(func(notice ExportNotice) {
-		notices = append(notices, notice)
-	}, time.Minute, true, true)
+	sink := newRecordingSink(&notices, true, true)
 
 	probeErr := errors.New("OTLP endpoint probe failed: dial tcp 127.0.0.1:4317: connect: connection refused")
 	sink.markUnreachable(probeErr)

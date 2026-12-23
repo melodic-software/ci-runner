@@ -60,10 +60,7 @@ type pollCheckpointInput struct {
 }
 
 func (r *Reconciler) pollCheckpoint(input pollCheckpointInput) model.ObservedState {
-	previousPools := make(map[string]model.PoolObservation, len(input.previous.Pools))
-	for _, pool := range input.previous.Pools {
-		previousPools[pool.ID] = pool
-	}
+	previousPools := poolObservationsByID(input.previous.Pools)
 	observedPools := make([]model.PoolObservation, 0, len(r.config.GitHub.Targets))
 	for _, target := range r.config.GitHub.Targets {
 		pool := findPool(input.pools, target.ID)
@@ -94,23 +91,26 @@ func (r *Reconciler) pollCheckpoint(input pollCheckpointInput) model.ObservedSta
 	if len(input.operationProblems) > 0 {
 		phase = model.PhaseDegraded
 	}
-	var drainStartedAt *time.Time
-	if input.plan.Phase == model.PhaseDraining {
-		drainStartedAt = input.previous.DrainStartedAt
-		if drainStartedAt == nil || input.now.Before(*drainStartedAt) {
-			value := input.now
-			drainStartedAt = &value
-		}
-	}
 	problems := append([]model.Problem(nil), input.plan.Problems...)
 	problems = append(problems, input.operationProblems...)
 	return model.ObservedState{
-		SchemaVersion: 1, Phase: phase, HeartbeatAt: input.now, DrainStartedAt: drainStartedAt,
-		QuiesceReason: input.plan.QuiesceReason, Version: r.version,
+		SchemaVersion: 1, Phase: phase, HeartbeatAt: input.now,
+		DrainStartedAt: drainStart(input.plan.Phase, input.previous.DrainStartedAt, input.now),
+		QuiesceReason:  input.plan.QuiesceReason, Version: r.version,
 		Pools: observedPools, Workers: append([]model.Worker(nil), input.workers...), Resources: input.resources,
 		Power: input.power, Desktop: input.desktop, ResourceGate: input.plan.ResourceGate, PowerGate: input.plan.PowerGate,
 		Problems: problems, Controller: r.controllerCost(), Presence: input.plan.Presence,
 	}
+}
+
+func drainStart(phase model.Phase, previous *time.Time, now time.Time) *time.Time {
+	if phase != model.PhaseDraining {
+		return nil
+	}
+	if previous == nil || now.Before(*previous) {
+		return &now
+	}
+	return previous
 }
 
 func (r *Reconciler) controllerCost() model.ControllerCost {
@@ -178,7 +178,7 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 		}
 
 		now := time.Now().UTC()
-		checkpoint := state.observed
+		checkpoint := result.observed
 		var observationErr error
 		observationSources := make([]string, 0, 3)
 		if !state.forcedZero {
@@ -229,7 +229,6 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 					operationProblems: state.operationProblems,
 				})
 				boundPendingDrain(&checkpoint, state.advertised)
-				state.observed = checkpoint
 				result.observed = checkpoint
 
 				checkpointErr := r.persistPollCheckpoint(ctx, checkpoint)
@@ -256,7 +255,6 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 		}
 
 		checkpoint.HeartbeatAt = now
-		state.observed = checkpoint
 		result.observed = checkpoint
 		if checkpointErr := r.persistPollCheckpoint(ctx, checkpoint); ctx.Err() == nil {
 			result.checkpointErr = checkpointErr
@@ -315,21 +313,11 @@ func advertisedCapacityExceedsMemoryFunding(advertised map[string]int, resources
 }
 
 func memoryAffordableAdvertisedCapacity(advertised map[string]int, resources model.ResourceSnapshot, workers []model.Worker, cfg config.Config, engineMemoryTotal uint64) map[string]int {
-	slots := memoryFundingSlots(resources, workers, cfg, engineMemoryTotal)
+	remaining := memoryFundingSlots(resources, workers, cfg, engineMemoryTotal)
 	result := make(map[string]int, len(advertised))
-	remaining := slots
 	for poolID, capacity := range advertised {
-		if remaining <= 0 {
-			result[poolID] = 0
-			continue
-		}
-		if capacity > remaining {
-			result[poolID] = remaining
-			remaining = 0
-			continue
-		}
-		result[poolID] = capacity
-		remaining -= capacity
+		result[poolID] = min(capacity, remaining)
+		remaining -= result[poolID]
 	}
 	return result
 }

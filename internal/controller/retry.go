@@ -21,17 +21,6 @@ type BackoffPolicy struct {
 	Jitter      func(time.Duration, float64) time.Duration
 }
 
-func DefaultBackoffPolicy() BackoffPolicy {
-	return BackoffPolicy{
-		Initial:     time.Second,
-		Maximum:     time.Minute,
-		Multiplier:  2,
-		JitterRatio: 0.2,
-		MaxAttempts: 6,
-		Jitter:      cryptoJitter,
-	}
-}
-
 func (p BackoffPolicy) validate() error {
 	if p.Initial <= 0 || p.Maximum < p.Initial || p.Multiplier < 1 || math.IsNaN(p.Multiplier) || math.IsInf(p.Multiplier, 0) || p.JitterRatio < 0 || p.JitterRatio > 1 || p.MaxAttempts <= 0 {
 		return errors.New("invalid backoff policy")
@@ -48,10 +37,7 @@ func (p BackoffPolicy) delay(attempt int, err error) time.Duration {
 			break
 		}
 	}
-	base := time.Duration(delay)
-	if base > p.Maximum {
-		base = p.Maximum
-	}
+	base := min(time.Duration(delay), p.Maximum)
 	if p.Jitter != nil && p.JitterRatio > 0 {
 		base = p.Jitter(base, p.JitterRatio)
 	}
@@ -60,9 +46,7 @@ func (p BackoffPolicy) delay(attempt int, err error) time.Duration {
 		if scaleErr.RetryAfterSeconds <= int(p.Maximum/time.Second) {
 			retryAfter = time.Duration(scaleErr.RetryAfterSeconds) * time.Second
 		}
-		if retryAfter > base {
-			base = retryAfter
-		}
+		base = max(base, retryAfter)
 	}
 	return base
 }
@@ -89,7 +73,7 @@ func RetryValue[T any](ctx context.Context, policy BackoffPolicy, retryable func
 	if err := policy.validate(); err != nil {
 		return zero, err
 	}
-	for attempt := 1; attempt <= policy.MaxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return zero, err
 		}
@@ -104,5 +88,4 @@ func RetryValue[T any](ctx context.Context, policy BackoffPolicy, retryable func
 			return zero, err
 		}
 	}
-	return zero, errors.New("retry loop exhausted unexpectedly")
 }

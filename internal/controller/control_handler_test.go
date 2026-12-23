@@ -15,6 +15,13 @@ func exactShutdownRequest(reason string) *control.ShutdownRequest {
 	}
 }
 
+func shutdownControlRequest(id string, shutdown *control.ShutdownRequest) control.Request {
+	return control.Request{
+		SchemaVersion: control.SchemaVersion, RequestID: id, Operation: control.OperationShutdown,
+		Shutdown: shutdown,
+	}
+}
+
 func TestControlHandlerCommitsOnlyExactAcceptedRequest(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
@@ -22,10 +29,7 @@ func TestControlHandlerCommitsOnlyExactAcceptedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-1", Operation: control.OperationShutdown,
-		Shutdown: exactShutdownRequest("release promotion"),
-	}
+	request := shutdownControlRequest("restart-1", exactShutdownRequest("release promotion"))
 	request.Shutdown.RestartViaTaskScheduler = true
 	response := handler.Handle(context.Background(), request)
 	if !response.OK || response.Status == nil || !response.Status.ShuttingDown {
@@ -68,28 +72,19 @@ func TestControlHandlerAbortReleasesOnlyUncommittedReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-1", Operation: control.OperationShutdown,
-		Shutdown: exactShutdownRequest("failed response"),
-	}
+	first := shutdownControlRequest("restart-1", exactShutdownRequest("failed response"))
 	if response := handler.Handle(context.Background(), first); !response.OK {
 		t.Fatalf("first response = %#v", response)
 	}
 	handler.AbortShutdown("different-request")
-	if response := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-2", Operation: control.OperationShutdown,
-		Shutdown: exactShutdownRequest("must still be reserved"),
-	}); response.OK || response.ErrorCode != "shutdown-in-progress" {
+	if response := handler.Handle(context.Background(), shutdownControlRequest("restart-2", exactShutdownRequest("must still be reserved"))); response.OK || response.ErrorCode != "shutdown-in-progress" {
 		t.Fatalf("mismatched abort released reservation: %#v", response)
 	}
 	handler.AbortShutdown(first.RequestID)
 	if harness.controller.ShuttingDown() {
 		t.Fatal("aborted reservation stopped ordinary reconciliation")
 	}
-	second := control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-2", Operation: control.OperationShutdown,
-		Shutdown: exactShutdownRequest("retry"),
-	}
+	second := shutdownControlRequest("restart-2", exactShutdownRequest("retry"))
 	if response := handler.Handle(context.Background(), second); !response.OK {
 		t.Fatalf("retry response = %#v", response)
 	}
@@ -110,17 +105,11 @@ func TestControlHandlerAcceptsExactBusyDrainAndRejectsChangedCounts(t *testing.T
 	shutdown.ExpectedAssignedJobCount = 1
 	shutdown.ExpectedActiveJobCount = 1
 	shutdown.ExpectedActiveWorkerCount = 1
-	response := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-1", Operation: control.OperationShutdown,
-		Shutdown: shutdown,
-	})
+	response := handler.Handle(context.Background(), shutdownControlRequest("restart-1", shutdown))
 	if !response.OK || response.Status == nil || response.Status.ActiveJobCount != 1 {
 		t.Fatalf("response = %#v", response)
 	}
-	changed := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "restart-2", Operation: control.OperationShutdown,
-		Shutdown: exactShutdownRequest("stale preflight"),
-	})
+	changed := handler.Handle(context.Background(), shutdownControlRequest("restart-2", exactShutdownRequest("stale preflight")))
 	if changed.OK || changed.ErrorCode != "shutdown-state-changed" {
 		t.Fatalf("changed response = %#v", changed)
 	}
@@ -141,10 +130,7 @@ func TestControlHandlerRejectsMatchingCountsForDifferentControllerIdentity(t *te
 			}
 			shutdown := exactShutdownRequest("stale controller identity")
 			changeIdentity(shutdown)
-			request := control.Request{
-				SchemaVersion: control.SchemaVersion, RequestID: "identity-changed", Operation: control.OperationShutdown,
-				Shutdown: shutdown,
-			}
+			request := shutdownControlRequest("identity-changed", shutdown)
 			response := handler.Handle(context.Background(), request)
 			if response.OK || response.ErrorCode != "shutdown-state-changed" || !strings.Contains(response.Error, "identity changed") {
 				t.Fatalf("response = %#v", response)
@@ -168,8 +154,8 @@ func TestControlHandlerRejectsMatchingCountsForDifferentControllerIdentity(t *te
 	}
 }
 
-func TestControlHandlerForceStopUsesSoleRuntimeAndExactPreview(t *testing.T) {
-	t.Parallel()
+func forceStopHarness(t *testing.T) (*harness, *ControlHandler) {
+	t.Helper()
 	harness := newHarness(t, model.ModeDisabled)
 	workers := []model.Worker{{ID: "worker-1", PoolID: "org", Name: "runner-1", State: model.WorkerBusy, JobID: "job-1"}}
 	harness.runtime.workers = append([]model.Worker(nil), workers...)
@@ -180,16 +166,30 @@ func TestControlHandlerForceStopUsesSoleRuntimeAndExactPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler, _ := NewControlHandler(harness.controller, 1234)
-	preview := handler.Handle(context.Background(), control.Request{
+	return harness, handler
+}
+
+func forcePreviewRequest() control.Request {
+	return control.Request{
 		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
-	})
+	}
+}
+
+func forceExecuteRequest(targets []control.ForceStopTarget) control.Request {
+	return control.Request{
+		SchemaVersion: control.SchemaVersion, RequestID: "force-execute", Operation: control.OperationForceStopExecute,
+		ForceStop: &control.ForceStopRequest{Expected: targets},
+	}
+}
+
+func TestControlHandlerForceStopUsesSoleRuntimeAndExactPreview(t *testing.T) {
+	t.Parallel()
+	harness, handler := forceStopHarness(t)
+	preview := handler.Handle(context.Background(), forcePreviewRequest())
 	if !preview.OK || len(preview.ForceStopTargets) != 1 || preview.ForceStopTargets[0].JobID != "job-1" {
 		t.Fatalf("preview = %#v", preview)
 	}
-	executed := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "force-execute", Operation: control.OperationForceStopExecute,
-		ForceStop: &control.ForceStopRequest{Expected: preview.ForceStopTargets},
-	})
+	executed := handler.Handle(context.Background(), forceExecuteRequest(preview.ForceStopTargets))
 	if !executed.OK || len(harness.runtime.forceStops()) != 1 {
 		t.Fatalf("execute = %#v forced=%#v", executed, harness.runtime.forceStops())
 	}
@@ -197,44 +197,33 @@ func TestControlHandlerForceStopUsesSoleRuntimeAndExactPreview(t *testing.T) {
 
 func TestControlHandlerForceStopRejectsStalePreviewWithoutStopping(t *testing.T) {
 	t.Parallel()
-	harness := newHarness(t, model.ModeDisabled)
-	workers := []model.Worker{{ID: "worker-1", PoolID: "org", Name: "runner-1", State: model.WorkerBusy, JobID: "job-1"}}
-	harness.runtime.workers = append([]model.Worker(nil), workers...)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseDraining,
-		Pools: []model.PoolObservation{{ID: "org", MaxCapacity: 0, CapacityAcknowledged: true}}, Workers: workers,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler, _ := NewControlHandler(harness.controller, 1234)
-	preview := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
-	})
+	harness, handler := forceStopHarness(t)
+	preview := handler.Handle(context.Background(), forcePreviewRequest())
 	harness.runtime.mu.Lock()
 	harness.runtime.workers[0].JobID = "job-2"
 	harness.runtime.mu.Unlock()
-	response := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "force-execute", Operation: control.OperationForceStopExecute,
-		ForceStop: &control.ForceStopRequest{Expected: preview.ForceStopTargets},
-	})
+	response := handler.Handle(context.Background(), forceExecuteRequest(preview.ForceStopTargets))
 	if response.ErrorCode != "force-stop-state-changed" || response.OK || len(harness.runtime.forceStops()) != 0 {
 		t.Fatalf("response = %#v forced=%#v", response, harness.runtime.forceStops())
 	}
 }
 
-func TestControlHandlerForceStopRequiresObservedZeroCapacity(t *testing.T) {
-	t.Parallel()
+func previewForceStop(t *testing.T, pool model.PoolObservation) control.Response {
+	t.Helper()
 	harness := newHarness(t, model.ModeDisabled)
 	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDraining,
-		Pools: []model.PoolObservation{{ID: "org", MaxCapacity: 1, CapacityAcknowledged: true}},
+		Pools: []model.PoolObservation{pool},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	handler, _ := NewControlHandler(harness.controller, 1234)
-	response := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
-	})
+	return handler.Handle(context.Background(), forcePreviewRequest())
+}
+
+func TestControlHandlerForceStopRequiresObservedZeroCapacity(t *testing.T) {
+	t.Parallel()
+	response := previewForceStop(t, model.PoolObservation{ID: "org", MaxCapacity: 1, CapacityAcknowledged: true})
 	if response.ErrorCode != "force-stop-not-drained" || response.OK {
 		t.Fatalf("response = %#v", response)
 	}
@@ -242,17 +231,7 @@ func TestControlHandlerForceStopRequiresObservedZeroCapacity(t *testing.T) {
 
 func TestControlHandlerForceStopRejectsUnacknowledgedNumericZero(t *testing.T) {
 	t.Parallel()
-	harness := newHarness(t, model.ModeDisabled)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
-		SchemaVersion: 1, Phase: model.PhaseDraining,
-		Pools: []model.PoolObservation{{ID: "org", MaxCapacity: 0, CapacityAcknowledged: false}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	handler, _ := NewControlHandler(harness.controller, 1234)
-	response := handler.Handle(context.Background(), control.Request{
-		SchemaVersion: control.SchemaVersion, RequestID: "force-preview", Operation: control.OperationForceStopPreview,
-	})
+	response := previewForceStop(t, model.PoolObservation{ID: "org", MaxCapacity: 0, CapacityAcknowledged: false})
 	if response.ErrorCode != "force-stop-not-drained" || response.OK {
 		t.Fatalf("response = %#v", response)
 	}

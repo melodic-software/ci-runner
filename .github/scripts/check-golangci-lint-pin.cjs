@@ -4,8 +4,12 @@ const { execFileSync } = require("node:child_process");
 const { existsSync, readdirSync, readFileSync } = require("node:fs");
 const { join, relative, resolve } = require("node:path");
 
-const DEFAULT_CI_WORKFLOW_URL =
-  "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github/workflows/pr-run-checks-go.yml";
+const CI_WORKFLOWS_GITHUB_DIR =
+  "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github";
+const DEFAULT_CI_PIN_URLS = [
+  `${CI_WORKFLOWS_GITHUB_DIR}/actions/install-golangci-lint/action.yml`,
+  `${CI_WORKFLOWS_GITHUB_DIR}/workflows/pr-run-checks-go.yml`,
+];
 
 const INSTALL_SCRIPT_REL = "scripts/install-golangci-lint.sh";
 
@@ -24,14 +28,17 @@ function parseLocalPin(scriptContent) {
 function parseCiWorkflowPin(workflowContent) {
   const versions = [
     ...workflowContent.matchAll(/^\s*GOLANGCI_LINT_VERSION:\s*([0-9]+\.[0-9]+\.[0-9]+)\s*$/gmu),
+    ...workflowContent.matchAll(
+      /^ {2}version:\n(?: {4}.*\n)*? {4}default: ([0-9]+\.[0-9]+\.[0-9]+)$/gmu,
+    ),
   ].map((match) => match[1]);
   if (versions.length === 0) {
-    throw new Error("Could not find GOLANGCI_LINT_VERSION in pr-run-checks-go.yml");
+    throw new Error("Could not find the golangci-lint version that ci-workflows main pins");
   }
   const unique = [...new Set(versions)];
   if (unique.length !== 1) {
     throw new Error(
-      `Inconsistent GOLANGCI_LINT_VERSION values in pr-run-checks-go.yml: ${unique.join(", ")}`,
+      `Inconsistent golangci-lint versions in ci-workflows main: ${unique.join(", ")}`,
     );
   }
   return unique[0];
@@ -92,37 +99,42 @@ async function fetchWorkflow(url) {
 
 async function verifyPin({ repoRoot, scriptPath, ciWorkflowPath, ciWorkflowUrl } = {}) {
   const root = repoRoot ?? resolve(__dirname, "..", "..");
-  const installScript = scriptPath ?? resolve(root, "scripts", "install-golangci-lint.sh");
+  const installScript = scriptPath ?? resolve(root, INSTALL_SCRIPT_REL);
   const localVersion = parseLocalPin(readFileSync(installScript, "utf8"));
   checkNoDuplicatePins(root, localVersion);
 
   const workflowText = ciWorkflowPath
     ? readFileSync(ciWorkflowPath, "utf8")
-    : await fetchWorkflow(ciWorkflowUrl ?? DEFAULT_CI_WORKFLOW_URL);
+    : (
+        await Promise.all(
+          (ciWorkflowUrl ? [ciWorkflowUrl] : DEFAULT_CI_PIN_URLS).map(fetchWorkflow),
+        )
+      ).join("\n");
   const ciVersion = parseCiWorkflowPin(workflowText);
 
   if (localVersion !== ciVersion) {
     throw new Error(
-      `golangci-lint pin mismatch: ${INSTALL_SCRIPT_REL} pins ${localVersion}, but ci-workflows main pr-run-checks-go.yml pins ${ciVersion}`,
+      `golangci-lint pin mismatch: ${INSTALL_SCRIPT_REL} pins ${localVersion}, but ci-workflows main pins ${ciVersion}`,
     );
   }
   return { localVersion, ciVersion };
 }
 
+const OPTION_BY_FLAG = new Map([
+  ["--script", "scriptPath"],
+  ["--ci-workflow", "ciWorkflowPath"],
+  ["--ci-workflow-url", "ciWorkflowUrl"],
+  ["--repo-root", "repoRoot"],
+]);
+
 function parseArgs(argv) {
   const options = {};
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--script" && i + 1 < argv.length) {
-      options.scriptPath = argv[++i];
-    } else if (argv[i] === "--ci-workflow" && i + 1 < argv.length) {
-      options.ciWorkflowPath = argv[++i];
-    } else if (argv[i] === "--ci-workflow-url" && i + 1 < argv.length) {
-      options.ciWorkflowUrl = argv[++i];
-    } else if (argv[i] === "--repo-root" && i + 1 < argv.length) {
-      options.repoRoot = argv[++i];
-    } else {
+  for (let i = 0; i < argv.length; i += 2) {
+    const option = OPTION_BY_FLAG.get(argv[i]);
+    if (option === undefined || i + 1 >= argv.length) {
       throw new Error(`Unknown argument: ${argv[i]}`);
     }
+    options[option] = argv[i + 1];
   }
   return options;
 }

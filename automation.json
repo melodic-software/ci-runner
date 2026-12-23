@@ -27,11 +27,6 @@
       "exemptAuthors": ["dependabot[bot]", "melodic-standards-sync[bot]"]
     }
   },
-  "execution": {
-    "policy": {
-      "blockedCapabilityTiers": ["fast"]
-    }
-  },
   "stages": {
     "code-review": {
       "enabled": true

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,20 +50,26 @@ func (h *testHandler) AbortShutdown(requestID string) {
 	h.aborted = requestID
 }
 
-func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
+func startPipeTransport(t *testing.T, handler *testHandler) (*Server, *Client) {
+	t.Helper()
 	serverConnection, clientConnection := net.Pipe()
-	handler := &testHandler{}
 	server, err := NewServer(&singleConnectionListener{connection: serverConnection}, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go func() { _ = server.Serve(ctx) }()
 	client, err := NewClient(func(context.Context) (net.Conn, error) { return clientConnection, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
+	return server, client
+}
+
+func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
+	handler := &testHandler{}
+	_, client := startPipeTransport(t, handler)
 	expected := Status{ProcessID: 123, Version: "test"}
 	status, err := client.Shutdown(context.Background(), "test restart", expected, true)
 	if err != nil {
@@ -94,25 +101,13 @@ func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
 }
 
 func TestTransportRejectsRestartAcceptanceWithoutRequestID(t *testing.T) {
-	serverConnection, clientConnection := net.Pipe()
-	handler := &testHandler{omitRestartRequestID: true}
-	server, err := NewServer(&singleConnectionListener{connection: serverConnection}, handler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	server, client := startPipeTransport(t, &testHandler{omitRestartRequestID: true})
 	defer func() {
 		if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
 			t.Errorf("close server: %v", closeErr)
 		}
 	}()
-	go func() { _ = server.Serve(ctx) }()
-	client, err := NewClient(func(context.Context) (net.Conn, error) { return clientConnection, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.Shutdown(context.Background(), "test restart", Status{ProcessID: 123, Version: "test"}, true)
+	_, err := client.Shutdown(context.Background(), "test restart", Status{ProcessID: 123, Version: "test"}, true)
 	if err == nil || !strings.Contains(err.Error(), "authenticated request ID") {
 		t.Fatalf("Shutdown error = %v, want missing authenticated request ID", err)
 	}
@@ -341,3 +336,49 @@ func (*failingWriteConnection) RemoteAddr() net.Addr             { return testAd
 func (*failingWriteConnection) SetDeadline(time.Time) error      { return nil }
 func (*failingWriteConnection) SetReadDeadline(time.Time) error  { return nil }
 func (*failingWriteConnection) SetWriteDeadline(time.Time) error { return nil }
+
+func TestClientRequestsCarryTheirOwnEnvelope(t *testing.T) {
+	t.Parallel()
+	target := ForceStopTarget{WorkerID: "id", PoolID: "org", Name: "worker", State: model.WorkerBusy}
+	var requests []Request
+	client, err := NewClient(func(context.Context) (net.Conn, error) {
+		serverConnection, clientConnection := net.Pipe()
+		go func() {
+			defer func() { _ = serverConnection.Close() }()
+			request, _ := readRequest(serverConnection)
+			requests = append(requests, request)
+			_ = writeResponse(serverConnection, Response{
+				SchemaVersion: SchemaVersion, RequestID: request.RequestID, OK: true,
+				Status: &Status{Version: "test"}, ForceStopTargets: []ForceStopTarget{target}, GoroutineDump: "dump.txt",
+			})
+		}()
+		return clientConnection, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	status, statusErr := client.Status(ctx)
+	preview, previewErr := client.ForceStopPreview(ctx)
+	stopped, stopErr := client.ForceStopExecute(ctx, []ForceStopTarget{target})
+	dump, dumpErr := client.GoroutineDump(ctx)
+	if err := errors.Join(statusErr, previewErr, stopErr, dumpErr); err != nil {
+		t.Fatal(err)
+	}
+	if status.Version != "test" || !slices.Equal(preview, []ForceStopTarget{target}) || !slices.Equal(stopped, preview) || dump != "dump.txt" {
+		t.Fatalf("responses = %#v, %#v, %#v, %q", status, preview, stopped, dump)
+	}
+	operations := make([]Operation, 0, len(requests))
+	ids := make(map[string]bool, len(requests))
+	for _, request := range requests {
+		operations = append(operations, request.Operation)
+		ids[request.RequestID] = true
+	}
+	want := []Operation{OperationStatus, OperationForceStopPreview, OperationForceStopExecute, OperationGoroutineDump}
+	if !slices.Equal(operations, want) || len(ids) != len(want) {
+		t.Fatalf("operations = %q with %d distinct request IDs, want %q", operations, len(ids), want)
+	}
+	if expected := requests[2].ForceStop; expected == nil || !slices.Equal(expected.Expected, stopped) {
+		t.Fatalf("force-stop request = %#v", expected)
+	}
+}

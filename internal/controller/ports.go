@@ -93,11 +93,6 @@ type unknownEngineMemory struct{}
 
 func (unknownEngineMemory) EngineMemoryTotal(context.Context) (uint64, error) { return 0, nil }
 
-type SecretMaterial = scaleset.SecretMaterial
-type SecretStore = scaleset.SecretStore
-
-var NewSecretMaterial = scaleset.NewSecretMaterial
-
 type LogEvent struct {
 	At      time.Time
 	Code    string

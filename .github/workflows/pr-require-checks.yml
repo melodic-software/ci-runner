@@ -40,7 +40,6 @@ jobs:
               cmd/**
               internal/**
               .golangci*.yml
-              .github/standards/go-analysis/**
               .github/workflows/pr-require-checks.yml
             worker-image:
               Dockerfile

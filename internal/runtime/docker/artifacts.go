@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -33,6 +34,13 @@ type ArtifactMetadata struct {
 	PoolID       string
 	ResourceTier string
 	StartedAt    time.Time
+}
+
+func (m ArtifactMetadata) identityPatch() jobindex.Patch {
+	return jobindex.Patch{
+		PoolID: m.PoolID, RunnerName: m.WorkerName, ContainerID: m.ContainerID,
+		ArtifactStartedAt: m.StartedAt,
+	}
 }
 
 type ArtifactPolicy struct {
@@ -105,41 +113,25 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 		return nil, fmt.Errorf("inspect worker log destination: %w", err)
 	}
 	open := true
-	if _, err := s.jobs.Upsert(ctx, jobindex.Patch{
-		PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
-		ArtifactStartedAt: metadata.StartedAt, LogPath: path, Open: &open,
-	}); err != nil {
+	patch := metadata.identityPatch()
+	patch.LogPath, patch.Open = path, &open
+	if _, err := s.jobs.Upsert(ctx, patch); err != nil {
 		return nil, fmt.Errorf("index worker log: %w", err)
 	}
 	writer, err := statefs.DurableWrite{
-		Directory:        s.logDirectory,
-		Target:           path,
-		TemporaryPattern: ".ci-runner-log-*.tmp",
-		Mode:             0o600,
-		HardenBeforeWrite: func(temporaryPath string) error {
-			if err := hardenAndVerify(s.acl, temporaryPath); err != nil {
-				return fmt.Errorf("secure worker log: %w", err)
-			}
-			return nil
-		},
-		HardenBeforeReplace: func(temporaryPath string) error {
-			if err := hardenAndVerify(s.acl, temporaryPath); err != nil {
-				return fmt.Errorf("verify temporary worker log: %w", err)
-			}
-			return nil
-		},
+		Directory:           s.logDirectory,
+		Target:              path,
+		TemporaryPattern:    ".ci-runner-log-*.tmp",
+		Mode:                0o600,
+		HardenBeforeWrite:   s.hardenStage("secure worker log"),
+		HardenBeforeReplace: s.hardenStage("verify temporary worker log"),
 		BeforeReplace: func() error {
 			if err := ensureRegularOrMissing(path); err != nil {
 				return fmt.Errorf("recheck worker log destination: %w", err)
 			}
 			return nil
 		},
-		HardenAfterReplace: func(finalPath string) error {
-			if err := hardenAndVerify(s.acl, finalPath); err != nil {
-				return fmt.Errorf("verify published worker log: %w", err)
-			}
-			return nil
-		},
+		HardenAfterReplace: s.hardenStage("verify published worker log"),
 		Labels: statefs.DurableWriteLabels{
 			CreateTemporary: "create temporary worker log",
 			SetMode:         "secure temporary worker log mode",
@@ -158,14 +150,13 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 
 func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata ArtifactMetadata, source io.Reader) error {
 	finalPath := filepath.Join(s.diagnosticDirectory, artifactBaseName(metadata)+"-diag.tar.gz")
+	patch := metadata.identityPatch()
+	patch.DiagnosticPath = finalPath
 	if info, err := os.Lstat(finalPath); err == nil && info.Mode().IsRegular() && info.Size() > 0 && uint64(info.Size()) <= s.policy.MaxFileSizeBytes {
 		if err := hardenAndVerify(s.acl, finalPath); err != nil {
 			return fmt.Errorf("secure existing diagnostic archive: %w", err)
 		}
-		_, upsertErr := s.jobs.Upsert(ctx, jobindex.Patch{
-			PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
-			ArtifactStartedAt: metadata.StartedAt, DiagnosticPath: finalPath,
-		})
+		_, upsertErr := s.jobs.Upsert(ctx, patch)
 		return upsertErr
 	} else if err == nil && !info.Mode().IsRegular() {
 		return errors.New("existing diagnostic destination is not a regular file")
@@ -173,16 +164,11 @@ func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata Artifa
 		return fmt.Errorf("inspect existing diagnostic archive: %w", err)
 	}
 	writer, err := statefs.DurableWrite{
-		Directory:        s.diagnosticDirectory,
-		Target:           finalPath,
-		TemporaryPattern: ".ci-runner-diag-*.tmp",
-		Mode:             0o600,
-		HardenBeforeWrite: func(temporaryPath string) error {
-			if err := hardenAndVerify(s.acl, temporaryPath); err != nil {
-				return fmt.Errorf("secure temporary diagnostic archive: %w", err)
-			}
-			return nil
-		},
+		Directory:         s.diagnosticDirectory,
+		Target:            finalPath,
+		TemporaryPattern:  ".ci-runner-diag-*.tmp",
+		Mode:              0o600,
+		HardenBeforeWrite: s.hardenStage("secure temporary diagnostic archive"),
 		HardenAfterReplace: func(committedPath string) error {
 			if err := hardenAndVerify(s.acl, committedPath); err != nil {
 				_ = os.Remove(committedPath)
@@ -217,10 +203,7 @@ func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata Artifa
 	if err := writer.Commit(); err != nil {
 		return err
 	}
-	if _, err := s.jobs.Upsert(ctx, jobindex.Patch{
-		PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
-		ArtifactStartedAt: metadata.StartedAt, DiagnosticPath: finalPath,
-	}); err != nil {
+	if _, err := s.jobs.Upsert(ctx, patch); err != nil {
 		return fmt.Errorf("index worker diagnostics: %w", err)
 	}
 	return nil
@@ -254,23 +237,13 @@ func (s *FileArtifactSink) WriteResourceEvidence(_ context.Context, metadata Art
 	}
 
 	if err := (statefs.DurableWrite{
-		Directory:        s.diagnosticDirectory,
-		Target:           finalPath,
-		TemporaryPattern: ".ci-runner-resources-*.tmp",
-		Mode:             0o600,
-		HardenBeforeWrite: func(temporaryPath string) error {
-			if err := hardenAndVerify(s.acl, temporaryPath); err != nil {
-				return fmt.Errorf("secure temporary worker resource evidence: %w", err)
-			}
-			return nil
-		},
-		HardenAfterReplace: func(committedPath string) error {
-			if err := hardenAndVerify(s.acl, committedPath); err != nil {
-				return fmt.Errorf("verify worker resource evidence: %w", err)
-			}
-			return nil
-		},
-		OnCommitFailure: func(committedPath string) { _ = os.Remove(committedPath) },
+		Directory:          s.diagnosticDirectory,
+		Target:             finalPath,
+		TemporaryPattern:   ".ci-runner-resources-*.tmp",
+		Mode:               0o600,
+		HardenBeforeWrite:  s.hardenStage("secure temporary worker resource evidence"),
+		HardenAfterReplace: s.hardenStage("verify worker resource evidence"),
+		OnCommitFailure:    func(committedPath string) { _ = os.Remove(committedPath) },
 		Labels: statefs.DurableWriteLabels{
 			CreateTemporary: "create temporary worker resource evidence",
 			SetMode:         "secure temporary worker resource evidence mode",
@@ -306,21 +279,13 @@ func (s *FileArtifactSink) Finalize(ctx context.Context, metadata ArtifactMetada
 		return fmt.Errorf("verify worker artifacts before finalization: %w", err)
 	}
 	open := false
-	_, err = s.jobs.Upsert(ctx, jobindex.Patch{
-		PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
-		ArtifactStartedAt: metadata.StartedAt, FinalizedAt: time.Now().UTC(), Open: &open,
-	})
+	patch := metadata.identityPatch()
+	patch.FinalizedAt, patch.Open = time.Now().UTC(), &open
+	_, err = s.jobs.Upsert(ctx, patch)
 	if err != nil {
 		return fmt.Errorf("finalize job artifact index: %w", err)
 	}
 	return nil
-}
-
-func (s *FileArtifactSink) currentTime() time.Time {
-	if s.now != nil {
-		return s.now().UTC()
-	}
-	return time.Now().UTC()
 }
 
 func (s *FileArtifactSink) recordCleanupAttempt(ctx context.Context, now time.Time, err error) {
@@ -341,12 +306,8 @@ func isContextTermination(ctx context.Context, err error) bool {
 }
 
 func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []ArtifactMetadata) error {
-	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
+	adoptedIDs, now, err := s.adoptInventory(ctx, adopted)
 	if err != nil {
-		return err
-	}
-	now := s.currentTime()
-	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -355,7 +316,7 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 	if !due {
 		return nil
 	}
-	err = s.cleanup(ctx, adopted, now)
+	err = s.cleanup(ctx, adopted, adoptedIDs, now)
 	s.recordCleanupAttempt(ctx, now, err)
 	return err
 }
@@ -364,19 +325,24 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 // provide a fresh fixed-endpoint Docker inventory; all listed containers are
 // durably marked open and excluded before cleanup begins.
 func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMetadata) error {
-	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
+	adoptedIDs, now, err := s.adoptInventory(ctx, adopted)
 	if err != nil {
 		return err
 	}
-	now := s.currentTime()
-	if err := s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now); err != nil {
-		return err
-	}
-	if err := s.cleanup(ctx, adopted, now); err != nil {
+	if err := s.cleanup(ctx, adopted, adoptedIDs, now); err != nil {
 		return err
 	}
 	s.recordCleanupAttempt(ctx, now, nil)
 	return nil
+}
+
+func (s *FileArtifactSink) adoptInventory(ctx context.Context, adopted []ArtifactMetadata) (map[string]struct{}, time.Time, error) {
+	adoptedIDs, catalog, err := s.indexAdopted(ctx, adopted)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	now := s.now().UTC()
+	return adoptedIDs, now, s.reconcileStaleOpen(ctx, catalog, adoptedIDs, now)
 }
 
 func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactMetadata) (map[string]struct{}, jobindex.Catalog, error) {
@@ -388,15 +354,13 @@ func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactM
 	for index, record := range catalog.Records {
 		indexes[record.PoolID+"\x00"+record.RunnerName] = index
 	}
-	now := s.currentTime()
+	now := s.now().UTC()
 	adoptedIDs := make(map[string]struct{}, len(adopted))
 	for _, metadata := range adopted {
 		adoptedIDs[metadata.ContainerID] = struct{}{}
 		open := true
-		patch := jobindex.Patch{
-			PoolID: metadata.PoolID, RunnerName: metadata.WorkerName, ContainerID: metadata.ContainerID,
-			ArtifactStartedAt: metadata.StartedAt, Open: &open,
-		}
+		patch := metadata.identityPatch()
+		patch.Open = &open
 		key := patch.PoolID + "\x00" + patch.RunnerName
 		index, found := indexes[key]
 		if found {
@@ -443,7 +407,6 @@ var readArtifactDirectory = os.ReadDir
 type artifactCleanupCandidate struct {
 	record       jobindex.Record
 	resourcePath string
-	size         uint64
 }
 
 func cleanupCandidateTier(record jobindex.Record, now time.Time, retention time.Duration) int {
@@ -466,12 +429,7 @@ func compareCleanupCandidates(a, b artifactCleanupCandidate, now time.Time, rete
 	return a.record.UpdatedAt.Compare(b.record.UpdatedAt)
 }
 
-func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetadata, now time.Time) error {
-	adoptedIDs := make(map[string]struct{}, len(adopted))
-	for _, metadata := range adopted {
-		adoptedIDs[metadata.ContainerID] = struct{}{}
-	}
-
+func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetadata, adoptedIDs map[string]struct{}, now time.Time) error {
 	catalog, err := s.jobs.Load(ctx)
 	if errors.Is(err, jobindex.ErrNotFound) {
 		referenced := buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, adopted)
@@ -482,7 +440,7 @@ func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetada
 	}
 
 	referenced, _ := buildReferencedFromCatalog(s.logDirectory, s.diagnosticDirectory, catalog)
-	mergeReferenced(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, adopted))
+	maps.Copy(referenced, buildReferencedFromInventory(s.logDirectory, s.diagnosticDirectory, adopted))
 
 	var candidates []artifactCleanupCandidate
 	var cleanupErrors []error
@@ -490,18 +448,19 @@ func (s *FileArtifactSink) cleanup(ctx context.Context, adopted []ArtifactMetada
 		if record.TombstonedAt != nil {
 			continue
 		}
-		logSize, logErr := artifactSizeWithin(s.logDirectory, record.LogPath)
-		diagnosticSize, diagnosticErr := artifactSizeWithin(s.diagnosticDirectory, record.DiagnosticPath)
 		resourcePath, resourcePathErr := jobindex.ResourceEvidencePath(record)
-		resourceSize, resourceErr := artifactSizeWithin(s.diagnosticDirectory, resourcePath)
-		if err := errors.Join(logErr, diagnosticErr, resourcePathErr, resourceErr); err != nil {
+		if err := errors.Join(
+			verifyRemovableArtifact(s.logDirectory, record.LogPath),
+			verifyRemovableArtifact(s.diagnosticDirectory, record.DiagnosticPath),
+			resourcePathErr,
+			verifyRemovableArtifact(s.diagnosticDirectory, resourcePath),
+		); err != nil {
 			cleanupErrors = append(cleanupErrors, fmt.Errorf("validate artifact paths for %s/%s: %w", record.PoolID, record.RunnerName, err))
 			continue
 		}
-		size := saturatingAdd(saturatingAdd(logSize, diagnosticSize), resourceSize)
 		_, isAdopted := adoptedIDs[record.ContainerID]
 		if !record.Open && !isAdopted && !record.FinalizedAt.IsZero() {
-			candidates = append(candidates, artifactCleanupCandidate{record: record, resourcePath: resourcePath, size: size})
+			candidates = append(candidates, artifactCleanupCandidate{record: record, resourcePath: resourcePath})
 		}
 	}
 	slices.SortFunc(candidates, func(a, b artifactCleanupCandidate) int {
@@ -524,10 +483,12 @@ func (s *FileArtifactSink) runArtifactSweeps(ctx context.Context, referenced map
 		return err
 	}
 	removalFailures := make(map[string]struct{})
-	cleanupErrors = append(cleanupErrors, s.sweepCapUnreferenced(referenced, removalFailures, &total))
-	total, err = artifactDiskTotal(s.logDirectory, s.diagnosticDirectory)
-	if err != nil {
-		return err
+	if total > s.policy.TotalCapBytes {
+		cleanupErrors = append(cleanupErrors, s.sweepCapUnreferenced(referenced, removalFailures, total))
+		total, err = artifactDiskTotal(s.logDirectory, s.diagnosticDirectory)
+		if err != nil {
+			return err
+		}
 	}
 
 	protected, err := protectedCountedBytes(s.logDirectory, s.diagnosticDirectory, referenced, candidatePaths, removalFailures)
@@ -545,12 +506,8 @@ func (s *FileArtifactSink) runArtifactSweeps(ctx context.Context, referenced map
 			break
 		}
 		var removeErrors []error
-		for _, artifact := range [][2]string{
-			{s.logDirectory, candidate.record.LogPath},
-			{s.diagnosticDirectory, candidate.record.DiagnosticPath},
-			{s.diagnosticDirectory, candidate.resourcePath},
-		} {
-			removed, err := removeIfPresentWithin(artifact[0], artifact[1])
+		for _, artifact := range recordArtifacts(s.logDirectory, s.diagnosticDirectory, candidate.record, candidate.resourcePath) {
+			removed, err := removeIfPresentWithin(artifact.root, artifact.path)
 			total = saturatingSub(total, removed)
 			removeErrors = append(removeErrors, err)
 		}
@@ -573,6 +530,16 @@ func (s *FileArtifactSink) runArtifactSweeps(ctx context.Context, referenced map
 	return errors.Join(cleanupErrors...)
 }
 
+type artifactLocation struct{ root, path string }
+
+func recordArtifacts(logDirectory, diagnosticDirectory string, record jobindex.Record, resourcePath string) []artifactLocation {
+	return []artifactLocation{
+		{root: logDirectory, path: record.LogPath},
+		{root: diagnosticDirectory, path: record.DiagnosticPath},
+		{root: diagnosticDirectory, path: resourcePath},
+	}
+}
+
 func candidateArtifactPaths(candidates []artifactCleanupCandidate) map[string]struct{} {
 	paths := make(map[string]struct{}, len(candidates)*3)
 	for _, candidate := range candidates {
@@ -592,28 +559,46 @@ func capDeletionPressure(total, protected, cap uint64) bool {
 	return saturatingSub(total, protected) > cap
 }
 
-func artifactDiskTotal(logDirectory, diagnosticDirectory string) (uint64, error) {
-	var total uint64
+func walkRegularArtifacts(logDirectory, diagnosticDirectory string, visit func(path string, entry os.DirEntry) error) error {
 	for _, root := range []string{logDirectory, diagnosticDirectory} {
 		entries, err := readArtifactDirectory(root)
 		if err != nil {
-			return 0, fmt.Errorf("scan artifact directory %q: %w", root, err)
+			return fmt.Errorf("scan artifact directory %q: %w", root, err)
 		}
 		for _, entry := range entries {
 			if !entry.Type().IsRegular() {
 				continue
 			}
-			info, err := entry.Info()
-			if err != nil {
-				return 0, err
+			if err := visit(filepath.Join(root, entry.Name()), entry); err != nil {
+				return err
 			}
-			if info.Size() < 0 {
-				return 0, fmt.Errorf("artifact %q has a negative size", filepath.Join(root, entry.Name()))
-			}
-			total = saturatingAdd(total, uint64(info.Size()))
 		}
 	}
-	return total, nil
+	return nil
+}
+
+func artifactEntryInfo(path string, entry os.DirEntry) (os.FileInfo, error) {
+	info, err := entry.Info()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() < 0 {
+		return nil, fmt.Errorf("artifact %q has a negative size", path)
+	}
+	return info, nil
+}
+
+func artifactDiskTotal(logDirectory, diagnosticDirectory string) (uint64, error) {
+	var total uint64
+	err := walkRegularArtifacts(logDirectory, diagnosticDirectory, func(path string, entry os.DirEntry) error {
+		info, err := artifactEntryInfo(path, entry)
+		if err != nil {
+			return err
+		}
+		total = saturatingAdd(total, uint64(info.Size()))
+		return nil
+	})
+	return total, err
 }
 
 func protectedCountedBytes(
@@ -623,42 +608,21 @@ func protectedCountedBytes(
 	removalFailures map[string]struct{},
 ) (uint64, error) {
 	var protected uint64
-	for _, root := range []string{logDirectory, diagnosticDirectory} {
-		entries, err := readArtifactDirectory(root)
+	err := walkRegularArtifacts(logDirectory, diagnosticDirectory, func(path string, entry os.DirEntry) error {
+		info, err := artifactEntryInfo(path, entry)
 		if err != nil {
-			return 0, fmt.Errorf("scan artifact directory %q: %w", root, err)
+			return err
 		}
-		for _, entry := range entries {
-			if !entry.Type().IsRegular() {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return 0, err
-			}
-			if info.Size() < 0 {
-				return 0, fmt.Errorf("artifact %q has a negative size", filepath.Join(root, entry.Name()))
-			}
-			path := filepath.Join(root, entry.Name())
-			canonical := canonicalPath(path)
-			if isInFlightTemporary(entry.Name()) {
-				protected = saturatingAdd(protected, uint64(info.Size()))
-				continue
-			}
-			if _, failed := removalFailures[canonical]; failed {
-				protected = saturatingAdd(protected, uint64(info.Size()))
-				continue
-			}
-			if _, known := referenced[canonical]; !known {
-				continue
-			}
-			if _, evictable := candidatePaths[canonical]; evictable {
-				continue
-			}
+		canonical := canonicalPath(path)
+		_, failed := removalFailures[canonical]
+		_, known := referenced[canonical]
+		_, evictable := candidatePaths[canonical]
+		if isInFlightTemporary(entry.Name()) || failed || (known && !evictable) {
 			protected = saturatingAdd(protected, uint64(info.Size()))
 		}
-	}
-	return protected, nil
+		return nil
+	})
+	return protected, err
 }
 
 type capUnreferencedEntry struct {
@@ -667,38 +631,25 @@ type capUnreferencedEntry struct {
 	modTime time.Time
 }
 
-func (s *FileArtifactSink) sweepCapUnreferenced(referenced map[string]struct{}, removalFailures map[string]struct{}, total *uint64) error {
-	if *total <= s.policy.TotalCapBytes {
-		return nil
-	}
+func (s *FileArtifactSink) sweepCapUnreferenced(referenced map[string]struct{}, removalFailures map[string]struct{}, total uint64) error {
 	var entries []capUnreferencedEntry
-	for _, root := range []string{s.logDirectory, s.diagnosticDirectory} {
-		dirEntries, err := readArtifactDirectory(root)
+	if err := walkRegularArtifacts(s.logDirectory, s.diagnosticDirectory, func(path string, entry os.DirEntry) error {
+		if isInFlightTemporary(entry.Name()) {
+			return nil
+		}
+		if _, known := referenced[canonicalPath(path)]; known {
+			return nil
+		}
+		info, err := artifactEntryInfo(path, entry)
 		if err != nil {
-			return fmt.Errorf("scan artifact directory %q: %w", root, err)
+			return err
 		}
-		for _, entry := range dirEntries {
-			if !entry.Type().IsRegular() {
-				continue
-			}
-			if isInFlightTemporary(entry.Name()) {
-				continue
-			}
-			path := filepath.Join(root, entry.Name())
-			if _, known := referenced[canonicalPath(path)]; known {
-				continue
-			}
-			info, err := entry.Info()
-			if err != nil {
-				return err
-			}
-			if info.Size() < 0 {
-				return fmt.Errorf("artifact %q has a negative size", path)
-			}
-			entries = append(entries, capUnreferencedEntry{
-				path: path, size: uint64(info.Size()), modTime: info.ModTime(),
-			})
-		}
+		entries = append(entries, capUnreferencedEntry{
+			path: path, size: uint64(info.Size()), modTime: info.ModTime(),
+		})
+		return nil
+	}); err != nil {
+		return err
 	}
 	slices.SortFunc(entries, func(a, b capUnreferencedEntry) int {
 		if !a.modTime.Equal(b.modTime) {
@@ -709,7 +660,7 @@ func (s *FileArtifactSink) sweepCapUnreferenced(referenced map[string]struct{}, 
 
 	var cleanupErrors []error
 	for _, entry := range entries {
-		if *total <= s.policy.TotalCapBytes {
+		if total <= s.policy.TotalCapBytes {
 			break
 		}
 		if err := os.Remove(entry.path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -717,7 +668,7 @@ func (s *FileArtifactSink) sweepCapUnreferenced(referenced map[string]struct{}, 
 			removalFailures[canonicalPath(entry.path)] = struct{}{}
 			continue
 		}
-		*total = saturatingSub(*total, entry.size)
+		total = saturatingSub(total, entry.size)
 	}
 	return errors.Join(cleanupErrors...)
 }
@@ -749,21 +700,9 @@ func (w *truncatingWriteCloser) Write(value []byte) (int, error) {
 	if w.truncated {
 		return accepted, nil
 	}
-	marker := []byte(truncationMarker)
-	contentLimit := w.limit
-	if uint64(len(marker)) < contentLimit {
-		contentLimit -= uint64(len(marker))
-	} else {
-		contentLimit = 0
-	}
-	remaining := uint64(0)
-	if w.written < contentLimit {
-		remaining = contentLimit - w.written
-	}
-	writeCount := len(value)
-	if uint64(writeCount) > remaining {
-		writeCount = int(remaining)
-	}
+	contentLimit := saturatingSub(w.limit, uint64(len(truncationMarker)))
+	remaining := saturatingSub(contentLimit, w.written)
+	writeCount := int(min(uint64(len(value)), remaining))
 	if writeCount > 0 {
 		n, err := w.destination.Write(value[:writeCount])
 		w.written += uint64(n)
@@ -775,7 +714,7 @@ func (w *truncatingWriteCloser) Write(value []byte) (int, error) {
 		}
 	}
 	if writeCount < len(value) {
-		marker = marker[:min(len(marker), int(w.limit-w.written))]
+		marker := []byte(truncationMarker[:min(len(truncationMarker), int(w.limit-w.written))])
 		if len(marker) > 0 {
 			n, err := w.destination.Write(marker)
 			w.written += uint64(n)
@@ -837,24 +776,24 @@ func (w *boundedWriter) Write(value []byte) (int, error) {
 	return n, err
 }
 
-func artifactSizeWithin(root, path string) (uint64, error) {
+func verifyRemovableArtifact(root, path string) error {
 	if path == "" {
-		return 0, nil
+		return nil
 	}
 	if err := validateArtifactPath(root, path); err != nil {
-		return 0, err
+		return err
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() < 0 {
-		return 0, fmt.Errorf("artifact %q is not a regular file", path)
+		return fmt.Errorf("artifact %q is not a regular file", path)
 	}
-	return uint64(info.Size()), nil
+	return nil
 }
 
 func saturatingAdd(left, right uint64) uint64 {
@@ -871,6 +810,10 @@ func removeIfPresentWithin(root, path string) (uint64, error) {
 	if err := validateArtifactPath(root, path); err != nil {
 		return 0, err
 	}
+	return removeRegularArtifact(path, "finalized")
+}
+
+func removeRegularArtifact(path, description string) (uint64, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -882,7 +825,7 @@ func removeIfPresentWithin(root, path string) (uint64, error) {
 		return 0, fmt.Errorf("refuse to remove non-regular artifact %q", path)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, fmt.Errorf("remove finalized artifact %q: %w", path, err)
+		return 0, fmt.Errorf("remove %s artifact %q: %w", description, path, err)
 	}
 	return uint64(info.Size()), nil
 }
@@ -968,20 +911,24 @@ func artifactBaseName(metadata ArtifactMetadata) string {
 	if timestamp.IsZero() {
 		timestamp = time.Unix(0, 0).UTC()
 	}
-	name := unsafeArtifactCharacter.ReplaceAllString(metadata.WorkerName, "-")
-	name = strings.Trim(name, ".-")
-	if name == "" {
-		name = "worker"
-	}
-	id := unsafeArtifactCharacter.ReplaceAllString(metadata.ContainerID, "-")
-	id = strings.Trim(id, ".-")
-	if id == "" {
-		id = "container"
-	}
+	name := sanitizeArtifactComponent(metadata.WorkerName, "worker")
+	id := sanitizeArtifactComponent(metadata.ContainerID, "container")
 	if len(id) > 12 {
 		id = id[:12]
 	}
 	return timestamp.Format("20060102T150405.000000000Z") + "_" + name + "_" + id
+}
+
+func sanitizeArtifactComponent(value, fallback string) string {
+	value = strings.Trim(unsafeArtifactCharacter.ReplaceAllString(value, "-"), ".-")
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func (s *FileArtifactSink) hardenStage(label string) func(string) error {
+	return func(path string) error { return wrapIfError(label, hardenAndVerify(s.acl, path)) }
 }
 
 func hardenAndVerify(acl jobindex.AccessController, path string) error {

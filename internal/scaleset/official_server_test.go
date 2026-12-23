@@ -72,11 +72,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.scaleSet(w, r)
 			return
 		}
-		definition := fakeServerDefinition("")
-		writeFakeJSON(w, http.StatusOK, map[string]any{"count": 1, "value": []actionsscale.RunnerScaleSet{{
-			ID: fakeScaleSetID, Name: definition.ScaleSetName, RunnerGroupID: 1, Labels: buildLabels(definition),
-			RunnerSetting: actionsscale.RunnerSetting{DisableUpdate: true},
-		}}})
+		writeFakeScaleSet(w, 1)
 	case r.Method == http.MethodPost && r.URL.Path == fakeScaleSetPath+"/42/sessions":
 		writeFakeJSON(w, http.StatusOK, map[string]any{
 			"sessionId": "6f1d6c1e-4f43-4c55-9f0e-3b0f1f7a2b11", "ownerName": "fake",
@@ -94,6 +90,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unexpected request "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 	}
+}
+
+func writeFakeScaleSet(w http.ResponseWriter, runnerGroupID int) {
+	definition := fakeServerDefinition("")
+	writeFakeJSON(w, http.StatusOK, map[string]any{"count": 1, "value": []actionsscale.RunnerScaleSet{{
+		ID: fakeScaleSetID, Name: definition.ScaleSetName, RunnerGroupID: runnerGroupID, Labels: buildLabels(definition),
+		RunnerSetting: actionsscale.RunnerSetting{DisableUpdate: true},
+	}}})
 }
 
 func isFakeRegistrationTokenPath(path string) bool {
@@ -171,11 +175,7 @@ func TestOfficialServerEnterpriseTargetEnsureAndPollSucceed(t *testing.T) {
 	fake := &fakeGitHub{
 		scaleSet: func(w http.ResponseWriter, r *http.Request) {
 			seenGroupID = r.URL.Query().Get("runnerGroupId")
-			definition := fakeServerDefinition("")
-			writeFakeJSON(w, http.StatusOK, map[string]any{"count": 1, "value": []actionsscale.RunnerScaleSet{{
-				ID: fakeScaleSetID, Name: definition.ScaleSetName, RunnerGroupID: 7, Labels: buildLabels(definition),
-				RunnerSetting: actionsscale.RunnerSetting{DisableUpdate: true},
-			}}})
+			writeFakeScaleSet(w, 7)
 		},
 	}
 	client, definition := newFakeServerClient(t, fake, 5*time.Second)
