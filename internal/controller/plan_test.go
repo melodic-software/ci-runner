@@ -643,17 +643,21 @@ func TestLowMemoryWithNoPendingWorkDoesNotBlockGate(t *testing.T) {
 	}
 }
 
+func addCodeQLPool(input *PlanInput, warmIdle, priority int) {
+	highMemory := config.ByteSize(24 << 30)
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
+		ID: "codeql", MaxCapacity: 1, WarmIdle: warmIdle, Priority: priority,
+		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
+	})
+	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+}
+
 func TestUnaffordableLargeTargetPreservesExistingSmallerPool(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
 	input.Config.GitHub.Targets[0].Priority = 10
 	input.Workers = []model.Worker{{ID: "ordinary-idle", PoolID: "org", State: model.WorkerIdle}}
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, WarmIdle: 1, Priority: 0,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+	addCodeQLPool(&input, 1, 0)
 	input.Resources.AvailableMemoryBytes = 20 << 30
 
 	plan := BuildPlan(input)
@@ -684,12 +688,7 @@ func TestLowMemoryNeverRetiresBusyWorker(t *testing.T) {
 func TestDormantLargeTargetDoesNotReduceOrdinaryAdmission(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, Priority: 10,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+	addCodeQLPool(&input, 0, 10)
 	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
@@ -705,12 +704,7 @@ func TestLargeTargetRequiresItsOwnMemoryHeadroom(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
 	input.Config.GitHub.Targets[0].WarmIdle = 0
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, WarmIdle: 1,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+	addCodeQLPool(&input, 1, 0)
 	input.Resources.AvailableMemoryBytes = 39 << 30
 
 	plan := BuildPlan(input)
@@ -729,12 +723,7 @@ func TestMixedProfilesChargeExactMemory(t *testing.T) {
 	t.Parallel()
 	input := healthyInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 2
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, WarmIdle: 1, Priority: 10,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+	addCodeQLPool(&input, 1, 10)
 	input.Resources.AvailableMemoryBytes = 48 << 30
 
 	plan := BuildPlan(input)
@@ -750,12 +739,7 @@ func TestOversizedHighPriorityTargetDoesNotStarveSmallerTarget(t *testing.T) {
 	input := healthyInput()
 	input.Config.Resources.MaximumConcurrentWorkers = 2
 	input.Config.GitHub.Targets[0].Priority = 10
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, WarmIdle: 1, Priority: 0,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", Ready: true})
+	addCodeQLPool(&input, 1, 0)
 	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
@@ -772,12 +756,9 @@ func TestOutstandingAssignmentsUseWeightedMemoryAdmission(t *testing.T) {
 	input.Config.GitHub.Targets[0].Priority = 10
 	input.Pools[0].TotalAssignedJobs = 1
 	input.Pools[0].DrainServiceCapacity = 1
-	highMemory := config.ByteSize(24 << 30)
-	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{
-		ID: "codeql", MaxCapacity: 1, Priority: 0,
-		Resources: config.TargetResources{Worker: &config.WorkerOverrides{Memory: &highMemory, MemorySwap: &highMemory}},
-	})
-	input.Pools = append(input.Pools, PoolSnapshot{TargetID: "codeql", TotalAssignedJobs: 1, DrainServiceCapacity: 1, Ready: true})
+	addCodeQLPool(&input, 0, 0)
+	input.Pools[1].TotalAssignedJobs = 1
+	input.Pools[1].DrainServiceCapacity = 1
 	input.Resources.AvailableMemoryBytes = 24 << 30
 
 	plan := BuildPlan(input)
@@ -1101,13 +1082,14 @@ func TestInteractiveCapFollowsInputIdle(t *testing.T) {
 		override  *int
 		want      int
 		active    bool
+		gated     bool
 	}{
 		"present":                  {inputIdle: idle(time.Minute), want: 1, active: true},
 		"brief pause holds cap":    {inputIdle: idle(5*time.Minute - time.Second), want: 1, active: true},
 		"idle past threshold":      {inputIdle: idle(5 * time.Minute), want: 3},
 		"presence unavailable":     {want: 3},
 		"override wins over cap":   {inputIdle: idle(time.Minute), override: &two, want: 2},
-		"assignments gated closed": {inputIdle: idle(time.Minute), want: 1, active: true},
+		"assignments gated closed": {inputIdle: idle(time.Minute), want: 1, active: true, gated: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1118,7 +1100,7 @@ func TestInteractiveCapFollowsInputIdle(t *testing.T) {
 			input.InputIdle = test.inputIdle
 			input.Desired.TemporaryCapacityOverride = test.override
 			input.Pools[0].TotalAssignedJobs = 3
-			if name == "assignments gated closed" {
+			if test.gated {
 				input.Pools[0].DrainServiceCapacity = 3
 				input.Resources = model.ResourceSnapshot{}
 			}
@@ -1221,6 +1203,15 @@ func budgetInput() PlanInput {
 	return input
 }
 
+func fourSlotBudgetInput() PlanInput {
+	input := budgetInput()
+	input.Config.Resources.MaximumConcurrentWorkers = 4
+	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
+	input.Config.GitHub.Targets[0].MaxCapacity = 4
+	input.Config.GitHub.Targets[0].WarmIdle = 4
+	return input
+}
+
 func TestBudgetBasisAdvertisesFullPoolMaxAcrossHeterogeneousPools(t *testing.T) {
 	t.Parallel()
 	buildMemory := config.ByteSize(4 << 30)
@@ -1252,11 +1243,7 @@ func TestBudgetBasisAdvertisesFullPoolMaxAcrossHeterogeneousPools(t *testing.T) 
 
 func TestBudgetBasisSubtractsAllActiveWorkersUpFrontWithoutDoubleCounting(t *testing.T) {
 	t.Parallel()
-	input := budgetInput()
-	input.Config.Resources.MaximumConcurrentWorkers = 4
-	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
-	input.Config.GitHub.Targets[0].MaxCapacity = 4
-	input.Config.GitHub.Targets[0].WarmIdle = 4
+	input := fourSlotBudgetInput()
 	input.Pools[0].TotalAssignedJobs = 2
 	input.Workers = []model.Worker{
 		{ID: "w1", PoolID: "default", State: model.WorkerBusy},
@@ -1279,11 +1266,7 @@ func TestBudgetBasisSubtractsAllActiveWorkersUpFrontWithoutDoubleCounting(t *tes
 
 func TestBudgetBasisChargesWorkersTheMemoryLimitTheyWereStartedWith(t *testing.T) {
 	t.Parallel()
-	input := budgetInput()
-	input.Config.Resources.MaximumConcurrentWorkers = 4
-	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
-	input.Config.GitHub.Targets[0].MaxCapacity = 4
-	input.Config.GitHub.Targets[0].WarmIdle = 4
+	input := fourSlotBudgetInput()
 	input.Workers = []model.Worker{
 		{ID: "w1", PoolID: "default", State: model.WorkerBusy, MemoryLimitBytes: 4 << 30},
 		{ID: "w2", PoolID: "default", State: model.WorkerIdle, MemoryLimitBytes: 4 << 30},
@@ -1301,11 +1284,7 @@ func TestBudgetBasisChargesWorkersTheMemoryLimitTheyWereStartedWith(t *testing.T
 
 func TestBudgetBasisChargesMixedProfileWorkersEachTheirOwnLimit(t *testing.T) {
 	t.Parallel()
-	input := budgetInput()
-	input.Config.Resources.MaximumConcurrentWorkers = 4
-	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
-	input.Config.GitHub.Targets[0].MaxCapacity = 4
-	input.Config.GitHub.Targets[0].WarmIdle = 4
+	input := fourSlotBudgetInput()
 	input.Workers = []model.Worker{
 		{ID: "w1", PoolID: "default", State: model.WorkerBusy, MemoryLimitBytes: 4 << 30},
 		{ID: "w2", PoolID: "default", State: model.WorkerIdle, MemoryLimitBytes: 1 << 30},
@@ -1324,11 +1303,7 @@ func TestBudgetBasisChargesMixedProfileWorkersEachTheirOwnLimit(t *testing.T) {
 
 func TestBudgetBasisFallsBackToTheProfileWhenNoStartedLimitIsReported(t *testing.T) {
 	t.Parallel()
-	input := budgetInput()
-	input.Config.Resources.MaximumConcurrentWorkers = 4
-	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(8 << 30)
-	input.Config.GitHub.Targets[0].MaxCapacity = 4
-	input.Config.GitHub.Targets[0].WarmIdle = 4
+	input := fourSlotBudgetInput()
 	input.Workers = []model.Worker{
 		{ID: "w1", PoolID: "default", State: model.WorkerBusy},
 		{ID: "w2", PoolID: "default", State: model.WorkerIdle},

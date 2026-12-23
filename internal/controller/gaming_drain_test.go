@@ -122,13 +122,13 @@ func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if harness.desktop.startCount() != 0 || harness.runtime.startCount() != 0 || logs.hasCode("desktop-started") {
+	if harness.desktop.startCount() != 0 || harness.runtime.startCount() != 0 || logs.contains("desktop-started") {
 		t.Fatalf("gaming started Docker Desktop %d times and %d workers", harness.desktop.startCount(), harness.runtime.startCount())
 	}
 	if result.Observed.Phase != model.PhaseGaming || len(result.Observed.Problems) != 0 {
 		t.Fatalf("phase = %s problems = %#v, want gaming with none", result.Observed.Phase, result.Observed.Problems)
 	}
-	if !logs.hasCode("gaming-assigned-job-deferred") {
+	if !logs.contains("gaming-assigned-job-deferred") {
 		t.Fatalf("controller log lacks gaming-assigned-job-deferred: %s", logs)
 	}
 }
@@ -171,7 +171,7 @@ func TestGamingDrainWaitsForRunningJobThenTearsDownWithoutDegrading(t *testing.T
 	}
 	recorder.assertNeverDegraded(t)
 	for _, code := range []string{"desktop-stopped", "wsl-shutdown"} {
-		if !logs.hasCode(code) {
+		if !logs.contains(code) {
 			t.Fatalf("controller log lacks %s: %s", code, logs)
 		}
 	}
@@ -187,18 +187,7 @@ func TestEnabledDesktopStartIsLogged(t *testing.T) {
 	if _, err := harness.controller.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if harness.desktop.startCount() != 1 || !logs.hasCode("desktop-started") {
+	if harness.desktop.startCount() != 1 || !logs.contains("desktop-started") {
 		t.Fatalf("starts = %d, log = %s", harness.desktop.startCount(), logs)
 	}
-}
-
-func (s *testLogSink) hasCode(code string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, event := range s.events {
-		if event.Code == code {
-			return true
-		}
-	}
-	return false
 }

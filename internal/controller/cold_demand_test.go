@@ -45,12 +45,7 @@ func TestColdDemandWaitsForPollWithoutChangingOffer(t *testing.T) {
 			if tc.desktopOff {
 				h.desktop.status = model.DesktopStatus{}
 			}
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
-				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 2,
-				MaxCapacity: 3, DrainServiceCapacity: 3, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			saveAssignedOffer(t, h, 3)
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: tc.jobs}
 			var fault error
 			if tc.rejected {
