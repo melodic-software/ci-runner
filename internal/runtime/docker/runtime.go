@@ -871,8 +871,7 @@ func (r *Runtime) captureLogs(ctx context.Context, id string) logCaptureResult {
 	}
 }
 
-// Metadata is read before the copy: Docker holds the container lock until the archive is fully read:
-// https://github.com/moby/moby/blob/docker-v29.6.1/daemon/archive_unix.go
+// Container lock during the copy: https://github.com/moby/moby/blob/docker-v29.6.1/daemon/archive_unix.go#L40-L92
 func (r *Runtime) captureDiagnostics(ctx context.Context, id string, metadata ArtifactMetadata) (resultErr error) {
 	result, err := r.engine.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: r.opts.DiagnosticPath})
 	if err != nil {

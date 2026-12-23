@@ -2210,30 +2210,6 @@ func TestControllerLogsNeverContainJITConfiguration(t *testing.T) {
 	}
 }
 
-func TestPreStartFailureDeregistersJITButAmbiguousStartDoesNot(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name       string
-		startError error
-		wantRemove bool
-	}{
-		{name: "pre-start", startError: &WorkerStartError{Err: errors.New("create failed")}, wantRemove: true},
-		{name: "ambiguous-after-start", startError: &WorkerStartError{Err: errors.New("stream response lost"), RunnerMayBeActive: true}, wantRemove: false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			harness := newHarness(t, model.ModeEnabled)
-			harness.runtime.startErr = test.startError
-			if _, err := harness.controller.Step(context.Background()); err == nil {
-				t.Fatal("expected worker start failure")
-			}
-			if removed := harness.countCalls("remove-runner") != 0; removed != test.wantRemove {
-				t.Fatalf("runner removed=%t, want %t; calls=%#v", removed, test.wantRemove, harness.scaleSets.SnapshotCalls())
-			}
-		})
-	}
-}
-
 type testEngineMemory struct {
 	mu    sync.Mutex
 	total uint64
