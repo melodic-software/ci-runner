@@ -15,7 +15,6 @@ const ownedCallers = {
   "maintenance-bump-pinned-versions.yml": [
     ".github/actions/bump-versions",
     ".github/actions/bump-versions",
-    ".github/actions/bump-versions",
   ],
   "pr-require-checks.yml": [
     ".github/actions/detect-changes",

@@ -61,55 +61,6 @@ jobs:
     with:
       runner: ubuntu-24.04
       options-json: '{"managed-files-guard":true}'
-      filters: |
-        comment-lint:
-          .github/**
-          docs/**
-          **/*.go
-          **/*.sh
-          **/*.bash
-          **/*.js
-          **/*.cjs
-          **/*.mjs
-          **/*.ps1
-          **/*.psm1
-        lychee-offline:
-          .github/**
-          docs/**
-          **/*.md
-          .lycheeignore
-        shellcheck:
-          .github/**
-          **/*.sh
-          **/*.bash
-          .shellcheckrc
-        shfmt:
-          **/*.sh
-          **/*.bash
-          **/.editorconfig
-        check-jsonschema:
-          .github/dependabot.yml
-          .github/workflows/**
-        policy-ratchets:
-          .github/**
-          cmd/**
-          internal/**
-          scripts/**
-          worker/**
-          docs/**
-          automation.json
-          **/*.md
-          **/*.go
-          **/*.sh
-          **/*.bash
-          **/*.js
-          **/*.cjs
-          **/*.mjs
-          **/*.ps1
-          **/*.yml
-          **/*.yaml
-        max-file-lines:
-          **/*
 
   pr-audit-workflows:
     name: Zizmor
