@@ -1,6 +1,0 @@
-paths:
-  .github/workflows/release-publish-image.yml:
-    # actionlint v1.7.12 does not parse GitHub's concurrency.queue key; nothing else is suppressed.
-    # https://github.com/rhysd/actionlint/issues/657
-    ignore:
-      - 'unexpected key "queue" for "concurrency" section'
