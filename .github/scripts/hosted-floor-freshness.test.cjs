@@ -8,30 +8,22 @@ const test = require("node:test");
 
 const repoRoot = resolve(__dirname, "..", "..");
 const pinSources = join(repoRoot, "scripts", "ReleasePinSources.ps1");
-const freshnessScript = join(
-  repoRoot,
-  "scripts",
-  "Test-DependencyFreshness.ps1",
-);
+const freshnessScript = join(repoRoot, "scripts", "Test-DependencyFreshness.ps1");
 
 function isBehindFloor(pinned, floor) {
   const command = [
     ". $env:PIN_SOURCES",
     "Test-VersionBehindFloor $env:PINNED $env:FLOOR | ConvertTo-Json -Compress",
   ].join("\n");
-  const result = spawnSync(
-    "pwsh",
-    ["-NoProfile", "-NonInteractive", "-Command", command],
-    {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PIN_SOURCES: pinSources,
-        PINNED: pinned,
-        FLOOR: floor,
-      },
+  const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PIN_SOURCES: pinSources,
+      PINNED: pinned,
+      FLOOR: floor,
     },
-  );
+  });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 }

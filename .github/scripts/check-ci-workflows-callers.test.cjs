@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { resolve } = require("node:path");
 const test = require("node:test");
 
@@ -21,10 +22,7 @@ const syncedFiles = JSON.stringify({
 
 function serve(
   t,
-  {
-    index = new Response(syncedFiles),
-    main = new Response(null, { status: 404 }),
-  },
+  { index = new Response(syncedFiles), main = new Response(null, { status: 404 }) },
 ) {
   t.mock.method(globalThis, "fetch", async (url) =>
     url.includes("/ci-runner/main/") ? main : index,
@@ -38,11 +36,7 @@ test("this repository's own callers match the inventory and run at main", () => 
 test("an added, removed or duplicated caller in an owned workflow fails", () => {
   const file = "release-publish-image.yml";
   const expected = ownedCallers[file];
-  for (const actual of [
-    [...expected, ".github/actions/zizmor"],
-    expected.slice(1),
-    undefined,
-  ]) {
+  for (const actual of [[...expected, ".github/actions/zizmor"], expected.slice(1), undefined]) {
     assert.throws(
       () => verifyOwnedCallers({ ...ownedCallers, [file]: actual }),
       /release-publish-image\.yml calls ci-workflows .*Fix: .*Not a fix: /u,
@@ -58,6 +52,28 @@ test("callers at main are read in step, job and commented form", () => {
     ),
     [".github/actions/actionlint", ".github/actions/actionlint"],
   );
+});
+
+test("callers keep one order in every machine locale", () => {
+  const source = ["clean-merge-group-zombies", "check-action-filename"]
+    .map((action) => `uses: melodic-software/ci-workflows/.github/actions/${action}@main\n`)
+    .join("");
+  const script = `
+    const { parseCallers } = require("./.github/scripts/check-ci-workflows-callers.cjs");
+    process.stdout.write(JSON.stringify(parseCallers("a.yml", ${JSON.stringify(source)})));
+  `;
+  for (const locale of ["C", "en_US.UTF-8", "cs_CZ.UTF-8"]) {
+    const output = execFileSync(process.execPath, ["--eval", script], {
+      cwd: repositoryRoot,
+      env: { ...process.env, LC_ALL: locale },
+      encoding: "utf8",
+    });
+    assert.deepEqual(
+      JSON.parse(output),
+      [".github/actions/check-action-filename", ".github/actions/clean-merge-group-zombies"],
+      locale,
+    );
+  }
 });
 
 test("a reference that is not written at main fails with its line and the required form", () => {
@@ -79,10 +95,7 @@ test("a reference that is not written at main fails with its line and the requir
 
 test("a synced workflow needs no inventory entry", async (t) => {
   serve(t, {});
-  assert.deepEqual(
-    await findRetiredWorkflows({ ...ownedCallers, "synced.yml": ["x"] }),
-    [],
-  );
+  assert.deepEqual(await findRetiredWorkflows({ ...ownedCallers, "synced.yml": ["x"] }), []);
 });
 
 test("a new workflow that is neither owned nor synced fails", async (t) => {
@@ -98,10 +111,7 @@ test("a caller added to an existing workflow that is neither owned nor synced fa
     serve(t, { main: new Response(source) });
     await assert.rejects(
       findRetiredWorkflows({
-        "existing.yml": [
-          ".github/actions/actionlint",
-          ".github/actions/zizmor",
-        ],
+        "existing.yml": [".github/actions/actionlint", ".github/actions/zizmor"],
       }),
       /existing\.yml adds or changes ci-workflows callers/u,
     );

@@ -34,30 +34,20 @@ const runnerFrom = /^FROM ghcr\.io\/actions\/actions-runner:\S+$/mu.exec(
 function checkPins(edit) {
   const root = mkdtempSync(join(tmpdir(), "release-pins-"));
   try {
-    for (const path of [
-      "Dockerfile",
-      "go.mod",
-      "release",
-      "scripts",
-      ".github",
-    ]) {
+    for (const path of ["Dockerfile", "go.mod", "release", "scripts", ".github"]) {
       cpSync(join(repositoryRoot, path), join(root, path), { recursive: true });
     }
     edit(root);
     const command =
       "try { & $env:PINS_SCRIPT -RepositoryRoot $env:PINS_ROOT } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }";
-    return spawnSync(
-      "pwsh",
-      ["-NoProfile", "-NonInteractive", "-Command", command],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          PINS_SCRIPT: join(root, "scripts", "Test-ReleasePins.ps1"),
-          PINS_ROOT: root,
-        },
+    return spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PINS_SCRIPT: join(root, "scripts", "Test-ReleasePins.ps1"),
+        PINS_ROOT: root,
       },
-    );
+    });
   } finally {
     rmSync(root, {
       recursive: true,
@@ -82,13 +72,8 @@ function workflows(root) {
 }
 
 function workflowsUsingPinnedAction(root) {
-  const paths = workflows(root).filter((path) =>
-    readFileSync(path, "utf8").includes(pinnedAction),
-  );
-  assert.ok(
-    paths.length > 1,
-    "expected docker/build-push-action in more than one workflow",
-  );
+  const paths = workflows(root).filter((path) => readFileSync(path, "utf8").includes(pinnedAction));
+  assert.ok(paths.length > 1, "expected docker/build-push-action in more than one workflow");
   return paths;
 }
 

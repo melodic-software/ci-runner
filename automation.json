@@ -65,13 +65,7 @@
   "capabilities": {
     "unblock-pull-request": {
       "enabled": true,
-      "allowedEffects": [
-        "read-only",
-        "comment",
-        "label",
-        "branch-push",
-        "pull-request-write"
-      ]
+      "allowedEffects": ["read-only", "comment", "label", "branch-push", "pull-request-write"]
     },
     "merge-pull-request": {
       "enabled": true,

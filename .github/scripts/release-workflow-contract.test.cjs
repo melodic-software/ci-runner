@@ -38,11 +38,7 @@ function nestedMapping(lines, name) {
 }
 
 test("release workflow uses a single non-cancelling maximal concurrency queue and read-only top-level permissions", () => {
-  const source = readRepoFile(
-    ".github",
-    "workflows",
-    "release-publish-image.yml",
-  );
+  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
   assert.match(source, /^permissions:\r?\n {2}contents: read$/mu);
   assert.match(
     source,
@@ -51,11 +47,7 @@ test("release workflow uses a single non-cancelling maximal concurrency queue an
 });
 
 test("release workflow enforces least-privilege per-job permissions and stage ordering", () => {
-  const source = readRepoFile(
-    ".github",
-    "workflows",
-    "release-publish-image.yml",
-  );
+  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
 
   const verify = jobBlock(source, "verify");
   assert.deepEqual(nestedMapping(verify, "permissions"), { contents: "read" });
@@ -72,26 +64,16 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     `standards-checkout: ${"$"}{{ steps.standards.outputs.path }}`,
     "toJSON(steps.zizmor-config.outputs.config)",
   ]) {
-    assert.ok(
-      verifyText.includes(required),
-      `verify job missing required check: ${required}`,
-    );
+    assert.ok(verifyText.includes(required), `verify job missing required check: ${required}`);
   }
-  const verifyAncestryScript = readRepoFile(
-    ".github",
-    "scripts",
-    "release-verify-ancestry.sh",
-  );
+  const verifyAncestryScript = readRepoFile(".github", "scripts", "release-verify-ancestry.sh");
   assert.ok(
     verifyAncestryScript.includes("skip-checks:"),
     "verify ancestry script missing skip-checks guard",
   );
 
   const publish = jobBlock(source, "publish-evidence");
-  assert.ok(
-    publish.includes("    needs: verify"),
-    "publish-evidence must depend on verify",
-  );
+  assert.ok(publish.includes("    needs: verify"), "publish-evidence must depend on verify");
   assert.ok(
     publish.some((line) => line.includes("github.ref_type == 'tag'")),
     "publish-evidence must run only on tag pushes",
@@ -116,11 +98,7 @@ test("release workflow enforces least-privilege per-job permissions and stage or
 });
 
 test("release workflow publishes untagged digest first, requires storage record, and sandboxes Syft", () => {
-  const source = readRepoFile(
-    ".github",
-    "workflows",
-    "release-publish-image.yml",
-  );
+  const source = readRepoFile(".github", "workflows", "release-publish-image.yml");
   const publishText = jobBlock(source, "publish-evidence").join("\n");
 
   assert.match(publishText, /push-by-digest=true/u);
@@ -135,16 +113,10 @@ test("release workflow publishes untagged digest first, requires storage record,
   );
 
   assert.ok(
-    publishText.includes(
-      "bash .github/scripts/release-generate-controller-sbom.sh",
-    ),
+    publishText.includes("bash .github/scripts/release-generate-controller-sbom.sh"),
     "publish-evidence must invoke release-generate-controller-sbom.sh",
   );
-  const syftScript = readRepoFile(
-    ".github",
-    "scripts",
-    "release-generate-controller-sbom.sh",
-  );
+  const syftScript = readRepoFile(".github", "scripts", "release-generate-controller-sbom.sh");
   for (const flag of [
     "--network none",
     "--read-only",
@@ -152,10 +124,7 @@ test("release workflow publishes untagged digest first, requires storage record,
     "--security-opt no-new-privileges",
     '--volume "$PWD/dist/stage:/scan:ro"',
   ]) {
-    assert.ok(
-      syftScript.includes(flag),
-      `Syft container invocation missing sandbox flag: ${flag}`,
-    );
+    assert.ok(syftScript.includes(flag), `Syft container invocation missing sandbox flag: ${flag}`);
   }
 
   const promoteText = jobBlock(source, "promote-image").join("\n");
@@ -185,19 +154,13 @@ test("release workflow, PR workflow, and Dockerfile never deploy or promote a mu
 });
 
 test("freshness policy defaults and scheduled drift workflow permissions match contract", () => {
-  const freshnessScript = readRepoFile(
-    "scripts",
-    "Test-DependencyFreshness.ps1",
-  );
+  const freshnessScript = readRepoFile("scripts", "Test-DependencyFreshness.ps1");
   assert.match(freshnessScript, /\$HardFailAfterDays\s*=\s*14\b/u);
   assert.match(freshnessScript, /\$RunnerCooldownDays\s*=\s*3\b/u);
   assert.match(freshnessScript, /\$RunnerMajorCooldownDays\s*=\s*7\b/u);
   assert.match(freshnessScript, /\$RunnerDeprecationLeadDays\s*=\s*14\b/u);
 
-  const issueScript = readRepoFile(
-    "scripts",
-    "Update-DependencyDriftIssue.ps1",
-  );
+  const issueScript = readRepoFile("scripts", "Update-DependencyDriftIssue.ps1");
   assert.match(issueScript, /\$PromotionTargetDays\s*=\s*7\b/u);
 
   const maintenanceWorkflow = readRepoFile(
@@ -207,19 +170,13 @@ test("freshness policy defaults and scheduled drift workflow permissions match c
   );
   assert.match(maintenanceWorkflow, /^permissions:\s*\{\}$/mu);
   assert.deepEqual(
-    nestedMapping(
-      jobBlock(maintenanceWorkflow, "check-dependency-freshness"),
-      "permissions",
-    ),
+    nestedMapping(jobBlock(maintenanceWorkflow, "check-dependency-freshness"), "permissions"),
     {
       contents: "read",
     },
   );
   assert.deepEqual(
-    nestedMapping(
-      jobBlock(maintenanceWorkflow, "file-dependency-drift-issue"),
-      "permissions",
-    ),
+    nestedMapping(jobBlock(maintenanceWorkflow, "file-dependency-drift-issue"), "permissions"),
     {
       contents: "read",
       issues: "write",
