@@ -888,7 +888,6 @@ func (r *Runtime) captureResourceEvidence(ctx context.Context, id string, metada
 	evidence := fallbackResourceEvidence("unavailable", "docker-copy-unavailable")
 	if marker != nil {
 		evidence = *marker
-		evidence.Missing = append([]string(nil), marker.Missing...)
 	} else if err := ctx.Err(); err != nil {
 		return evidence, false, fmt.Errorf("terminal worker resource evidence context expired: %w", err)
 	} else {

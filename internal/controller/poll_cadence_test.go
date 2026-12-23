@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -780,6 +781,40 @@ func TestMemoryFundingSlotsHonorsStaticBudget(t *testing.T) {
 	}
 	if got := memoryAffordableAdvertisedCapacity(advertised, resources, workers, cfg, 0)["org"]; got != 0 {
 		t.Fatalf("host-affordable capacity = %d, want 0", got)
+	}
+}
+
+func TestMemoryFundingFavorsTheHigherPriorityPool(t *testing.T) {
+	t.Parallel()
+	input := budgetInput()
+	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(2 << 30)
+	input.Config.GitHub.Targets[0].Priority = 10
+	input.Config.GitHub.Targets = append(input.Config.GitHub.Targets, config.Target{ID: "review", MaxCapacity: 1})
+	advertised := map[string]int{"default": 1, "review": 1}
+	want := map[string]int{"default": 0, "review": 1}
+	for range 20 {
+		got := memoryAffordableAdvertisedCapacity(advertised, input.Resources, input.Workers, input.Config, 0)
+		if !maps.Equal(got, want) {
+			t.Fatalf("affordable capacity = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestMemoryFundingKeepsAPlannedOfferForSmallerWorkers(t *testing.T) {
+	t.Parallel()
+	small := config.ByteSize(1 << 30)
+	input := budgetInput()
+	input.Config.Resources.WorkerMemoryBudget = config.ByteSize(13 << 30)
+	input.Config.GitHub.Targets[0].Resources.Worker = &config.WorkerOverrides{Memory: &small, MemorySwap: &small}
+	offer := BuildPlan(input).AdvertisedCapacity
+	if offer["default"] != 8 {
+		t.Fatalf("planned offer = %v, want 8 one-GiB workers in a 13 GiB budget", offer)
+	}
+	if advertisedCapacityExceedsMemoryFunding(offer, input.Resources, input.Workers, input.Config, 0) {
+		t.Fatal("an offer the planner had just funded was withdrawn")
+	}
+	if got := memoryAffordableAdvertisedCapacity(offer, input.Resources, input.Workers, input.Config, 0); !maps.Equal(got, offer) {
+		t.Fatalf("affordable capacity = %v, want the planned offer %v", got, offer)
 	}
 }
 

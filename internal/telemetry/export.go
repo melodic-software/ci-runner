@@ -125,45 +125,48 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(exportSink.handle))
 	identity := newServiceResource(options.HostID, options.Version)
 
+	var probeProtocol, probeVariable string
 	var tracerProvider apiTrace.TracerProvider = tracenoop.NewTracerProvider()
 	if traceEnabled {
-		protocol, protocolErr := traceProtocol, error(nil)
+		var protocolErr error
 		if options.Export == nil {
-			protocol, protocolErr = signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
+			traceProtocol, protocolErr = signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
 		}
 		if protocolErr != nil {
 			problems = append(problems, protocolErr)
-		} else if exporter, exporterErr := newTraceExporter(ctx, protocol, endpoint); exporterErr != nil {
+		} else if exporter, exporterErr := newTraceExporter(ctx, traceProtocol, endpoint); exporterErr != nil {
 			problems = append(problems, fmt.Errorf("initialize OTLP trace exporter: %w", exporterErr))
 		} else {
-			exporter = &instrumentedTraceExporter{inner: exporter, sink: exportSink}
+			exporter = &instrumentedTraceExporter{SpanExporter: exporter, sink: exportSink}
 			traces := sdktrace.NewTracerProvider(sdktrace.WithResource(identity), sdktrace.WithBatcher(exporter))
 			tracerProvider = traces
 			provider.shutdown = append(provider.shutdown, traces.Shutdown)
 			provider.enabled = true
+			probeProtocol, probeVariable = traceProtocol, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
 		}
 	}
 
 	var meterProvider apiMetric.MeterProvider = metricnoop.NewMeterProvider()
 	if metricEnabled {
-		protocol, protocolErr := metricProtocol, error(nil)
-		interval, timeout := metricInterval, metricTimeout
-		var intervalErr, timeoutErr error
+		var protocolErr, intervalErr, timeoutErr error
 		if options.Export == nil {
-			protocol, protocolErr = signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL")
-			interval, intervalErr = millisecondsEnvironment(os.LookupEnv, "OTEL_METRIC_EXPORT_INTERVAL", defaultMetricExportInterval)
-			timeout, timeoutErr = millisecondsEnvironment(os.LookupEnv, "OTEL_METRIC_EXPORT_TIMEOUT", defaultMetricExportTimeout)
+			metricProtocol, protocolErr = signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL")
+			metricInterval, intervalErr = millisecondsEnvironment(os.LookupEnv, "OTEL_METRIC_EXPORT_INTERVAL", defaultMetricExportInterval)
+			metricTimeout, timeoutErr = millisecondsEnvironment(os.LookupEnv, "OTEL_METRIC_EXPORT_TIMEOUT", defaultMetricExportTimeout)
 		}
 		if err := errors.Join(protocolErr, intervalErr, timeoutErr); err != nil {
 			problems = append(problems, err)
-		} else if exporter, exporterErr := newMetricExporter(ctx, protocol, endpoint); exporterErr != nil {
+		} else if exporter, exporterErr := newMetricExporter(ctx, metricProtocol, endpoint); exporterErr != nil {
 			problems = append(problems, fmt.Errorf("initialize OTLP metric exporter: %w", exporterErr))
 		} else {
-			exporter = &instrumentedMetricExporter{inner: exporter, sink: exportSink}
-			reader := metric.NewPeriodicReader(exporter, metric.WithInterval(interval), metric.WithTimeout(timeout))
+			exporter = &instrumentedMetricExporter{Exporter: exporter, sink: exportSink}
+			reader := metric.NewPeriodicReader(exporter, metric.WithInterval(metricInterval), metric.WithTimeout(metricTimeout))
 			metrics := metric.NewMeterProvider(metric.WithResource(identity), metric.WithReader(reader))
 			meterProvider = metrics
 			provider.shutdown = append(provider.shutdown, metrics.Shutdown)
+			if !provider.enabled {
+				probeProtocol, probeVariable = metricProtocol, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+			}
 			provider.enabled = true
 		}
 	}
@@ -175,27 +178,10 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 	}
 	provider.recorder = recorder
 	if provider.enabled {
-		probeEndpoint := endpoint
-		probeProtocol := traceProtocol
-		if probeProtocol == "" {
-			probeProtocol = metricProtocol
-		}
 		if options.Export == nil {
-			protocolVariable, endpointVariable := "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
-			if !traceEnabled {
-				protocolVariable, endpointVariable = "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
-			}
-			if protocol, protocolErr := signalProtocol(os.LookupEnv, protocolVariable); protocolErr == nil {
-				probeProtocol = protocol
-			}
-			for _, variable := range []string{endpointVariable, "OTEL_EXPORTER_OTLP_ENDPOINT"} {
-				if raw, present := os.LookupEnv(variable); present && strings.TrimSpace(raw) != "" {
-					probeEndpoint = strings.TrimSpace(raw)
-					break
-				}
-			}
+			endpoint = signalEndpoint(os.LookupEnv, probeVariable)
 		}
-		if probeErr := probeEndpointReachable(probeEndpoint, probeProtocol); probeErr != nil {
+		if probeErr := probeEndpointReachable(endpoint, probeProtocol); probeErr != nil {
 			exportSink.markUnreachable(fmt.Errorf("OTLP endpoint probe failed: %w", probeErr))
 		}
 	}
@@ -244,12 +230,18 @@ func httpSignalEndpoint(base, signal string) string {
 
 type environmentLookup func(string) (string, bool)
 
+func (lookup environmentLookup) nonBlank(variable string) (string, bool) {
+	raw, _ := lookup(variable)
+	value := strings.TrimSpace(raw)
+	return value, value != ""
+}
+
 func sdkDisabled(lookup environmentLookup) (bool, error) {
-	raw, present := lookup("OTEL_SDK_DISABLED")
-	if !present || strings.TrimSpace(raw) == "" {
+	raw, present := lookup.nonBlank("OTEL_SDK_DISABLED")
+	if !present {
 		return false, nil
 	}
-	value, err := strconv.ParseBool(strings.TrimSpace(raw))
+	value, err := strconv.ParseBool(raw)
 	if err != nil {
 		return true, fmt.Errorf("OTEL_SDK_DISABLED must be a boolean: %w", err)
 	}
@@ -257,8 +249,8 @@ func sdkDisabled(lookup environmentLookup) (bool, error) {
 }
 
 func signalEnabled(lookup environmentLookup, exporterVariable, signalEndpointVariable string) (bool, error) {
-	if raw, present := lookup(exporterVariable); present && strings.TrimSpace(raw) != "" {
-		switch strings.ToLower(strings.TrimSpace(raw)) {
+	if raw, present := lookup.nonBlank(exporterVariable); present {
+		switch strings.ToLower(raw) {
 		case "none":
 			return false, nil
 		case "otlp":
@@ -267,23 +259,26 @@ func signalEnabled(lookup environmentLookup, exporterVariable, signalEndpointVar
 			return false, fmt.Errorf("%s supports only otlp or none", exporterVariable)
 		}
 	}
-	for _, variable := range []string{signalEndpointVariable, "OTEL_EXPORTER_OTLP_ENDPOINT"} {
-		if raw, present := lookup(variable); present && strings.TrimSpace(raw) != "" {
-			return true, nil
-		}
+	return signalEndpoint(lookup, signalEndpointVariable) != "", nil
+}
+
+func signalEndpoint(lookup environmentLookup, signalVariable string) string {
+	endpoint, present := lookup.nonBlank(signalVariable)
+	if !present {
+		endpoint, _ = lookup.nonBlank("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
-	return false, nil
+	return endpoint
 }
 
 func signalProtocol(lookup environmentLookup, signalVariable string) (string, error) {
-	raw, present := lookup(signalVariable)
-	if !present || strings.TrimSpace(raw) == "" {
-		raw, present = lookup("OTEL_EXPORTER_OTLP_PROTOCOL")
+	raw, present := lookup.nonBlank(signalVariable)
+	if !present {
+		raw, present = lookup.nonBlank("OTEL_EXPORTER_OTLP_PROTOCOL")
 	}
-	if !present || strings.TrimSpace(raw) == "" {
+	if !present {
 		return "http/protobuf", nil
 	}
-	protocol := strings.ToLower(strings.TrimSpace(raw))
+	protocol := strings.ToLower(raw)
 	if protocol != "http/protobuf" && protocol != "grpc" {
 		return "", fmt.Errorf("%s must be http/protobuf or grpc", signalVariable)
 	}
@@ -291,11 +286,11 @@ func signalProtocol(lookup environmentLookup, signalVariable string) (string, er
 }
 
 func millisecondsEnvironment(lookup environmentLookup, variable string, fallback time.Duration) (time.Duration, error) {
-	raw, present := lookup(variable)
-	if !present || strings.TrimSpace(raw) == "" {
+	raw, present := lookup.nonBlank(variable)
+	if !present {
 		return fallback, nil
 	}
-	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	value, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || value <= 0 || value > math.MaxInt64/int64(time.Millisecond) {
 		return 0, fmt.Errorf("%s must be a positive millisecond integer", variable)
 	}

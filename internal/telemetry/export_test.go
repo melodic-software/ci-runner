@@ -179,6 +179,40 @@ func TestSignalEnablementAndProtocolPrecedence(t *testing.T) {
 	}
 }
 
+func TestStartupProbeDialsTheEnabledSignalEndpoint(t *testing.T) {
+	collector := httptest.NewServer(http.NotFoundHandler())
+	defer collector.Close()
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stopped.Close()
+	for name, values := range map[string]map[string]string{
+		"signal endpoint over the generic one": {
+			"OTEL_EXPORTER_OTLP_ENDPOINT": stopped.URL, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": collector.URL,
+		},
+		"disabled signal endpoint is ignored": {
+			"OTEL_TRACES_EXPORTER": "none", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": stopped.URL,
+			"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": collector.URL,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearTelemetryEnvironment(t)
+			for variable, value := range values {
+				t.Setenv(variable, value)
+			}
+			notices := make(chan ExportNotice, 8)
+			provider, problems := NewFromEnv(context.Background(), Options{
+				HostID: "melo-desk-001", Version: "1.2.3", OnExportNotice: func(notice ExportNotice) { notices <- notice },
+			})
+			startupNotices := len(notices)
+			stop, cancel := context.WithCancel(context.Background())
+			cancel()
+			_ = provider.Shutdown(stop)
+			if len(problems) != 0 || !provider.enabled || startupNotices != 0 {
+				t.Fatalf("enabled = %t, problems = %v, startup notices = %d, want a silent probe", provider.enabled, problems, startupNotices)
+			}
+		})
+	}
+}
+
 func mapLookup(values map[string]string) environmentLookup {
 	return func(key string) (string, bool) {
 		value, found := values[key]

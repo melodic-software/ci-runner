@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +19,22 @@ type logACL struct{ paths []string }
 func (a *logACL) Harden(path string) error {
 	a.paths = append(a.paths, path)
 	return nil
+}
+
+var errDiskFull = errors.New("disk full")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errDiskFull }
+
+type partialWriter struct{ file *os.File }
+
+func (w partialWriter) Write(p []byte) (int, error) {
+	written, err := w.file.Write(p[:len(p)/2])
+	if err != nil {
+		return written, err
+	}
+	return written, errDiskFull
 }
 
 func newTestLogSink(t *testing.T, maxFileSize, totalCap config.ByteSize) (directory string, sink *JSONLogSink) {
@@ -235,6 +252,77 @@ func TestJSONLogSinkCloseDrainsAcceptedWrites(t *testing.T) {
 	first, second, third := strings.Index(text, `"code":"first"`), strings.Index(text, `"code":"second"`), strings.Index(text, `"code":"third"`)
 	if first < 0 || second <= first || third <= second {
 		t.Fatalf("accepted events were not drained in FIFO order: %s", text)
+	}
+}
+
+func TestJSONLogSinkReportsAFailedFlushAndRecovers(t *testing.T) {
+	directory, sink := newTestLogSink(t, 4096, 8192)
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.writer.Reset(failingWriter{})
+	sink.mu.Unlock()
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "lost"}); !errors.Is(err, errDiskFull) {
+		t.Fatalf("write during a full disk = %v, want %v", err, errDiskFull)
+	}
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "after"}); err != nil {
+		t.Fatalf("write after the disk recovered: %v", err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("log files = %v, error = %v, want one", logs, err)
+	}
+	contents, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(contents)), "\n"); len(lines) != 2 || !strings.Contains(lines[1], `"code":"after"`) {
+		t.Fatalf("recovered log = %s, want the events before and after the failure", contents)
+	}
+}
+
+func TestJSONLogSinkRotatesAfterAPartialFlush(t *testing.T) {
+	directory, sink := newTestLogSink(t, 4096, 8192)
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.writer.Reset(partialWriter{file: sink.file})
+	sink.mu.Unlock()
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "torn"}); !errors.Is(err, errDiskFull) {
+		t.Fatalf("write during a full disk = %v, want %v", err, errDiskFull)
+	}
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "after"}); err != nil {
+		t.Fatalf("write after the disk recovered: %v", err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("log files = %v, error = %v, want two", logs, err)
+	}
+	recovered := 0
+	for _, path := range logs {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(contents), "\n") {
+			if strings.Contains(line, `"code":"after"`) {
+				if !json.Valid([]byte(line)) {
+					t.Fatalf("event after recovery is corrupted: %s", line)
+				}
+				recovered++
+			}
+		}
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered events = %d, want 1", recovered)
 	}
 }
 
