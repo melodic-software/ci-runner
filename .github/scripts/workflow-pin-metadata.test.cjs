@@ -196,18 +196,42 @@ test("ci-status uses read-only pure lane aggregation via report-ci-status", () =
 });
 
 test("automation.json does not weaken the required check settings", () => {
-  const { ratchets, staticAnalysis } = JSON.parse(
+  const { ratchets, runChecks, staticAnalysis } = JSON.parse(
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
   ).checks;
+
+  for (const [setting, value, required] of [
+    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
+    ["runChecks.checkJsonschema", runChecks?.checkJsonschema, true],
+  ]) {
+    assert.equal(
+      value,
+      required,
+      `automation.json must set checks.${setting} to ${JSON.stringify(required)}, because the shared default is weaker. Fix: set it and correct what the check then reports. Not a fix: deleting the setting, or editing this test.`,
+    );
+  }
+
   for (const [setting, value, required] of [
     ["ratchets.mode", ratchets?.mode, "enforcing"],
+    [
+      "runChecks.policyRatchetsMode",
+      runChecks?.policyRatchetsMode,
+      "enforcing",
+    ],
     ["ratchets.requireShaPins", ratchets?.requireShaPins, "error"],
     ["ratchets.requireJobTimeout", ratchets?.requireJobTimeout, "error"],
-    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
   ]) {
     assert.ok(
       value === undefined || value === required,
-      `automation.json checks.${setting} is ${JSON.stringify(value)}, which is weaker than the required "${required}". Fix: set it to "${required}" and correct what the check then reports. Not a fix: editing this test.`,
+      `automation.json checks.${setting} is ${JSON.stringify(value)}, which is weaker than the shared default ${JSON.stringify(required)}. Fix: delete the setting and correct what the check then reports. Not a fix: editing this test.`,
+    );
+  }
+
+  for (const [name, value] of Object.entries(runChecks ?? {})) {
+    assert.notEqual(
+      value,
+      false,
+      `automation.json checks.runChecks.${name} is false, which switches a check off. Fix: set it to true and correct what the check then reports. Not a fix: editing this test.`,
     );
   }
 });

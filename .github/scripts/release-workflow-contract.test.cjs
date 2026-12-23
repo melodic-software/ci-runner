@@ -68,6 +68,8 @@ test("release workflow enforces least-privilege per-job permissions and stage or
     "GOOS: windows",
     "bash .github/scripts/release-verify-ancestry.sh",
     "uses: melodic-software/ci-workflows/.github/actions/resolve-zizmor-config@main",
+    `repository: ${"$"}{{ github.repository }}`,
+    `standards-checkout: ${"$"}{{ steps.standards.outputs.path }}`,
     "toJSON(steps.zizmor-config.outputs.config)",
   ]) {
     assert.ok(
