@@ -2,10 +2,7 @@ package jobindex
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -56,24 +53,13 @@ func (entry DropEntry) ArtifactPaths() []string {
 // not an error and yields an empty journal.
 func LoadDropJournal(directory string) (DropJournal, error) {
 	path := filepath.Join(directory, dropJournalFilename)
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return DropJournal{SchemaVersion: dropJournalSchemaVersion}, nil
-	}
-	if err != nil {
-		return DropJournal{}, fmt.Errorf("open drop journal: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	contents, err := io.ReadAll(io.LimitReader(file, maximumJobState+1))
-	if err != nil {
-		return DropJournal{}, fmt.Errorf("read drop journal: %w", err)
-	}
-	if len(contents) > maximumJobState {
-		return DropJournal{}, fmt.Errorf("drop journal exceeds the %d-byte cap", maximumJobState)
-	}
 	var journal DropJournal
-	if err := decodeStrictJSON(contents, "drop journal", &journal); err != nil {
+	found, err := readSidecar(path, "drop journal", &journal)
+	if err != nil {
 		return DropJournal{}, err
+	}
+	if !found {
+		return DropJournal{SchemaVersion: dropJournalSchemaVersion}, nil
 	}
 	if journal.SchemaVersion != dropJournalSchemaVersion {
 		return DropJournal{}, fmt.Errorf("unsupported drop journal schemaVersion %d", journal.SchemaVersion)
@@ -127,7 +113,7 @@ func appendDropJournal(directory string, acl AccessController, dropped []Record,
 
 func encodeDropJournalWithinCapacity(journal DropJournal) ([]byte, error) {
 	journal.SchemaVersion = dropJournalSchemaVersion
-	for len(journal.Entries) > 0 {
+	for {
 		encoded, err := json.Marshal(journal)
 		if err != nil {
 			return nil, fmt.Errorf("encode drop journal: %w", err)
@@ -141,9 +127,4 @@ func encodeDropJournalWithinCapacity(journal DropJournal) ([]byte, error) {
 		dropCount := min(overshoot/averageEntryBytes+1, len(journal.Entries))
 		journal.Entries = journal.Entries[dropCount:]
 	}
-	encoded, err := json.Marshal(journal)
-	if err != nil {
-		return nil, fmt.Errorf("encode drop journal: %w", err)
-	}
-	return append(encoded, '\n'), nil
 }

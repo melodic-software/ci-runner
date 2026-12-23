@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,6 +21,22 @@ func (a *logACL) Harden(path string) error {
 	return nil
 }
 
+var errDiskFull = errors.New("disk full")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errDiskFull }
+
+type partialWriter struct{ file *os.File }
+
+func (w partialWriter) Write(p []byte) (int, error) {
+	written, err := w.file.Write(p[:len(p)/2])
+	if err != nil {
+		return written, err
+	}
+	return written, errDiskFull
+}
+
 func newTestLogSink(t *testing.T, maxFileSize, totalCap config.ByteSize) (directory string, sink *JSONLogSink) {
 	t.Helper()
 	directory = filepath.Join(t.TempDir(), "controller")
@@ -30,6 +47,23 @@ func newTestLogSink(t *testing.T, maxFileSize, totalCap config.ByteSize) (direct
 		t.Fatal(err)
 	}
 	return directory, sink
+}
+
+func readLogs(t *testing.T, directory string) (contents string, files int) {
+	t.Helper()
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var combined strings.Builder
+	for _, entry := range entries {
+		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		combined.Write(contents)
+	}
+	return combined.String(), len(entries)
 }
 
 func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
@@ -67,24 +101,13 @@ func TestJSONLogSinkRotatesRetainsAndRedacts(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("expired log was not removed: %v", err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) < 2 {
-		t.Fatalf("expected size rotation, found %d file(s)", len(entries))
-	}
-	var combined strings.Builder
-	for _, entry := range entries {
-		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		combined.Write(contents)
+	combined, files := readLogs(t, directory)
+	if files < 2 {
+		t.Fatalf("expected size rotation, found %d file(s)", files)
 	}
 	for _, forbidden := range []string{"ghs_abcdefghijklmnopqrstuvwxyz", "BEGIN PRIVATE KEY", "eyJabcdefghijk", "Bearer abcdef", "c2VjcmV0aml0"} {
-		if strings.Contains(combined.String(), forbidden) {
-			t.Fatalf("structured logs contain secret fragment %q: %s", forbidden, combined.String())
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("structured logs contain secret fragment %q: %s", forbidden, combined)
 		}
 	}
 	if len(acl.paths) < 2 {
@@ -104,23 +127,12 @@ func TestJSONLogSinkEmitsAndRedactsCause(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	combined, _ := readLogs(t, directory)
+	if !strings.Contains(combined, `"cause"`) || !strings.Contains(combined, "req-visible") {
+		t.Fatalf("underlying cause was not emitted to the structured log: %s", combined)
 	}
-	var combined strings.Builder
-	for _, entry := range entries {
-		contents, err := os.ReadFile(filepath.Join(directory, entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		combined.Write(contents)
-	}
-	if !strings.Contains(combined.String(), `"cause"`) || !strings.Contains(combined.String(), "req-visible") {
-		t.Fatalf("underlying cause was not emitted to the structured log: %s", combined.String())
-	}
-	if strings.Contains(combined.String(), "ghs_abcdefghijklmnopqrstuvwxyz") {
-		t.Fatalf("cause field bypassed secret redaction: %s", combined.String())
+	if strings.Contains(combined, "ghs_abcdefghijklmnopqrstuvwxyz") {
+		t.Fatalf("cause field bypassed secret redaction: %s", combined)
 	}
 }
 
@@ -139,15 +151,8 @@ func TestJSONLogSinkEmitsResourceGateFields(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(contents)), "\n")
+	contents, _ := readLogs(t, directory)
+	lines := strings.Split(strings.TrimSpace(contents), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("log lines = %d, want 2: %s", len(lines), contents)
 	}
@@ -172,22 +177,14 @@ func TestJSONLogSinkWritesAfterContextCancellation(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	contents, files := readLogs(t, directory)
+	if files != 1 {
+		t.Fatalf("log files = %d, want 1", files)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("log files = %d, want 1", len(entries))
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(contents), `"code":"canceled-operation"`) {
+	if !strings.Contains(contents, `"code":"canceled-operation"`) {
 		t.Fatalf("cancellation diagnostic was not written: %s", contents)
 	}
-	if !strings.Contains(string(contents), `"source":"resources"`) {
+	if !strings.Contains(contents, `"source":"resources"`) {
 		t.Fatalf("structured observation source was not written: %s", contents)
 	}
 }
@@ -248,21 +245,84 @@ func TestJSONLogSinkCloseDrainsAcceptedWrites(t *testing.T) {
 	if err := sink.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		t.Fatal(err)
+	text, files := readLogs(t, directory)
+	if files != 1 {
+		t.Fatalf("log files = %d, want 1", files)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("log files = %d, want 1", len(entries))
-	}
-	contents, err := os.ReadFile(filepath.Join(directory, entries[0].Name()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(contents)
 	first, second, third := strings.Index(text, `"code":"first"`), strings.Index(text, `"code":"second"`), strings.Index(text, `"code":"third"`)
 	if first < 0 || second <= first || third <= second {
 		t.Fatalf("accepted events were not drained in FIFO order: %s", text)
+	}
+}
+
+func TestJSONLogSinkReportsAFailedFlushAndRecovers(t *testing.T) {
+	directory, sink := newTestLogSink(t, 4096, 8192)
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.writer.Reset(failingWriter{})
+	sink.mu.Unlock()
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "lost"}); !errors.Is(err, errDiskFull) {
+		t.Fatalf("write during a full disk = %v, want %v", err, errDiskFull)
+	}
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "after"}); err != nil {
+		t.Fatalf("write after the disk recovered: %v", err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("log files = %v, error = %v, want one", logs, err)
+	}
+	contents, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(contents)), "\n"); len(lines) != 2 || !strings.Contains(lines[1], `"code":"after"`) {
+		t.Fatalf("recovered log = %s, want the events before and after the failure", contents)
+	}
+}
+
+func TestJSONLogSinkRotatesAfterAPartialFlush(t *testing.T) {
+	directory, sink := newTestLogSink(t, 4096, 8192)
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "before"}); err != nil {
+		t.Fatal(err)
+	}
+	sink.mu.Lock()
+	sink.writer.Reset(partialWriter{file: sink.file})
+	sink.mu.Unlock()
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "torn"}); !errors.Is(err, errDiskFull) {
+		t.Fatalf("write during a full disk = %v, want %v", err, errDiskFull)
+	}
+	if err := sink.Write(context.Background(), controller.LogEvent{Code: "after"}); err != nil {
+		t.Fatalf("write after the disk recovered: %v", err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logs, err := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("log files = %v, error = %v, want two", logs, err)
+	}
+	recovered := 0
+	for _, path := range logs {
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(contents), "\n") {
+			if strings.Contains(line, `"code":"after"`) {
+				if !json.Valid([]byte(line)) {
+					t.Fatalf("event after recovery is corrupted: %s", line)
+				}
+				recovered++
+			}
+		}
+	}
+	if recovered != 1 {
+		t.Fatalf("recovered events = %d, want 1", recovered)
 	}
 }
 

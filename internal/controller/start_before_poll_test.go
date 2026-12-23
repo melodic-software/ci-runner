@@ -102,7 +102,7 @@ func TestCancelStormStillReplenishesWarmPool(t *testing.T) {
 	}
 	resources.set(model.ResourceSnapshot{})
 	result := awaitResult(t, done, "invalid resource observation did not cancel the listener poll")
-	if result.Observed.ResourceGate.Blocked && result.Observed.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
+	if !result.Observed.ResourceGate.Blocked || result.Observed.ResourceGate.Reason != model.ResourceGateReasonInvalidObservation {
 		t.Fatalf("cancel storm did not fail closed on invalid observation: %#v", result.Observed.ResourceGate)
 	}
 	if got := harness.runtime.startCount(); got != 1 {

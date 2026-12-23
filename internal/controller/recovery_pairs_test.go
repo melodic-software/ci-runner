@@ -63,12 +63,7 @@ func TestRecoveryInputPairs(t *testing.T) {
 						(!tc.lostWrites && client.accepted != (side == 0 || tc.bothAccepted)) {
 						t.Fatalf("side=%d invalid fault=%v result=%+v", side, err, result.Observed.Pools)
 					}
-					var offers []int
-					for _, call := range h.scaleSets.SnapshotCalls() {
-						if call.Operation == "statistics" {
-							offers = append(offers, call.MaxCapacity)
-						}
-					}
+					offers := offeredCapacities(h.scaleSets.SnapshotCalls(), 1)
 					if fmt.Sprint(offers) != fmt.Sprintf("[%d]", tc.offer) {
 						t.Fatalf("offered=%v", offers)
 					}

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,24 +35,13 @@ type AssignTimeEntry struct {
 
 func loadAssignTimes(directory string) (AssignTimesCatalog, error) {
 	path := filepath.Join(directory, assignTimesFilename)
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return AssignTimesCatalog{SchemaVersion: assignTimesSchemaVersion}, nil
-	}
-	if err != nil {
-		return AssignTimesCatalog{}, fmt.Errorf("open assign-times sidecar: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	contents, err := io.ReadAll(io.LimitReader(file, maximumJobState+1))
-	if err != nil {
-		return AssignTimesCatalog{}, fmt.Errorf("read assign-times sidecar: %w", err)
-	}
-	if len(contents) > maximumJobState {
-		return AssignTimesCatalog{}, fmt.Errorf("assign-times sidecar exceeds the %d-byte cap", maximumJobState)
-	}
 	var catalog AssignTimesCatalog
-	if err := decodeStrictJSON(contents, "assign-times sidecar", &catalog); err != nil {
+	found, err := readSidecar(path, "assign-times sidecar", &catalog)
+	if err != nil {
 		return AssignTimesCatalog{}, err
+	}
+	if !found {
+		return AssignTimesCatalog{SchemaVersion: assignTimesSchemaVersion}, nil
 	}
 	if catalog.SchemaVersion != assignTimesSchemaVersion {
 		return AssignTimesCatalog{}, fmt.Errorf("unsupported assign-times schemaVersion %d", catalog.SchemaVersion)
@@ -72,7 +60,7 @@ func hydrateAssignTimes(catalog *Catalog, times AssignTimesCatalog) {
 			continue
 		}
 		assigned := entry.RunnerAssignedAt.UTC()
-		byKey[entry.PoolID+"\x00"+entry.RunnerName] = assigned
+		byKey[RecordKey(entry.PoolID, entry.RunnerName)] = assigned
 		if entry.JobID != "" {
 			byJob[entry.JobID] = assigned
 		}
@@ -82,7 +70,7 @@ func hydrateAssignTimes(catalog *Catalog, times AssignTimesCatalog) {
 		if record.RunnerAssignedAt != nil {
 			continue
 		}
-		if assigned, ok := byKey[record.PoolID+"\x00"+record.RunnerName]; ok {
+		if assigned, ok := byKey[RecordKey(record.PoolID, record.RunnerName)]; ok {
 			record.RunnerAssignedAt = &assigned
 			continue
 		}
@@ -135,29 +123,13 @@ func saveAssignTimesUnlocked(directory string, acl AccessController, catalog Cat
 		return fmt.Errorf("assign-times sidecar exceeds the %d-byte cap", maximumJobState)
 	}
 	return statefs.DurableWrite{
-		Directory:        directory,
-		Target:           filepath.Join(directory, assignTimesFilename),
-		TemporaryPattern: ".runner-assign-times.json-*",
-		Mode:             0o600,
-		HardenBeforeReplace: func(path string) error {
-			if err := acl.Harden(path); err != nil {
-				return fmt.Errorf("secure temporary assign-times sidecar ACL: %w", err)
-			}
-			if err := acl.Verify(path); err != nil {
-				return fmt.Errorf("verify temporary assign-times sidecar ACL: %w", err)
-			}
-			return nil
-		},
-		HardenAfterReplace: func(path string) error {
-			if err := acl.Harden(path); err != nil {
-				return fmt.Errorf("verify assign-times sidecar ACL: %w", err)
-			}
-			if err := acl.Verify(path); err != nil {
-				return fmt.Errorf("verify assign-times sidecar ACL: %w", err)
-			}
-			return nil
-		},
-		SkipDirectorySync: true,
+		Directory:           directory,
+		Target:              filepath.Join(directory, assignTimesFilename),
+		TemporaryPattern:    ".runner-assign-times.json-*",
+		Mode:                0o600,
+		HardenBeforeReplace: hardenAndVerify(acl, "secure temporary assign-times sidecar ACL", "verify temporary assign-times sidecar ACL"),
+		HardenAfterReplace:  hardenAndVerify(acl, "verify assign-times sidecar ACL", "verify assign-times sidecar ACL"),
+		SkipDirectorySync:   true,
 		Labels: statefs.DurableWriteLabels{
 			CreateTemporary: "create temporary assign-times sidecar",
 			SetMode:         "secure temporary assign-times sidecar",

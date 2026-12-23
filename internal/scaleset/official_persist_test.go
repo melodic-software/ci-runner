@@ -16,7 +16,7 @@ func (s failingBatchSink) RecordBatch(context.Context, JobEventBatch) error { re
 func TestOfficialPersistenceFailureNamesTheSinkOperation(t *testing.T) {
 	t.Parallel()
 	persistErr := errors.New("jobs.json unavailable")
-	started := []*actionsscale.JobStarted{{RunnerName: "runner-1", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}}
+	started := jobStarted("runner-1", "job-1")
 	completed := []*actionsscale.JobCompleted{{RunnerID: 2, RunnerName: "runner-2", Result: "succeeded", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-2"}}}
 	tests := []struct {
 		name      string
@@ -44,7 +44,7 @@ func TestOfficialPersistenceFailureNamesTheSinkOperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+			api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 				MessageID: 1, Statistics: &actionsscale.RunnerScaleSetStatistic{},
 				JobStartedMessages: test.started, JobCompletedMessages: test.completed,
 			})
@@ -72,7 +72,7 @@ func TestOfficialBatchSinkIsNotCalledWithoutIndexableEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID: 1, Statistics: &actionsscale.RunnerScaleSetStatistic{},
 		JobCompletedMessages: []*actionsscale.JobCompleted{{Result: "canceled", JobMessageBase: actionsscale.JobMessageBase{JobID: "job-1"}}},
 	})

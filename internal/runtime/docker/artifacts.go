@@ -352,7 +352,7 @@ func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactM
 	}
 	indexes := make(map[string]int, len(catalog.Records))
 	for index, record := range catalog.Records {
-		indexes[record.PoolID+"\x00"+record.RunnerName] = index
+		indexes[jobindex.RecordKey(record.PoolID, record.RunnerName)] = index
 	}
 	now := s.now().UTC()
 	adoptedIDs := make(map[string]struct{}, len(adopted))
@@ -361,7 +361,7 @@ func (s *FileArtifactSink) indexAdopted(ctx context.Context, adopted []ArtifactM
 		open := true
 		patch := metadata.identityPatch()
 		patch.Open = &open
-		key := patch.PoolID + "\x00" + patch.RunnerName
+		key := jobindex.RecordKey(patch.PoolID, patch.RunnerName)
 		index, found := indexes[key]
 		if found {
 			current := catalog.Records[index]

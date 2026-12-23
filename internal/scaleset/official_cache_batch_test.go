@@ -85,7 +85,7 @@ func TestOfficialStatisticsBatchesJobEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	assignedAt := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
-	api.session.messages = append(api.session.messages, &actionsscale.RunnerScaleSetMessage{
+	api.session.enqueue(&actionsscale.RunnerScaleSetMessage{
 		MessageID:  99,
 		Statistics: &actionsscale.RunnerScaleSetStatistic{TotalAssignedJobs: 2},
 		JobStartedMessages: []*actionsscale.JobStarted{

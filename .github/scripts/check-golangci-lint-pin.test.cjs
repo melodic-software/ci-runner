@@ -19,7 +19,7 @@ const currentPin = parseLocalPin(
   readFileSync(join(repositoryRoot, "scripts", "install-golangci-lint.sh"), "utf8"),
 );
 
-function withTempRepo(files, fn) {
+async function withTempRepo(files, fn) {
   const dir = mkdtempSync(join(tmpdir(), "golangci-lint-repo-"));
   try {
     for (const [relPath, content] of Object.entries(files)) {
@@ -27,7 +27,7 @@ function withTempRepo(files, fn) {
       mkdirSync(resolve(fullPath, ".."), { recursive: true });
       writeFileSync(fullPath, content);
     }
-    return fn(dir);
+    return await fn(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -61,8 +61,8 @@ test("parseCiWorkflowPin reads the version default of the install action", () =>
   assert.throws(() => parseCiWorkflowPin(action("required: true")), /Could not find/u);
 });
 
-test("checkNoDuplicatePins rejects duplicate pins in any tracked file", () => {
-  withTempRepo(
+test("checkNoDuplicatePins rejects duplicate pins in any tracked file", async () => {
+  await withTempRepo(
     {
       "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "README.md": "Use the install script.\n",
@@ -72,7 +72,7 @@ test("checkNoDuplicatePins rejects duplicate pins in any tracked file", () => {
     },
   );
 
-  withTempRepo(
+  await withTempRepo(
     {
       "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "docs/lint.md": `go install github.com/golangci/${"golangci-lint/v2/cmd/golangci-lint"}@${"v9.99.0"}\n`,
@@ -85,7 +85,7 @@ test("checkNoDuplicatePins rejects duplicate pins in any tracked file", () => {
     },
   );
 
-  withTempRepo(
+  await withTempRepo(
     {
       "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.99.0"\n',
       "README.md": `Pin ${"golangci-lint"}@${"v9.98.0"} here.\n`,
@@ -134,7 +134,7 @@ test("verifyPin fails on a deliberately wrong pin", async () => {
   );
 });
 
-test("command line maps every option and rejects unknown or incomplete ones", () => {
+test("command line maps every option and rejects unknown or incomplete ones", async () => {
   const run = (...args) => {
     const result = spawnSync(
       process.execPath,
@@ -143,7 +143,7 @@ test("command line maps every option and rejects unknown or incomplete ones", ()
     );
     return [result.status, result.stdout + result.stderr];
   };
-  withTempRepo(
+  await withTempRepo(
     {
       "repo/README.md": "No pin here.\n",
       "install.sh": 'GOLANGCI_LINT_VERSION="9.99.0"\n',

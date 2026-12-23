@@ -52,14 +52,21 @@ func (r *recordingCommandRunner) Run(_ context.Context, name string, args ...str
 	return r.out, r.err
 }
 
-func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
-	t.Parallel()
+const dockerExecutable = `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+
+func nonZeroExit(t *testing.T) error {
+	t.Helper()
 	exitErr := exec.CommandContext(context.Background(), "cmd", "/c", "exit 1").Run()
 	var asExit *exec.ExitError
 	if !errors.As(exitErr, &asExit) {
 		t.Fatalf("prerequisite: %v is not an *exec.ExitError", exitErr)
 	}
-	executable := `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+	return exitErr
+}
+
+func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
+	t.Parallel()
+	exitErr := nonZeroExit(t)
 	tests := []struct {
 		name    string
 		out     []byte
@@ -76,7 +83,7 @@ func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			runner := &recordingCommandRunner{out: test.out, err: test.err}
-			status, err := DockerDesktopCLI{Runner: runner, executablePath: executable}.Status(context.Background())
+			status, err := DockerDesktopCLI{Runner: runner, executablePath: dockerExecutable}.Status(context.Background())
 			if test.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got status %v", status)
@@ -98,16 +105,11 @@ func TestDockerDesktopStatusClassifiesNonZeroExit(t *testing.T) {
 
 func TestDockerDesktopStatusPreservesContextCancellation(t *testing.T) {
 	t.Parallel()
-	exitErr := exec.CommandContext(context.Background(), "cmd", "/c", "exit 1").Run()
-	var asExit *exec.ExitError
-	if !errors.As(exitErr, &asExit) {
-		t.Fatalf("prerequisite: %v is not an *exec.ExitError", exitErr)
-	}
-	executable := `C:\Program Files\Docker\Docker\resources\bin\docker.exe`
+	exitErr := nonZeroExit(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	runner := &recordingCommandRunner{out: nil, err: exitErr}
-	status, err := DockerDesktopCLI{Runner: runner, executablePath: executable}.Status(ctx)
+	status, err := DockerDesktopCLI{Runner: runner, executablePath: dockerExecutable}.Status(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want the context cancellation preserved", err)
 	}

@@ -8,6 +8,21 @@ $ErrorActionPreference = 'Stop'
 
 $dependencies = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'release\dependencies.json') | ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'ReleasePinSources.ps1')
+
+function Assert-ContainsAll {
+    param(
+        $Text,
+        [string] $Message,
+        [string[]] $Fragments
+    )
+
+    foreach ($fragment in $Fragments) {
+        if (-not $Text.Contains($fragment)) {
+            throw "$Message$fragment"
+        }
+    }
+}
+
 foreach ($retired in @('runner', 'githubActions', 'zizmor', 'actionlint')) {
     if ($dependencies.PSObject.Properties.Name -contains $retired) {
         throw (
@@ -20,26 +35,24 @@ foreach ($retired in @('runner', 'githubActions', 'zizmor', 'actionlint')) {
 $dockerfile = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'Dockerfile')
 $freshnessMonitor = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\Test-DependencyFreshness.ps1')
 
-foreach ($fragment in @(
-        'Get-FirstUnadoptedReleaseDate',
-        'Get-ReleaseForVersion',
-        'Get-RunnerAdoptionCandidate',
-        'Get-RunnerVersionDeprecation',
-        'Resolve-RunnerDeprecationStatus',
-        'Get-LatestRelease $runnerCandidates.eligible',
-        'repository-pin-ancestry:',
-        'compare/$($repositoryPin.commit)...$($latest.sha)?per_page=1&page=1',
-        '$pinnedRunnerRelease',
-        '$pinnedScaleSetRelease',
-        '$pinnedActionRelease',
-        '$runnerBase.image',
-        '<!-- BEGIN SHA linux-x64 -->',
-        'Get-WorkflowActionPin',
-        '$dependencies.syft.image')) {
-    if (-not $freshnessMonitor.Contains($fragment)) {
-        throw "Dependency freshness monitor is missing a fail-closed integrity/aging contract: $fragment"
-    }
-}
+Assert-ContainsAll -Text $freshnessMonitor -Message (
+    'Dependency freshness monitor is missing a fail-closed integrity/aging contract: ') -Fragments @(
+    'Get-FirstUnadoptedReleaseDate',
+    'Get-ReleaseForVersion',
+    'Get-RunnerAdoptionCandidate',
+    'Get-RunnerVersionDeprecation',
+    'Resolve-RunnerDeprecationStatus',
+    'Get-LatestRelease $runnerCandidates.eligible',
+    'repository-pin-ancestry:',
+    'compare/$($repositoryPin.commit)...$($latest.sha)?per_page=1&page=1',
+    '$pinnedRunnerRelease',
+    '$pinnedScaleSetRelease',
+    '$pinnedActionRelease',
+    '$runnerBase.image',
+    '<!-- BEGIN SHA linux-x64 -->',
+    'Get-WorkflowActionPin',
+    '$dependencies.syft.image'
+)
 
 foreach ($dependency in @($dependencies.buildx, $dependencies.buildKit, $dependencies.buildKitSbomScanner)) {
     if ($dependency.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
@@ -59,16 +72,18 @@ foreach ($dependency in @($dependencies.buildKit, $dependencies.buildKitSbomScan
 
 $null = Get-RunnerBasePin (Join-Path $RepositoryRoot 'Dockerfile')
 
-$expectedPowerShellVersion = "ARG POWERSHELL_VERSION=$($dependencies.powerShell.version)"
-$expectedPowerShellDigest = "ARG POWERSHELL_SHA256=$($dependencies.powerShell.linuxX64ArchiveSha256)"
-$expectedGhVersion = "ARG GH_VERSION=$($dependencies.gh.version)"
-$expectedGhDigest = "ARG GH_SHA256=$($dependencies.gh.linuxAmd64ArchiveSha256)"
-$expectedNodeVersion = "ARG NODE_VERSION=$($dependencies.node.version)"
-$expectedNodeDigest = "ARG NODE_SHA256=$($dependencies.node.linuxX64ArchiveSha256)"
-$expectedGoVersion = "ARG GO_VERSION=$($dependencies.go.version)"
-$expectedGoDigest = "ARG GO_SHA256=$($dependencies.go.linuxAmd64ArchiveSha256)"
-$expectedUvVersion = "ARG UV_VERSION=$($dependencies.uv.version)"
-$expectedUvDigest = "ARG UV_SHA256=$($dependencies.uv.linuxX64ArchiveSha256)"
+$dockerfilePins = @(
+    "ARG POWERSHELL_VERSION=$($dependencies.powerShell.version)",
+    "ARG POWERSHELL_SHA256=$($dependencies.powerShell.linuxX64ArchiveSha256)",
+    "ARG GH_VERSION=$($dependencies.gh.version)",
+    "ARG GH_SHA256=$($dependencies.gh.linuxAmd64ArchiveSha256)",
+    "ARG NODE_VERSION=$($dependencies.node.version)",
+    "ARG NODE_SHA256=$($dependencies.node.linuxX64ArchiveSha256)",
+    "ARG GO_VERSION=$($dependencies.go.version)",
+    "ARG GO_SHA256=$($dependencies.go.linuxAmd64ArchiveSha256)",
+    "ARG UV_VERSION=$($dependencies.uv.version)",
+    "ARG UV_SHA256=$($dependencies.uv.linuxX64ArchiveSha256)"
+)
 if ($dependencies.node.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
     throw 'Node.js linux-x64 archive must have an exact lowercase SHA-256 pin'
 }
@@ -78,21 +93,8 @@ if ($dependencies.go.linuxAmd64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
 if ($dependencies.uv.linuxX64ArchiveSha256 -notmatch '^[0-9a-f]{64}$') {
     throw 'uv linux-x64 archive must have an exact lowercase SHA-256 pin'
 }
-foreach ($expected in @(
-        $expectedPowerShellVersion,
-        $expectedPowerShellDigest,
-        $expectedGhVersion,
-        $expectedGhDigest,
-        $expectedNodeVersion,
-        $expectedNodeDigest,
-        $expectedGoVersion,
-        $expectedGoDigest,
-        $expectedUvVersion,
-        $expectedUvDigest)) {
-    if (-not $dockerfile.Contains($expected)) {
-        throw "Dockerfile dependency pin disagrees with release/dependencies.json: $expected"
-    }
-}
+Assert-ContainsAll -Text $dockerfile -Fragments $dockerfilePins -Message (
+    'Dockerfile dependency pin disagrees with release/dependencies.json: ')
 
 $workerVerifier = Get-Content -Raw -LiteralPath (Join-Path $RepositoryRoot 'scripts\verify-worker-image.sh')
 $rootlessDotnetContract = @(
@@ -102,20 +104,15 @@ $rootlessDotnetContract = @(
     'NUGET_PACKAGES=/home/runner/.nuget/packages',
     'PATH=/home/runner/.dotnet:/home/runner/.dotnet/tools:${PATH}'
 )
-foreach ($fragment in $rootlessDotnetContract) {
-    if (-not $dockerfile.Contains($fragment)) {
-        throw "Dockerfile is missing the rootless .NET worker contract: $fragment"
-    }
-}
-foreach ($fragment in @(
-        'image_env DOTNET_INSTALL_DIR',
-        'image_env DOTNET_ROOT',
-        'image_env NUGET_PACKAGES',
-        'RUNNER_TOOL_CACHE RUNNER_TOOLSDIRECTORY AGENT_TOOLSDIRECTORY')) {
-    if (-not $workerVerifier.Contains($fragment)) {
-        throw "Worker image verifier is missing the rootless .NET/toolcache contract: $fragment"
-    }
-}
+Assert-ContainsAll -Text $dockerfile -Fragments $rootlessDotnetContract -Message (
+    'Dockerfile is missing the rootless .NET worker contract: ')
+Assert-ContainsAll -Text $workerVerifier -Message (
+    'Worker image verifier is missing the rootless .NET/toolcache contract: ') -Fragments @(
+    'image_env DOTNET_INSTALL_DIR',
+    'image_env DOTNET_ROOT',
+    'image_env NUGET_PACKAGES',
+    'RUNNER_TOOL_CACHE RUNNER_TOOLSDIRECTORY AGENT_TOOLSDIRECTORY'
+)
 if ($dockerfile -match '(?m)^\s*(?:ENV\s+)?(?:RUNNER_TOOL_CACHE|RUNNER_TOOLSDIRECTORY|AGENT_TOOLSDIRECTORY)=') {
     throw 'Dockerfile must leave runner toolcache selection to the official runner process'
 }
@@ -162,11 +159,8 @@ $requiredInstallerFragments = @(
     'docker buildx version',
     'https://github.com/docker/buildx/releases/download/'
 )
-foreach ($fragment in $requiredInstallerFragments) {
-    if (-not $buildxInstaller.Contains($fragment)) {
-        throw "Verified Buildx installer is missing required behavior: $fragment"
-    }
-}
+Assert-ContainsAll -Text $buildxInstaller -Fragments $requiredInstallerFragments -Message (
+    'Verified Buildx installer is missing required behavior: ')
 
 $buildKitReference = "$($dependencies.buildKit.image)@$($dependencies.buildKit.digest)"
 $scannerReference = "$($dependencies.buildKitSbomScanner.image)@$($dependencies.buildKitSbomScanner.digest)"
@@ -187,51 +181,39 @@ foreach ($field in $compatibilityFields) {
         throw "Compatibility manifest generator does not bind reviewed builder evidence: $field"
     }
 }
-foreach ($required in @(
-        "image=$buildKitReference",
-        "sbom: generator=$scannerReference",
-        "SCANNER_MANIFEST_DIGEST: $($dependencies.buildKitSbomScanner.digest)",
-        'cache-binary: false',
-        'buildkitd-flags: --debug=false',
-        'queue: max',
-        'release validate --manifest',
-        'run: bash .github/scripts/verify-existing-release.sh',
-        'run: bash .github/scripts/release-verify-worker-candidate.sh',
-        'run: bash .github/scripts/release-build-windows-archive.sh',
-        'run: bash .github/scripts/release-prove-published.sh',
-        'run: bash .github/scripts/release-promote-image.sh',
-        'release-transaction.cjs reconcile',
-        'uses: melodic-software/ci-workflows/.github/actions/actionlint@main',
-        'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
-        '"persona":"pedantic"')) {
-    if (-not $workflowText.Contains($required)) {
-        throw "Workflow release contract is missing: $required"
-    }
-}
-foreach ($required in @(
-        '.buildDefinition.resolvedDependencies | type == "array"',
-        '.buildDefinition.resolvedDependencies[]?',
-        'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md')) {
-    if (-not $workerCandidateVerifier.Contains($required)) {
-        throw "Worker candidate verifier is missing: $required"
-    }
-}
+Assert-ContainsAll -Text $workflowText -Message 'Workflow release contract is missing: ' -Fragments @(
+    "image=$buildKitReference",
+    "sbom: generator=$scannerReference",
+    "SCANNER_MANIFEST_DIGEST: $($dependencies.buildKitSbomScanner.digest)",
+    'cache-binary: false',
+    'buildkitd-flags: --debug=false',
+    'queue: max',
+    'release validate --manifest',
+    'run: bash .github/scripts/verify-existing-release.sh',
+    'run: bash .github/scripts/release-verify-worker-candidate.sh',
+    'run: bash .github/scripts/release-build-windows-archive.sh',
+    'run: bash .github/scripts/release-prove-published.sh',
+    'run: bash .github/scripts/release-promote-image.sh',
+    'release-transaction.cjs reconcile',
+    'uses: melodic-software/ci-workflows/.github/actions/actionlint@main',
+    'uses: melodic-software/ci-workflows/.github/actions/zizmor@main',
+    '"persona":"pedantic"'
+)
+Assert-ContainsAll -Text $workerCandidateVerifier -Message 'Worker candidate verifier is missing: ' -Fragments @(
+    '.buildDefinition.resolvedDependencies | type == "array"',
+    '.buildDefinition.resolvedDependencies[]?',
+    'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md'
+)
 if (-not $windowsArchiveBuilder.Contains('CONTENTS.sha256')) {
     throw 'Windows archive builder is missing: CONTENTS.sha256'
 }
-foreach ($required in @(
-        'gh release verify ',
-        'gh release verify-asset ')) {
-    if (-not $publishedReleaseProver.Contains($required)) {
-        throw "Published release prover is missing: $required"
-    }
-}
-foreach ($required in @(
-        'gh release view "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json assets')) {
-    if (-not $existingReleaseVerifier.Contains($required)) {
-        throw "Existing release verifier is missing: $required"
-    }
-}
+Assert-ContainsAll -Text $publishedReleaseProver -Message 'Published release prover is missing: ' -Fragments @(
+    'gh release verify ',
+    'gh release verify-asset '
+)
+Assert-ContainsAll -Text $existingReleaseVerifier -Message 'Existing release verifier is missing: ' -Fragments @(
+    'gh release view "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" --json assets'
+)
 if ($workflowText -match '(?m)^\s*sbom:\s*true\s*$' -or
     $workflowText -match '(?i)buildkit-syft-scanner:(?:stable|latest)' -or
     $workflowText -match '(?i)moby/buildkit:(?:buildx-stable|latest|master)') {
@@ -252,14 +234,12 @@ if ($setupBuildxMatches.Count -eq 0) {
 }
 foreach ($match in $setupBuildxMatches) {
     $block = $match.Groups['block'].Value
-    foreach ($required in @(
-            'cache-binary: false',
-            "image=$buildKitReference",
-            'buildkitd-flags: --debug=false')) {
-        if (-not $block.Contains($required)) {
-            throw "Every setup-buildx block must use the reviewed verified-builder contract: missing $required"
-        }
-    }
+    Assert-ContainsAll -Text $block -Message (
+        'Every setup-buildx block must use the reviewed verified-builder contract: missing ') -Fragments @(
+        'cache-binary: false',
+        "image=$buildKitReference",
+        'buildkitd-flags: --debug=false'
+    )
     if ($block -match '(?m)^\s*version:') {
         throw 'setup-buildx must not download or execute a version before checksum verification'
     }
@@ -290,14 +270,12 @@ if (-not $workerAttestationMatch.Success) {
     throw 'Release workflow is missing the worker attestation step'
 }
 $workerAttestationBlock = $workerAttestationMatch.Groups['block'].Value
-foreach ($fragment in @(
-        'id: worker-attestation',
-        'push-to-registry: true',
-        'create-storage-record: true')) {
-    if (-not $workerAttestationBlock.Contains($fragment)) {
-        throw "Worker attestation must explicitly request an artifact storage record: $fragment"
-    }
-}
+Assert-ContainsAll -Text $workerAttestationBlock -Message (
+    'Worker attestation must explicitly request an artifact storage record: ') -Fragments @(
+    'id: worker-attestation',
+    'push-to-registry: true',
+    'create-storage-record: true'
+)
 
 $storageRecordCheckMatch = [regex]::Match(
     $releaseWorkflow,
@@ -306,27 +284,23 @@ if (-not $storageRecordCheckMatch.Success) {
     throw 'Release workflow is missing the worker storage-record fail-closed check'
 }
 $storageRecordCheckBlock = $storageRecordCheckMatch.Groups['block'].Value
-foreach ($fragment in @(
-        "if: `${{ steps.release.outputs.exists != 'true' }}",
-        'STORAGE_RECORD_IDS: ${{ steps.worker-attestation.outputs.storage-record-ids }}',
-        '[[ "$STORAGE_RECORD_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]]')) {
-    if (-not $storageRecordCheckBlock.Contains($fragment)) {
-        throw "Worker storage-record check is missing required fail-closed behavior: $fragment"
-    }
-}
+Assert-ContainsAll -Text $storageRecordCheckBlock -Message (
+    'Worker storage-record check is missing required fail-closed behavior: ') -Fragments @(
+    "if: `${{ steps.release.outputs.exists != 'true' }}",
+    'STORAGE_RECORD_IDS: ${{ steps.worker-attestation.outputs.storage-record-ids }}',
+    '[[ "$STORAGE_RECORD_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]]'
+)
 if ([regex]::Matches($releaseWorkflow, '(?m)^\s+create-storage-record:\s*true\s*$').Count -ne 1) {
     throw 'Only the worker attestation may request an artifact storage record'
 }
-foreach ($fragment in @(
-        'transactionMarker(sourceSHA)',
-        'more than one release exists for the requested tag',
-        'await api.deleteAsset(actual.id)',
-        'await assertRemoteTag(api, input)',
-        'make_latest: input.prerelease ? "false" : "legacy"')) {
-    if (-not $releaseTransaction.Contains($fragment)) {
-        throw "Resumable release transaction is missing a fail-closed contract: $fragment"
-    }
-}
+Assert-ContainsAll -Text $releaseTransaction -Message (
+    'Resumable release transaction is missing a fail-closed contract: ') -Fragments @(
+    'transactionMarker(sourceSHA)',
+    'more than one release exists for the requested tag',
+    'await api.deleteAsset(actual.id)',
+    'await assertRemoteTag(api, input)',
+    'make_latest: input.prerelease ? "false" : "legacy"'
+)
 $candidateIndex = $releaseWorkflow.IndexOf('Build and push untagged worker candidate', [StringComparison]::Ordinal)
 $workerAttestationIndex = $releaseWorkflow.IndexOf('Attest worker image', [StringComparison]::Ordinal)
 $storageRecordCheckIndex = $releaseWorkflow.IndexOf(

@@ -182,14 +182,14 @@ func (s *FileStore) UpsertMany(ctx context.Context, patches []Patch) (results []
 	}
 	indexes := make(map[string]int, len(catalog.Records))
 	for i, record := range catalog.Records {
-		indexes[record.PoolID+"\x00"+record.RunnerName] = i
+		indexes[RecordKey(record.PoolID, record.RunnerName)] = i
 	}
 	now := s.now()
 	results = make([]Record, len(patches))
 	var mergeErrors []error
 	changed := false
 	for i, patch := range patches {
-		key := patch.PoolID + "\x00" + patch.RunnerName
+		key := RecordKey(patch.PoolID, patch.RunnerName)
 		index, found := indexes[key]
 		var current Record
 		if found {
@@ -298,6 +298,37 @@ func decodeStrictJSON(contents []byte, name string, value any) error {
 	return nil
 }
 
+func readSidecar(path, name string, value any) (found bool, err error) {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("open %s: %w", name, err)
+	}
+	defer func() { _ = file.Close() }()
+	contents, err := io.ReadAll(io.LimitReader(file, maximumJobState+1))
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", name, err)
+	}
+	if len(contents) > maximumJobState {
+		return false, fmt.Errorf("%s exceeds the %d-byte cap", name, maximumJobState)
+	}
+	return true, decodeStrictJSON(contents, name, value)
+}
+
+func hardenAndVerify(acl AccessController, hardenLabel, verifyLabel string) func(string) error {
+	return func(path string) error {
+		if err := acl.Harden(path); err != nil {
+			return fmt.Errorf("%s: %w", hardenLabel, err)
+		}
+		if err := acl.Verify(path); err != nil {
+			return fmt.Errorf("%s: %w", verifyLabel, err)
+		}
+		return nil
+	}
+}
+
 func (s *FileStore) saveUnlocked(catalog Catalog) error {
 	if err := os.MkdirAll(s.directory, 0o700); err != nil {
 		return fmt.Errorf("create jobs state directory: %w", err)
@@ -313,32 +344,16 @@ func (s *FileStore) saveUnlocked(catalog Catalog) error {
 		return err
 	}
 	return statefs.DurableWrite{
-		Directory:        s.directory,
-		Target:           filepath.Join(s.directory, jobsFilename),
-		TemporaryPattern: ".jobs.json-*",
-		Mode:             0o600,
-		HardenBeforeReplace: func(path string) error {
-			if err := s.acl.Harden(path); err != nil {
-				return fmt.Errorf("secure temporary jobs.json ACL: %w", err)
-			}
-			if err := s.acl.Verify(path); err != nil {
-				return fmt.Errorf("verify temporary jobs.json ACL: %w", err)
-			}
-			return nil
-		},
+		Directory:           s.directory,
+		Target:              filepath.Join(s.directory, jobsFilename),
+		TemporaryPattern:    ".jobs.json-*",
+		Mode:                0o600,
+		HardenBeforeReplace: hardenAndVerify(s.acl, "secure temporary jobs.json ACL", "verify temporary jobs.json ACL"),
 		AfterReplace: func() error {
 			appendDropJournal(s.directory, s.acl, dropped, s.now())
 			return saveAssignTimesUnlocked(s.directory, s.acl, catalog)
 		},
-		HardenAfterReplace: func(path string) error {
-			if err := s.acl.Harden(path); err != nil {
-				return fmt.Errorf("verify jobs.json ACL: %w", err)
-			}
-			if err := s.acl.Verify(path); err != nil {
-				return fmt.Errorf("verify jobs.json ACL: %w", err)
-			}
-			return nil
-		},
+		HardenAfterReplace: hardenAndVerify(s.acl, "verify jobs.json ACL", "verify jobs.json ACL"),
 		Labels: statefs.DurableWriteLabels{
 			CreateTemporary: "create temporary jobs.json",
 			SetMode:         "secure temporary jobs.json",

@@ -482,16 +482,13 @@ func TestCanceledReadyPollPersistsDegradedCheckpoint(t *testing.T) {
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		waitForSignal(t, blocking.entered, "ready listener poll did not begin")
-		cancel()
-	}()
-	result, err := harness.controller.Step(ctx)
-	<-done
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("step error = %v, want context.Canceled", err)
+	done := startStep(ctx, harness.controller)
+	waitForSignal(t, blocking.entered, "ready listener poll did not begin")
+	cancel()
+	outcome := <-done
+	result := outcome.result
+	if !errors.Is(outcome.err, context.Canceled) {
+		t.Fatalf("step error = %v, want context.Canceled", outcome.err)
 	}
 	if result.Observed.Phase != model.PhaseDegraded {
 		t.Fatalf("result phase = %q, want %q; problems=%#v", result.Observed.Phase, model.PhaseDegraded, result.Observed.Problems)

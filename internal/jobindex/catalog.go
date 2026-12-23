@@ -155,7 +155,7 @@ func Validate(catalog Catalog) error {
 		if record.PoolID == "" || record.RunnerName == "" || record.UpdatedAt.IsZero() {
 			return fmt.Errorf("record %d requires poolId, runnerName, and updatedAt", index)
 		}
-		key := record.PoolID + "\x00" + record.RunnerName
+		key := RecordKey(record.PoolID, record.RunnerName)
 		if _, duplicate := keys[key]; duplicate {
 			return fmt.Errorf("duplicate pool/runner record %q", key)
 		}
@@ -172,9 +172,11 @@ func Validate(catalog Catalog) error {
 			}
 			containers[record.ContainerID] = struct{}{}
 		}
-		for name, path := range map[string]string{"logPath": record.LogPath, "diagnosticPath": record.DiagnosticPath} {
-			if path != "" && !filepath.IsAbs(path) {
-				return fmt.Errorf("record %d %s must be absolute", index, name)
+		for _, field := range [...]struct{ name, path string }{
+			{"logPath", record.LogPath}, {"diagnosticPath", record.DiagnosticPath},
+		} {
+			if field.path != "" && !filepath.IsAbs(field.path) {
+				return fmt.Errorf("record %d %s must be absolute", index, field.name)
 			}
 		}
 	}
@@ -194,6 +196,10 @@ func ResourceEvidencePath(record Record) (string, error) {
 	}
 	base := strings.TrimSuffix(filepath.Clean(record.DiagnosticPath), diagnosticSuffix)
 	return base + "-resources.json", nil
+}
+
+func RecordKey(poolID, runnerName string) string {
+	return poolID + "\x00" + runnerName
 }
 
 func Sort(catalog *Catalog) {

@@ -1,10 +1,10 @@
 package jobindex
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,40 +39,15 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("v", 704)
-	recordCount := maximumJobState/len(padding) + 64
-	droppedRunners := make(map[string]Record, recordCount)
-	for index := range recordCount {
-		completed := now.Add(-time.Duration(recordCount-index) * time.Minute)
-		runner := fmt.Sprintf("runner-%07d", index)
-		record := Record{
-			PoolID: "org", RunnerName: runner,
-			JobID: fmt.Sprintf("job-%07d-%s", index, padding), ContainerID: fmt.Sprintf("container-%07d", index),
-			Result: "succeeded", JobStartedAt: completed.Add(-time.Minute),
-			LogPath:        filepath.Join(logDirectory, runner+".log"),
-			DiagnosticPath: filepath.Join(diagnosticDirectory, runner+"-diag.tar.gz"),
-			CompletedAt:    completed, FinalizedAt: completed, UpdatedAt: now,
-		}
-		catalog.Records = append(catalog.Records, record)
-		droppedRunners[runner] = record
-	}
-	open := Record{PoolID: "org", RunnerName: "runner-open", ContainerID: "container-open", Open: true, UpdatedAt: now}
-	active := Record{PoolID: "org", RunnerName: "runner-active", JobID: "job-active", JobStartedAt: now, UpdatedAt: now}
-	finalizedActive := Record{
-		PoolID: "org", RunnerName: "runner-finalized-active", JobID: "job-finalized-active",
-		JobStartedAt: now.Add(-2 * time.Minute), FinalizedAt: now.Add(-time.Minute), UpdatedAt: now,
-	}
-	catalog.Records = append(catalog.Records, open, active, finalizedActive)
-	Sort(&catalog)
-	if encoded, err := encodeCatalog(catalog); err != nil {
-		t.Fatal(err)
-	} else if len(encoded) <= maximumJobState {
-		t.Fatalf("fixture must exceed the save cap, got %d bytes", len(encoded))
-	}
-	if err := store.saveUnlocked(catalog); err != nil {
-		t.Fatal(err)
-	}
+	catalog := oversizedCatalog(now, 704, 64, func(record *Record, at time.Time) {
+		fillCompleted(record, at)
+		record.ContainerID = strings.Replace(record.RunnerName, "runner", "container", 1)
+		record.LogPath = filepath.Join(logDirectory, record.RunnerName+".log")
+		record.DiagnosticPath = filepath.Join(diagnosticDirectory, record.RunnerName+"-diag.tar.gz")
+	})
+	completed := slices.Clone(catalog.Records)
+	catalog.Records = append(catalog.Records, protectedRecords(now)...)
+	survivors := saveOversizedCatalog(t, store, catalog)
 
 	journal, err := LoadDropJournal(directory)
 	if err != nil {
@@ -82,18 +57,10 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 		t.Fatal("expected tier-2 drops in the journal")
 	}
 
-	reloaded, err := store.Load(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	survivors := make(map[string]struct{}, len(reloaded.Records))
-	for _, record := range reloaded.Records {
-		survivors[record.RunnerName] = struct{}{}
-	}
-	expectedDrops := make(map[string]Record, len(droppedRunners))
-	for runner, record := range droppedRunners {
-		if _, ok := survivors[runner]; !ok {
-			expectedDrops[runner] = record
+	expectedDrops := make(map[string]Record, len(completed))
+	for _, record := range completed {
+		if _, ok := survivors[record.RunnerName]; !ok {
+			expectedDrops[record.RunnerName] = record
 		}
 	}
 	if len(expectedDrops) == 0 {
@@ -129,7 +96,7 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 	}
 
 	referenced := make(map[string]struct{})
-	for _, record := range reloaded.Records {
+	for _, record := range survivors {
 		if record.LogPath != "" {
 			referenced[record.LogPath] = struct{}{}
 		}
@@ -154,23 +121,9 @@ func TestSaveDoesNotJournalTier1TombstoneDrops(t *testing.T) {
 	now := time.Unix(810, 0).UTC()
 	store.now = func() time.Time { return now }
 
-	catalog := Catalog{SchemaVersion: SchemaVersion}
-	padding := strings.Repeat("t", 512)
-	recordCount := maximumJobState/len(padding) + 64
-	for index := range recordCount {
-		tombstone := now.Add(-time.Duration(recordCount-index) * time.Minute)
-		catalog.Records = append(catalog.Records, Record{
-			PoolID: "org", RunnerName: fmt.Sprintf("runner-%07d", index),
-			JobID:     fmt.Sprintf("job-%07d-%s", index, padding),
-			UpdatedAt: now, TombstonedAt: &tombstone,
-		})
-	}
-	live := Record{PoolID: "org", RunnerName: "runner-live", JobID: "job-live", JobStartedAt: now, UpdatedAt: now}
-	catalog.Records = append(catalog.Records, live)
-	Sort(&catalog)
-	if err := store.saveUnlocked(catalog); err != nil {
-		t.Fatal(err)
-	}
+	catalog := oversizedCatalog(now, 512, 64, fillTombstone)
+	catalog.Records = append(catalog.Records, Record{PoolID: "org", RunnerName: "runner-live", JobID: "job-live", JobStartedAt: now, UpdatedAt: now})
+	saveOversizedCatalog(t, store, catalog)
 	journal, err := LoadDropJournal(directory)
 	if err != nil {
 		t.Fatal(err)
