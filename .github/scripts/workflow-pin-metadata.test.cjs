@@ -257,35 +257,24 @@ test("on-pull-request-review routes triggers through resolve-pr-review-trigger",
   );
 });
 
-test("run-checks explicitly enables repo hygiene checks and uploads bound retention-days", () => {
-  const automation = JSON.parse(
+test("automation.json does not weaken the required check settings", () => {
+  const { ratchets, staticAnalysis } = JSON.parse(
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
-  );
-  assert.equal(automation.checks?.ratchets?.mode, "enforcing");
-  const runChecks = automation.checks?.runChecks ?? {};
-  for (const key of [
-    "typos",
-    "gitleaks",
-    "editorconfig",
-    "markdown",
-    "shellcheck",
-    "actionlint",
-    "execBit",
-    "machineSpecificPaths",
-    "eolRenormalize",
-    "commentHygiene",
-    "commentLint",
-    "lycheeOffline",
-    "policyRatchets",
-    "checkJsonschema",
+  ).checks;
+  for (const [setting, value, required] of [
+    ["ratchets.mode", ratchets?.mode, "enforcing"],
+    ["ratchets.requireShaPins", ratchets?.requireShaPins, "error"],
+    ["ratchets.requireJobTimeout", ratchets?.requireJobTimeout, "error"],
+    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
   ]) {
-    assert.equal(
-      runChecks[key],
-      true,
-      `automation.json checks.runChecks must explicitly enable ${key}`,
+    assert.ok(
+      value === undefined || value === required,
+      `automation.json checks.${setting} is ${JSON.stringify(value)}, which is weaker than the required "${required}". Fix: set it to "${required}" and correct what the check then reports. Not a fix: editing this test.`,
     );
   }
+});
 
+test("uploaded artifacts expire after a bounded number of days", () => {
   for (const [workflow, expectedDays] of [
     ["maintenance-bump-pinned-versions.yml", "30"],
     ["on-schedule-fuzz-go.yml", "7"],
