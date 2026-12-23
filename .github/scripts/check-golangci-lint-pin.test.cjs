@@ -66,8 +66,15 @@ test("parseCiWorkflowPin reads consistent GOLANGCI_LINT_VERSION lines and reject
       parseCiWorkflowPin(
         "      GOLANGCI_LINT_VERSION: 9.98.0\n      GOLANGCI_LINT_VERSION: 9.99.0\n",
       ),
-    /Inconsistent GOLANGCI_LINT_VERSION/u,
+    /Inconsistent golangci-lint versions/u,
   );
+});
+
+test("parseCiWorkflowPin reads the version default of the install action", () => {
+  const action = (version) =>
+    `inputs:\n  version:\n    description: Exact version.\n    ${version}\n  sha256:\n    default: 9bb2\n`;
+  assert.equal(parseCiWorkflowPin(action("default: 9.99.0")), "9.99.0");
+  assert.throws(() => parseCiWorkflowPin(action("required: true")), /Could not find/u);
 });
 
 test("checkNoDuplicatePins rejects duplicate pins in any tracked file", () => {
@@ -139,7 +146,7 @@ test("verifyPin fails on a deliberately wrong pin", async () => {
                 repoRoot: dir,
                 ciWorkflowPath: workflowPath,
               }),
-            /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pr-run-checks-go\.yml pins 9\.99\.0/u,
+            /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pins 9\.99\.0/u,
           );
         },
       );
