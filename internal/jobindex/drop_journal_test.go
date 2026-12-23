@@ -114,6 +114,32 @@ func TestSaveRecordsEveryTier2DropInTheDropJournal(t *testing.T) {
 	}
 }
 
+func TestSaveSucceedsWhenTheDropJournalIsUnreadable(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	store := newFileStoreForTest(t, directory)
+	now := time.Unix(810, 0).UTC()
+	store.now = func() time.Time { return now }
+	journalPath := filepath.Join(directory, dropJournalFilename)
+	unreadable := []byte("{")
+	if err := os.WriteFile(journalPath, unreadable, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := oversizedCatalog(now, 704, 64, fillCompleted)
+	survivors := saveOversizedCatalog(t, store, catalog)
+	if len(survivors) >= len(catalog.Records) {
+		t.Fatal("fixture did not drop any completed records")
+	}
+	journal, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(journal, unreadable) {
+		t.Fatalf("journal = %d bytes, want the unreadable journal unchanged", len(journal))
+	}
+}
+
 func TestSaveDoesNotJournalTier1TombstoneDrops(t *testing.T) {
 	t.Parallel()
 	directory := t.TempDir()
