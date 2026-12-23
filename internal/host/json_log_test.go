@@ -27,7 +27,6 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) { return 0, errDiskFull }
 
-// partialWriter accepts half of each write into the real file, then fails.
 type partialWriter struct{ file *os.File }
 
 func (w partialWriter) Write(p []byte) (int, error) {

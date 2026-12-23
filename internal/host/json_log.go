@@ -208,10 +208,7 @@ func (s *JSONLogSink) flush() error {
 			s.size = s.flushedSize
 			return flushErr
 		}
-		// The file may end in a partial record. Abandon it so the next event
-		// rotates to a new file instead of being appended to that fragment.
-		s.writer = nil
-		return errors.Join(flushErr, s.closeFileLocked())
+		return errors.Join(flushErr, s.abandonTornFileLocked())
 	}
 	s.flushedSize = s.size
 	return nil
@@ -313,6 +310,11 @@ func (s *JSONLogSink) flushAndSyncLocked() error {
 		}
 	}
 	return err
+}
+
+func (s *JSONLogSink) abandonTornFileLocked() error {
+	s.writer = nil
+	return s.closeFileLocked()
 }
 
 func (s *JSONLogSink) closeFileLocked() error {
