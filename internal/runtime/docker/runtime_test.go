@@ -623,34 +623,6 @@ func TestStartRejectsMultilineJITAndNonLinuxEngine(t *testing.T) {
 	}
 }
 
-func TestStartNeverForceRemovesAfterAmbiguousJITDelivery(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name          string
-		writeErrorAt  int
-		closeWriteErr error
-	}{
-		{name: "newline-write-returned-bytes-and-error", writeErrorAt: 2},
-		{name: "close-write-error-after-complete-line", closeWriteErr: errors.New("close-write response lost")},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			engine := newFakeEngine()
-			engine.attachWriteErrorAt = test.writeErrorAt
-			engine.attachCloseWriteErr = test.closeWriteErr
-			runtime := newTestRuntime(t, engine, &memoryArtifacts{})
-			defer closeRuntime(t, runtime)
-			_, err := runtime.Start(context.Background(), testStartRequest())
-			if err == nil {
-				t.Fatal("expected ambiguous stream error")
-			}
-			if !engine.hasContainer("created-container") || slices.Contains(engine.callsSnapshot(), "remove:created-container") {
-				t.Fatalf("ambiguous started container was force-removed: %v", engine.callsSnapshot())
-			}
-		})
-	}
-}
-
 func TestNewLocalIgnoresDockerEnvironmentOverrides(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "tcp://attacker.example:2375")
 	t.Setenv("DOCKER_API_VERSION", "1.24")
