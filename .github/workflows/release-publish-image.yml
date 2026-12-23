@@ -81,7 +81,6 @@ jobs:
 
       - name: Test and scan exact source
         run: |
-          go test ./...
           go test -race ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
@@ -95,17 +94,19 @@ jobs:
         id: standards
         uses: melodic-software/ci-workflows/.github/actions/download-standards@main
 
-      - name: Resolve the standards zizmor config
+      - name: Resolve the zizmor config
         id: zizmor-config
-        env:
-          STANDARDS_CHECKOUT: ${{ steps.standards.outputs.path }}
-        run: bash .github/scripts/release-resolve-zizmor-config.sh
+        uses: melodic-software/ci-workflows/.github/actions/resolve-zizmor-config@main
+        with:
+          repository: ${{ github.repository }}
+          token: ${{ github.token }}
+          standards-checkout: ${{ steps.standards.outputs.path }}
 
       - name: Audit workflow security
         uses: melodic-software/ci-workflows/.github/actions/zizmor@main
         with:
           paths: .
-          options-json: ${{ format('{{"config":{0},"persona":"pedantic","degraded-fails":true}}', toJSON(steps.zizmor-config.outputs.file)) }}
+          options-json: ${{ format('{{"config":{0},"persona":"pedantic","degraded-fails":true}}', toJSON(steps.zizmor-config.outputs.config)) }}
 
       - name: Build exact worker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

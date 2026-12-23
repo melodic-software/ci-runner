@@ -27,6 +27,7 @@ const ownedCallers = {
   "release-publish-image.yml": [
     ".github/actions/actionlint",
     ".github/actions/download-standards",
+    ".github/actions/resolve-zizmor-config",
     ".github/actions/zizmor",
   ],
 };

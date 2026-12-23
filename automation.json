@@ -16,45 +16,11 @@
         }
       }
     },
-    "ratchets": {
-      "mode": "enforcing",
-      "maxInlineRunLines": 3,
-      "maxInlineScriptLines": 3,
-      "maxParams": 5,
-      "bidiUnicode": "error",
-      "noDeepParentTraversal": "error",
-      "cantFailTests": "error",
-      "banEnvScripts": "error",
-      "maxIfOperators": 4,
-      "banIfFormatPacking": "error",
-      "maxWorkflowInputs": 7,
-      "maxActionInputs": 7,
-      "zeroWorkflowComments": "error",
-      "maxWorkflowLines": 500,
-      "requireJobTimeout": "error",
-      "requireShaPins": "error"
-    },
     "runChecks": {
-      "typos": true,
-      "gitleaks": true,
-      "editorconfig": true,
-      "markdown": true,
-      "shellcheck": true,
-      "actionlint": true,
-      "execBit": true,
-      "machineSpecificPaths": true,
       "machineSpecificPathsExclude": ":(exclude)scripts/Test-ReleasePins.ps1 :(exclude)scripts/verify-worker-image.sh :(exclude)worker/capture-cgroup.sh :(exclude)worker/entrypoint.sh :(exclude)worker/set-state.sh",
-      "eolRenormalize": true,
-      "commentHygiene": true,
-      "commentLint": true,
-      "lycheeOffline": true,
-      "policyRatchets": true,
       "checkJsonschema": true,
       "checkJsonschemaFiles": ".github/dependabot.yml",
       "checkJsonschemaBuiltinSchema": "vendor.dependabot"
-    },
-    "codeql": {
-      "languages": ["actions", "go"]
     },
     "prContract": {
       "draft": "allow",

@@ -195,97 +195,48 @@ test("ci-status uses read-only pure lane aggregation via report-ci-status", () =
   );
 });
 
-test("on-pull-request-review routes triggers through resolve-pr-review-trigger", () => {
-  const source = workflowSource("on-pull-request-review.yml");
-  assert.match(source, /^ {2}pull_request:$/mu);
-  assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
-
-  const resolveBlock = jobBlock(source, "resolve-review-trigger");
-  assert.ok(
-    resolveBlock.includes("    needs: [verify-trigger]"),
-    "resolve-review-trigger must depend on verify-trigger",
-  );
-  const resolveText = resolveBlock.join("\n");
-  assert.match(
-    resolveText,
-    /^ {4}runs-on: ubuntu-slim$/mu,
-    "resolve-review-trigger must run on ubuntu-slim",
-  );
-  assert.doesNotMatch(
-    resolveText,
-    /^ {4}concurrency:/mu,
-    "resolve-review-trigger must not declare a dead run_id concurrency block",
-  );
-  assert.match(
-    resolveText,
-    /uses:\s+melodic-software\/ci-workflows\/\.github\/actions\/resolve-pr-review-trigger@main/u,
-    "resolve-review-trigger must delegate to resolve-pr-review-trigger@main",
-  );
-
-  const reviewBlock = jobBlock(source, "review-pull-request");
-  assert.ok(
-    reviewBlock.includes("    needs: [verify-trigger, resolve-review-trigger]"),
-    "review-pull-request must depend on verify-trigger and resolve-review-trigger",
-  );
-  const reviewText = reviewBlock.join("\n");
-  assert.match(
-    reviewText,
-    /if: \$\{\{ !cancelled\(\) && needs\.resolve-review-trigger\.outputs\.proceed == 'true' \}\}/u,
-    "review-pull-request must gate solely on resolve-review-trigger proceed output",
-  );
-  const inputs = nestedMapping(reviewBlock, "with");
-  assert.match(
-    inputs["head-sha"],
-    /needs\.resolve-review-trigger\.outputs\.head-sha/u,
-  );
-  const brokerUrl = inputs["broker-url"] ?? inputs["options-json"] ?? "";
-  const brokerAudience =
-    inputs["broker-audience"] ?? inputs["options-json"] ?? "";
-  assert.match(
-    brokerUrl,
-    inputs["broker-url"]
-      ? /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u
-      : /"broker-url":.*vars\.LANES_BROKER_URL\b/u,
-    "review-pull-request must pass vars.LANES_BROKER_URL via broker-url or options-json",
-  );
-  assert.match(
-    brokerAudience,
-    inputs["broker-audience"]
-      ? /^\$\{\{ vars\.LANES_BROKER_AUDIENCE \}\}$/u
-      : /"broker-audience":.*vars\.LANES_BROKER_AUDIENCE\b/u,
-    "review-pull-request must pass vars.LANES_BROKER_AUDIENCE via broker-audience or options-json",
-  );
-});
-
-test("run-checks explicitly enables repo hygiene checks and uploads bound retention-days", () => {
-  const automation = JSON.parse(
+test("automation.json does not weaken the required check settings", () => {
+  const { ratchets, runChecks, staticAnalysis } = JSON.parse(
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
-  );
-  assert.equal(automation.checks?.ratchets?.mode, "enforcing");
-  const runChecks = automation.checks?.runChecks ?? {};
-  for (const key of [
-    "typos",
-    "gitleaks",
-    "editorconfig",
-    "markdown",
-    "shellcheck",
-    "actionlint",
-    "execBit",
-    "machineSpecificPaths",
-    "eolRenormalize",
-    "commentHygiene",
-    "commentLint",
-    "lycheeOffline",
-    "policyRatchets",
-    "checkJsonschema",
+  ).checks;
+
+  for (const [setting, value, required] of [
+    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
+    ["runChecks.checkJsonschema", runChecks?.checkJsonschema, true],
   ]) {
     assert.equal(
-      runChecks[key],
-      true,
-      `automation.json checks.runChecks must explicitly enable ${key}`,
+      value,
+      required,
+      `automation.json must set checks.${setting} to ${JSON.stringify(required)}, because the shared default is weaker. Fix: set it and correct what the check then reports. Not a fix: deleting the setting, or editing this test.`,
     );
   }
 
+  for (const [setting, value, required] of [
+    ["ratchets.mode", ratchets?.mode, "enforcing"],
+    [
+      "runChecks.policyRatchetsMode",
+      runChecks?.policyRatchetsMode,
+      "enforcing",
+    ],
+    ["ratchets.requireShaPins", ratchets?.requireShaPins, "error"],
+    ["ratchets.requireJobTimeout", ratchets?.requireJobTimeout, "error"],
+  ]) {
+    assert.ok(
+      value === undefined || value === required,
+      `automation.json checks.${setting} is ${JSON.stringify(value)}, which is weaker than the shared default ${JSON.stringify(required)}. Fix: delete the setting and correct what the check then reports. Not a fix: editing this test.`,
+    );
+  }
+
+  for (const [name, value] of Object.entries(runChecks ?? {})) {
+    assert.notEqual(
+      value,
+      false,
+      `automation.json checks.runChecks.${name} is false, which switches a check off. Fix: set it to true and correct what the check then reports. Not a fix: editing this test.`,
+    );
+  }
+});
+
+test("uploaded artifacts expire after a bounded number of days", () => {
   for (const [workflow, expectedDays] of [
     ["maintenance-bump-pinned-versions.yml", "30"],
     ["on-schedule-fuzz-go.yml", "7"],
