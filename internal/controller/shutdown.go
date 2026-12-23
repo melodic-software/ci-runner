@@ -102,10 +102,5 @@ func shutdownDrained(observed model.ObservedState, targets []config.Target) bool
 			return false
 		}
 	}
-	for _, worker := range observed.Workers {
-		if worker.Active() {
-			return false
-		}
-	}
-	return true
+	return !hasActiveWorkers(observed.Workers)
 }

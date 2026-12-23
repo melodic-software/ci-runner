@@ -203,7 +203,7 @@ func BuildPlan(input PlanInput) Plan {
 	switch input.Desired.Mode {
 	case model.ModeDisabled:
 		outstanding := applyOutstandingAssignments(&plan, input, workersByPool, targetIDs, activeWorkers)
-		if hasActiveWorkers(input.Workers) || outstanding || len(plan.Start) > 0 {
+		if activeWorkers > 0 || outstanding {
 			plan.Phase = model.PhaseDraining
 			plan.quiesce(model.QuiesceReasonOperatorDisabled)
 		} else {
@@ -220,7 +220,7 @@ func BuildPlan(input PlanInput) Plan {
 		}
 		plan.StopDesktop = input.Desktop.DesktopRunning || input.Desktop.EngineReachable
 		plan.ShutdownWSL = input.Desktop.RunningWSLCount > 0
-		if plan.StopDesktop || plan.ShutdownWSL || hasActiveWorkers(input.Workers) {
+		if plan.StopDesktop || plan.ShutdownWSL || activeWorkers > 0 {
 			plan.Phase = model.PhaseDraining
 			plan.quiesce(model.QuiesceReasonGamingHostTeardown)
 		} else {
@@ -280,15 +280,8 @@ func BuildPlan(input PlanInput) Plan {
 	nonbusyByPool := make(map[string]int, len(targets))
 	countedNonbusy := make(map[string]int, len(targets))
 	for _, target := range targets {
-		for _, worker := range workersByPool[target.ID] {
-			switch worker.State {
-			case model.WorkerBusy:
-				plan.DesiredWorkers[target.ID]++
-				busyByPool[target.ID]++
-			case model.WorkerStarting, model.WorkerIdle:
-				nonbusyByPool[target.ID]++
-			}
-		}
+		busyByPool[target.ID], nonbusyByPool[target.ID] = countWorkers(workersByPool[target.ID])
+		plan.DesiredWorkers[target.ID] = busyByPool[target.ID]
 	}
 
 	ready := make(map[string]bool, len(targets))
@@ -568,12 +561,7 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 		if _, ok := known[pool.TargetID]; !ok || !pool.Ready || pool.TotalAssignedJobs <= 0 {
 			continue
 		}
-		busy := 0
-		for _, worker := range workersByPool[pool.TargetID] {
-			if worker.State == model.WorkerBusy {
-				busy++
-			}
-		}
+		busy, _ := countWorkers(workersByPool[pool.TargetID])
 		if uncovered := pool.TotalAssignedJobs - busy; uncovered > 0 {
 			reservations[pool.TargetID] = uncovered
 			outstanding = true
@@ -584,22 +572,12 @@ func applyOutstandingAssignments(plan *Plan, input PlanInput, workersByPool map[
 	remaining := max(hostWorkerLimit(input)-activeWorkers, 0)
 	gate := evaluateMemoryBasis(input)
 	memoryRemaining := gate.remaining
-	memoryObservationValid := gate.budget > 0 ||
-		(input.Resources.TotalMemoryBytes > 0 &&
-			input.Resources.AvailableMemoryBytes <= input.Resources.TotalMemoryBytes)
+	memoryObservationValid := gate.budget > 0 || validMemoryObservation(input.Resources)
 	targets := sortedTargetsByPriority(input.Config.GitHub.Targets)
 	for _, target := range targets {
 		pool := poolByID[target.ID]
 		uncovered := reservations[target.ID]
-		busy, nonbusy := 0, 0
-		for _, worker := range workersByPool[target.ID] {
-			switch worker.State {
-			case model.WorkerBusy:
-				busy++
-			case model.WorkerStarting, model.WorkerIdle:
-				nonbusy++
-			}
-		}
+		busy, nonbusy := countWorkers(workersByPool[target.ID])
 		serviceLimit := min(pool.DrainServiceCapacity, target.MaxCapacity)
 		serviceable := min(uncovered, max(0, serviceLimit-busy))
 		workerMemory := target.EffectiveWorker(input.Config.Resources.Worker).Memory
@@ -641,17 +619,8 @@ func appendSafeRemovals(plan *Plan, workersByPool map[string][]model.Worker, kno
 		if _, ok := known[poolID]; !ok {
 			continue
 		}
-		keep := 0
-		if desired != nil {
-			keep = desired[poolID]
-		}
-		activeNonBusy := 0
-		for _, worker := range workers {
-			if worker.State == model.WorkerStarting || worker.State == model.WorkerIdle {
-				activeNonBusy++
-			}
-		}
-		removeCount := activeNonBusy - keep
+		_, nonbusy := countWorkers(workers)
+		removeCount := nonbusy - desired[poolID]
 		for _, worker := range workers {
 			if worker.State == model.WorkerExited || worker.State == model.WorkerUnregistered {
 				plan.Remove = append(plan.Remove, worker)
@@ -689,6 +658,18 @@ func hasRetainedWorker(workers, removals []model.Worker) bool {
 	return false
 }
 
+func countWorkers(workers []model.Worker) (busy, nonbusy int) {
+	for _, worker := range workers {
+		switch worker.State {
+		case model.WorkerBusy:
+			busy++
+		case model.WorkerStarting, model.WorkerIdle:
+			nonbusy++
+		}
+	}
+	return busy, nonbusy
+}
+
 func hasActiveWorkers(workers []model.Worker) bool {
 	for _, worker := range workers {
 		if worker.Active() {
@@ -700,7 +681,7 @@ func hasActiveWorkers(workers []model.Worker) bool {
 
 func evaluateResourceGate(previous model.ResourceGateState, snapshot model.ResourceSnapshot, policy config.Resources, now time.Time) (model.ResourceGateState, bool, string) {
 	state := previous
-	if snapshot.TotalMemoryBytes == 0 || snapshot.AvailableMemoryBytes > snapshot.TotalMemoryBytes || math.IsNaN(snapshot.CPUUtilizationPercent) || math.IsInf(snapshot.CPUUtilizationPercent, 0) || snapshot.CPUUtilizationPercent < 0 || snapshot.CPUUtilizationPercent > 100 {
+	if !validMemoryObservation(snapshot) || math.IsNaN(snapshot.CPUUtilizationPercent) || math.IsInf(snapshot.CPUUtilizationPercent, 0) || snapshot.CPUUtilizationPercent < 0 || snapshot.CPUUtilizationPercent > 100 {
 		state.Blocked = true
 		state.Reason = model.ResourceGateReasonInvalidObservation
 		state.HighCPUSince = nil
@@ -802,16 +783,16 @@ func activeWorkerReservations(cfg config.Config, workers []model.Worker) uint64 
 	return total
 }
 
+func validMemoryObservation(snapshot model.ResourceSnapshot) bool {
+	return snapshot.TotalMemoryBytes > 0 && snapshot.AvailableMemoryBytes <= snapshot.TotalMemoryBytes
+}
+
 func hostMemoryAtFloor(snapshot model.ResourceSnapshot, policy config.Resources) bool {
-	if snapshot.TotalMemoryBytes == 0 || snapshot.AvailableMemoryBytes > snapshot.TotalMemoryBytes {
-		return false
-	}
-	reserved := uint64(math.Ceil(float64(snapshot.TotalMemoryBytes) * policy.MinimumAvailableMemoryPct / 100))
-	return snapshot.AvailableMemoryBytes <= reserved
+	return validMemoryObservation(snapshot) && availableMemoryHeadroom(snapshot, policy) == 0
 }
 
 func availableMemoryHeadroom(snapshot model.ResourceSnapshot, policy config.Resources) uint64 {
-	if snapshot.TotalMemoryBytes == 0 || snapshot.AvailableMemoryBytes > snapshot.TotalMemoryBytes {
+	if !validMemoryObservation(snapshot) {
 		return 0
 	}
 	reserved := uint64(math.Ceil(float64(snapshot.TotalMemoryBytes) * policy.MinimumAvailableMemoryPct / 100))

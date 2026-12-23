@@ -36,15 +36,17 @@ type GamingManager struct {
 	DesktopProbeTimeout time.Duration
 }
 
-func (m GamingManager) probe(ctx context.Context) (context.Context, context.CancelFunc) {
-	return budgeted(ctx, m.ProbeTimeout)
+func (m GamingManager) desktopBudget() time.Duration {
+	if m.DesktopProbeTimeout > 0 {
+		return m.DesktopProbeTimeout
+	}
+	return m.ProbeTimeout
 }
 
-func (m GamingManager) desktopProbe(ctx context.Context) (context.Context, context.CancelFunc) {
-	if m.DesktopProbeTimeout > 0 {
-		return budgeted(ctx, m.DesktopProbeTimeout)
-	}
-	return m.probe(ctx)
+func probeWithin[T any](ctx context.Context, budget time.Duration, probe func(context.Context) (T, error)) (T, error) {
+	probeContext, cancel := budgeted(ctx, budget)
+	defer cancel()
+	return probe(probeContext)
 }
 
 func budgeted(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
@@ -57,9 +59,7 @@ func budgeted(ctx context.Context, budget time.Duration) (context.Context, conte
 func (m GamingManager) Inventory(ctx context.Context) GamingInventory {
 	var inventory GamingInventory
 
-	statusContext, cancelStatus := m.desktopProbe(ctx)
-	status, err := m.Desktop.Status(statusContext)
-	cancelStatus()
+	status, err := probeWithin(ctx, m.desktopBudget(), m.Desktop.Status)
 	if err != nil {
 		inventory.DesktopStatus = DesktopStatusUnknown
 		inventory.Problems = append(inventory.Problems, fmt.Sprintf("Docker Desktop status: %v", err))
@@ -67,18 +67,14 @@ func (m GamingManager) Inventory(ctx context.Context) GamingInventory {
 		inventory.DesktopStatus = status
 	}
 
-	engineContext, cancelEngine := m.probe(ctx)
-	reachable, err := m.Docker.EngineReachable(engineContext)
-	cancelEngine()
+	reachable, err := probeWithin(ctx, m.ProbeTimeout, m.Docker.EngineReachable)
 	if err != nil {
 		inventory.Problems = append(inventory.Problems, fmt.Sprintf("Docker engine status: %v", err))
 	} else {
 		inventory.DockerReachable = reachable
 	}
 	if reachable {
-		containerContext, cancelContainers := m.probe(ctx)
-		containers, containerErr := m.Docker.Containers(containerContext)
-		cancelContainers()
+		containers, containerErr := probeWithin(ctx, m.ProbeTimeout, m.Docker.Containers)
 		if containerErr != nil {
 			inventory.Problems = append(inventory.Problems, fmt.Sprintf("Docker container inventory: %v", containerErr))
 		} else {
@@ -92,9 +88,7 @@ func (m GamingManager) Inventory(ctx context.Context) GamingInventory {
 		}
 	}
 
-	wslContext, cancelWSL := m.probe(ctx)
-	distributions, err := m.WSL.Running(wslContext)
-	cancelWSL()
+	distributions, err := probeWithin(ctx, m.ProbeTimeout, m.WSL.Running)
 	if err != nil {
 		inventory.Problems = append(inventory.Problems, fmt.Sprintf("WSL inventory: %v", err))
 	} else {
@@ -119,9 +113,7 @@ func (m GamingManager) Verify(ctx context.Context) (GamingVerification, error) {
 	var verification GamingVerification
 	var failures []error
 
-	statusContext, cancelStatus := m.desktopProbe(ctx)
-	status, err := m.Desktop.Status(statusContext)
-	cancelStatus()
+	status, err := probeWithin(ctx, m.desktopBudget(), m.Desktop.Status)
 	if err != nil {
 		verification.DesktopUnverified = true
 		failures = append(failures, fmt.Errorf("query Docker Desktop status: %w", err))
@@ -132,9 +124,7 @@ func (m GamingManager) Verify(ctx context.Context) (GamingVerification, error) {
 		}
 	}
 
-	engineContext, cancelEngine := m.probe(ctx)
-	reachable, err := m.Docker.EngineReachable(engineContext)
-	cancelEngine()
+	reachable, err := probeWithin(ctx, m.ProbeTimeout, m.Docker.EngineReachable)
 	if err != nil {
 		verification.DockerUnverified = true
 		failures = append(failures, fmt.Errorf("query Docker engine status: %w", err))
@@ -145,9 +135,7 @@ func (m GamingManager) Verify(ctx context.Context) (GamingVerification, error) {
 		}
 	}
 
-	wslContext, cancelWSL := m.probe(ctx)
-	distributions, err := m.WSL.Running(wslContext)
-	cancelWSL()
+	distributions, err := probeWithin(ctx, m.ProbeTimeout, m.WSL.Running)
 	if err != nil {
 		verification.WSLUnverified = true
 		failures = append(failures, fmt.Errorf("WSL inventory: %w", err))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/clock"
 	"github.com/melodic-software/ci-runner/internal/model"
 )
 
@@ -44,9 +45,9 @@ func (a ControllerDesktopAdapter) Start(ctx context.Context, timeout time.Durati
 	if err := a.Desktop.Start(operation); err != nil {
 		return fmt.Errorf("start Docker Desktop: %w", err)
 	}
-	return poll(operation, a.interval(), func(ctx context.Context) (bool, error) {
+	return poll(operation, a.interval(), func(ctx context.Context) bool {
 		status, reachable, ok := a.probe(ctx)
-		return ok && status == DesktopStatusRunning && reachable, nil
+		return ok && status == DesktopStatusRunning && reachable
 	}, "Docker Desktop did not become ready")
 }
 
@@ -59,9 +60,9 @@ func (a ControllerDesktopAdapter) Stop(ctx context.Context, timeout time.Duratio
 	if err := a.Desktop.Stop(operation); err != nil {
 		return fmt.Errorf("stop Docker Desktop: %w", err)
 	}
-	return poll(operation, a.interval(), func(ctx context.Context) (bool, error) {
+	return poll(operation, a.interval(), func(ctx context.Context) bool {
 		status, reachable, ok := a.probe(ctx)
-		return ok && status == DesktopStatusStopped && !reachable, nil
+		return ok && status == DesktopStatusStopped && !reachable
 	}, "Docker Desktop did not stop cleanly")
 }
 
@@ -91,23 +92,11 @@ func (a ControllerDesktopAdapter) interval() time.Duration {
 	return time.Second
 }
 
-func poll(ctx context.Context, interval time.Duration, predicate func(context.Context) (bool, error), timeoutMessage string) error {
-	for {
-		ready, err := predicate(ctx)
-		if err != nil {
-			return err
-		}
-		if ready {
-			return nil
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return fmt.Errorf("%s: %w", timeoutMessage, ctx.Err())
-		case <-timer.C:
+func poll(ctx context.Context, interval time.Duration, predicate func(context.Context) bool, timeoutMessage string) error {
+	for !predicate(ctx) {
+		if err := clock.Sleep(ctx, interval); err != nil {
+			return fmt.Errorf("%s: %w", timeoutMessage, err)
 		}
 	}
+	return nil
 }

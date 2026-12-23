@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/melodic-software/ci-runner/internal/clock"
 )
 
 const defaultCPUSampleInterval = 250 * time.Millisecond
@@ -31,14 +33,8 @@ func (s *cpuDeltaSampler) sample(ctx context.Context, read func() (systemTimes, 
 	if interval <= 0 {
 		interval = defaultCPUSampleInterval
 	}
-	timer := time.NewTimer(interval)
-	select {
-	case <-ctx.Done():
-		if !timer.Stop() {
-			<-timer.C
-		}
-		return 0, ctx.Err()
-	case <-timer.C:
+	if err := clock.Sleep(ctx, interval); err != nil {
+		return 0, err
 	}
 	second, err := read()
 	if err != nil {

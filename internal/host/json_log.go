@@ -126,17 +126,12 @@ func (s *JSONLogSink) Write(ctx context.Context, event controller.LogEvent) erro
 	request := structuredLogWriteRequest{event: event, result: make(chan error, 1)}
 
 	for {
-		s.lifecycle.RLock()
-		if s.closed {
-			s.lifecycle.RUnlock()
-			return errors.New("controller log sink is closed")
+		accepted, err := s.tryEnqueue(request)
+		if err != nil {
+			return err
 		}
-		select {
-		case s.requests <- request:
-			s.lifecycle.RUnlock()
-			goto accepted
-		default:
-			s.lifecycle.RUnlock()
+		if accepted {
+			break
 		}
 		select {
 		case <-writeContext.Done():
@@ -146,13 +141,26 @@ func (s *JSONLogSink) Write(ctx context.Context, event controller.LogEvent) erro
 		}
 	}
 
-accepted:
 	select {
 	case err := <-request.result:
 		return err
 	case <-writeContext.Done():
 		s.writeTimeouts.Add(1)
 		return fmt.Errorf("write controller log event: %w", writeContext.Err())
+	}
+}
+
+func (s *JSONLogSink) tryEnqueue(request structuredLogWriteRequest) (accepted bool, err error) {
+	s.lifecycle.RLock()
+	defer s.lifecycle.RUnlock()
+	if s.closed {
+		return false, errors.New("controller log sink is closed")
+	}
+	select {
+	case s.requests <- request:
+		return true, nil
+	default:
+		return false, nil
 	}
 }
 
@@ -278,11 +286,7 @@ func (s *JSONLogSink) flushAndSyncLocked() error {
 		}
 	}
 	if s.file != nil {
-		syncFn := s.syncFile
-		if syncFn == nil {
-			syncFn = (*os.File).Sync
-		}
-		if syncErr := syncFn(s.file); syncErr != nil {
+		if syncErr := s.syncFile(s.file); syncErr != nil {
 			err = errors.Join(err, fmt.Errorf("sync controller log: %w", syncErr))
 		}
 	}
@@ -302,13 +306,8 @@ func (s *JSONLogSink) closeFileLocked() error {
 }
 
 func (s *JSONLogSink) rotateLocked(now time.Time) error {
-	if s.file != nil {
-		err := errors.Join(s.flushAndSyncLocked(), s.file.Close())
-		s.file = nil
-		s.writer = nil
-		if err != nil {
-			return fmt.Errorf("close rotated controller log: %w", err)
-		}
+	if err := s.closeFileLocked(); err != nil {
+		return fmt.Errorf("close rotated controller log: %w", err)
 	}
 	base := "controller-" + now.UTC().Format("20060102T150405.000000000Z")
 	var file *os.File
