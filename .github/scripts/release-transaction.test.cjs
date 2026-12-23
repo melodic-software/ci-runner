@@ -456,3 +456,21 @@ test("API errors report method, path, status, message, and diagnostic headers wi
   assert.doesNotMatch(error.message, /retry-after|secret-token/);
   assert(error.message.length < 800);
 });
+
+test("a long invalid release tag is rejected at once", {
+  timeout: 2_000,
+}, async () => {
+  const input = { ...releaseInput(), tag: `v0.0.0-0.${"--.".repeat(24)}!` };
+  const started = process.cpuUsage();
+
+  await assert.rejects(
+    reconcileRelease(input, {}),
+    /release tag is not strict supported SemVer/u,
+  );
+
+  const { user } = process.cpuUsage(started);
+  assert.ok(
+    user < 500_000,
+    `rejecting the tag took ${String(user / 1000)} ms of CPU time. RELEASE_PATTERN can read one identifier in two ways; give each character one place in the pattern.`,
+  );
+});
