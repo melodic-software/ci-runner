@@ -297,24 +297,33 @@ func (s Store) LoadPrivateKey(path string) (*rsa.PrivateKey, ImportResult, error
 	if !ok {
 		return nil, ImportResult{}, errors.New("protected key is not RSA")
 	}
+	fingerprint, err := verifyStoredKey(key, value)
+	if err != nil {
+		clearRSAPrivateKey(key)
+		return nil, ImportResult{}, err
+	}
+	return key, ImportResult{Path: path, Fingerprint: fingerprint, ImportedAt: value.ImportedAt}, nil
+}
+
+func verifyStoredKey(key *rsa.PrivateKey, value envelope) (string, error) {
 	if err := key.Validate(); err != nil {
-		return nil, ImportResult{}, fmt.Errorf("validate protected RSA key: %w", err)
+		return "", fmt.Errorf("validate protected RSA key: %w", err)
 	}
 	fingerprint, err := publicKeyFingerprint(&key.PublicKey)
 	if err != nil {
-		return nil, ImportResult{}, err
+		return "", err
 	}
 	recordedFingerprint := fingerprint
 	if value.SchemaVersion == legacySecretSchemaVersion {
 		recordedFingerprint, err = legacyPublicKeyFingerprint(&key.PublicKey)
 		if err != nil {
-			return nil, ImportResult{}, err
+			return "", err
 		}
 	}
 	if recordedFingerprint != value.Fingerprint {
-		return nil, ImportResult{}, errors.New("protected-secret fingerprint mismatch")
+		return "", errors.New("protected-secret fingerprint mismatch")
 	}
-	return key, ImportResult{Path: path, Fingerprint: fingerprint, ImportedAt: value.ImportedAt}, nil
+	return fingerprint, nil
 }
 
 func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
@@ -322,6 +331,7 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 	if block == nil {
 		return nil, errors.New("private key must be PEM encoded")
 	}
+	defer zero(block.Bytes)
 	if len(bytes.TrimSpace(rest)) != 0 {
 		return nil, errors.New("private key file contains trailing data")
 	}
@@ -352,9 +362,11 @@ func parseRSAPrivateKey(value []byte) (*rsa.PrivateKey, error) {
 		return nil, fmt.Errorf("parse RSA private key: %w", err)
 	}
 	if err := key.Validate(); err != nil {
+		clearRSAPrivateKey(key)
 		return nil, fmt.Errorf("validate RSA private key: %w", err)
 	}
 	if key.N.BitLen() < 2048 {
+		clearRSAPrivateKey(key)
 		return nil, fmt.Errorf("RSA private key is %d bits; at least 2048 bits are required", key.N.BitLen())
 	}
 	return key, nil
