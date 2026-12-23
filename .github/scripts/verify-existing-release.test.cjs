@@ -112,6 +112,13 @@ exit 0`,
   return { ...result, outputs };
 }
 
+function assertAmbiguousLookupFails(mode) {
+  const result = run(mode);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unable to distinguish an absent release/);
+  assert.equal(result.outputs, "");
+}
+
 test("reports an absent release only for an explicit HTTP 404 status line", () => {
   const result = run("absent");
   assert.equal(result.status, 0, result.stderr);
@@ -119,24 +126,15 @@ test("reports an absent release only for an explicit HTTP 404 status line", () =
 });
 
 test("does not trust a human-readable 404 diagnostic", () => {
-  const result = run("body404");
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Unable to distinguish an absent release/);
-  assert.equal(result.outputs, "");
+  assertAmbiguousLookupFails("body404");
 });
 
 test("classifies only the first HTTP status line", () => {
-  const result = run("spoofed404");
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Unable to distinguish an absent release/);
-  assert.equal(result.outputs, "");
+  assertAmbiguousLookupFails("spoofed404");
 });
 
 test("fails closed when the release lookup fails ambiguously", () => {
-  const result = run("failure");
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Unable to distinguish an absent release/);
-  assert.equal(result.outputs, "");
+  assertAmbiguousLookupFails("failure");
 });
 
 test("verifies exact existing evidence and returns its worker digest", () => {
