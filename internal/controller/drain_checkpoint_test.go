@@ -75,14 +75,16 @@ type drainTransition struct {
 	prior, offered, assigned, want int
 }
 
+var drainTransitions = []drainTransition{
+	{"first positive", 0, 1, 1, 1},
+	{"shrink", 3, 1, 2, 1},
+	{"zero with work", 3, 0, 2, 3},
+	{"empty zero", 3, 0, 0, 0},
+}
+
 func TestDrainLimitAcrossInterruptedSave(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []drainTransition{
-		{"first positive", 0, 1, 1, 1},
-		{"shrink", 3, 1, 2, 1},
-		{"zero with work", 3, 0, 2, 3},
-		{"empty zero", 3, 0, 0, 0},
-	} {
+	for _, tc := range drainTransitions {
 		for _, permanent := range []bool{false, true} {
 			for _, replace := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/permanent_%t/replaced_%t", tc.name, permanent, replace), func(t *testing.T) {
@@ -171,7 +173,7 @@ func (tc drainTransition) checkRestart(t *testing.T, store *interruptedObservati
 		first.Observed.Pools[0].MaxCapacity != tc.offered || !first.Observed.Pools[0].CapacityAcknowledged {
 		t.Fatalf("err=%v first=%+v", err, first.Observed.Pools)
 	}
-	if logs.hasCode("observed-save-recovered") == store.permanent {
+	if logs.contains("observed-save-recovered") == store.permanent {
 		t.Fatalf("incorrect recovery event for permanent=%t", store.permanent)
 	}
 	saved, loadErr := h.store.LoadObserved(t.Context())
@@ -228,16 +230,8 @@ func TestDrainLimitCheckpointErrorWithSpareSlot(t *testing.T) {
 						t.Fatalf("step %d: starts=%v pools=%+v workers=%+v", step, starts, result.Observed.Pools, h.runtime.snapshot())
 					}
 				}
-				var org, review []int
-				for _, call := range h.scaleSets.SnapshotCalls() {
-					if call.Operation == "statistics" {
-						if call.ScaleSetID == 1 {
-							org = append(org, call.MaxCapacity)
-						} else {
-							review = append(review, call.MaxCapacity)
-						}
-					}
-				}
+				calls := h.scaleSets.SnapshotCalls()
+				org, review := offeredCapacities(calls, 1), offeredCapacities(calls, 2)
 				if fmt.Sprint(org) != "[1 1 1]" || fmt.Sprint(review) != "[1 1 1]" {
 					t.Fatalf("offered org=%v review=%v", org, review)
 				}
@@ -275,9 +269,11 @@ func TestDrainLimitUnconfirmedOffer(t *testing.T) {
 		{"shrink reply lost", 3, 3, true, &scaleset.Error{Kind: scaleset.ErrorTransport}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := prepareDrainOffer(t, tc.prior, tc.drain, 1, tc.acknowledged)
+			var h *harness
 			if tc.drain > 0 {
 				h = liveDrainOffer(t, tc.prior, 1)
+			} else {
+				h = prepareDrainOffer(t, tc.prior, tc.drain, 1, tc.acknowledged)
 			}
 			h.controller.backoff.MaxAttempts = 1
 			h.scaleSets.Errors["statistics:1"] = tc.fault
@@ -285,12 +281,7 @@ func TestDrainLimitUnconfirmedOffer(t *testing.T) {
 			if !errors.Is(err, tc.fault) || len(result.Observed.Pools) != 1 || result.Observed.Pools[0].CapacityAcknowledged {
 				t.Fatalf("err=%v pools=%+v", err, result.Observed.Pools)
 			}
-			var offered []int
-			for _, call := range h.scaleSets.SnapshotCalls() {
-				if call.Operation == "statistics" {
-					offered = append(offered, call.MaxCapacity)
-				}
-			}
+			offered := offeredCapacities(h.scaleSets.SnapshotCalls(), 1)
 			if fmt.Sprint(offered) != "[1]" {
 				t.Fatalf("offered=%v", offered)
 			}

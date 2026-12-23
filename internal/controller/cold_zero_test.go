@@ -68,12 +68,7 @@ func TestColdZeroRequiresTwoFreshPolls(t *testing.T) {
 							}
 						}
 					}
-					var polls []int
-					for _, call := range h.scaleSets.SnapshotCalls()[offset:] {
-						if call.Operation == "statistics" {
-							polls = append(polls, call.MaxCapacity)
-						}
-					}
+					polls := offeredCapacities(h.scaleSets.SnapshotCalls()[offset:], 1)
 					elapsed := time.Since(started)
 					t.Logf("polls=%v elapsed=%v scheduler=%v idle=%t", polls, elapsed, wait, h.runtime.hasWorker("idle"))
 					if fmt.Sprint(polls) != "[0 0]" || elapsed != wait || h.runtime.hasWorker("idle") {

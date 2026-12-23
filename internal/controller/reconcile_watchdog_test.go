@@ -33,11 +33,7 @@ func TestStepAbortsWedgedListenerPollAtContextDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := harness.controller.Step(ctx)
-		done <- err
-	}()
+	done := startStep(ctx, harness.controller)
 
 	select {
 	case <-listener.entered:
@@ -46,9 +42,9 @@ func TestStepAbortsWedgedListenerPollAtContextDeadline(t *testing.T) {
 	}
 
 	select {
-	case err := <-done:
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Step error = %v, want context.DeadlineExceeded once the bounded step context aborts the wedged poll", err)
+	case got := <-done:
+		if !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Fatalf("Step error = %v, want context.DeadlineExceeded once the bounded step context aborts the wedged poll", got.err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Step did not return after its context deadline; a wedged listener poll parked the reconcile")

@@ -18,9 +18,7 @@ func TestLiveCeilingFundsGrowthFromLastPoll(t *testing.T) {
 		if !errors.Is(err, fault) || !first.Observed.Pools[0].CapacityAcknowledged || first.Observed.Pools[0].MaxCapacity != held {
 			t.Fatalf("initial offer=%d err=%v pools=%+v", held, err, first.Observed.Pools)
 		}
-		h.controller.deps.Resources = &mutableResources{snapshot: model.ResourceSnapshot{
-			TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 25 << 30, CPUUtilizationPercent: 10,
-		}}
+		h.controller.deps.Resources = &mutableResources{snapshot: healthyResources(25)}
 		if err := h.store.SaveDesired(t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
 			t.Fatal(err)
 		}

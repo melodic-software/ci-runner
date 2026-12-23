@@ -13,32 +13,14 @@ import (
 
 type asymmetricPollScaleSet struct {
 	scaleset.Client
-	mu           sync.Mutex
-	scaleSetPool map[int64]string
-	idlePool     string
-	idleEntered  chan struct{}
-	idleOnce     sync.Once
-	idleCanceled atomic.Bool
-}
-
-func (s *asymmetricPollScaleSet) Ensure(ctx context.Context, definition scaleset.Definition, previous *scaleset.Identity) (scaleset.Identity, error) {
-	id, err := s.Client.Ensure(ctx, definition, previous)
-	if err == nil {
-		s.mu.Lock()
-		if s.scaleSetPool == nil {
-			s.scaleSetPool = map[int64]string{}
-		}
-		s.scaleSetPool[id.ScaleSetID] = definition.TargetID
-		s.mu.Unlock()
-	}
-	return id, err
+	idleScaleSetID int64
+	idleEntered    chan struct{}
+	idleOnce       sync.Once
+	idleCanceled   atomic.Bool
 }
 
 func (s *asymmetricPollScaleSet) Statistics(ctx context.Context, identity scaleset.Identity, maxCapacity int) (scaleset.Statistics, error) {
-	s.mu.Lock()
-	poolID := s.scaleSetPool[identity.ScaleSetID]
-	s.mu.Unlock()
-	if poolID == s.idlePool {
+	if identity.ScaleSetID == s.idleScaleSetID {
 		s.idleOnce.Do(func() { close(s.idleEntered) })
 		<-ctx.Done()
 		s.idleCanceled.Store(true)
@@ -57,9 +39,9 @@ func TestMultiPoolDemandPreemptsIdleSiblingLongPoll(t *testing.T) {
 	}
 	h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 	asymmetric := &asymmetricPollScaleSet{
-		Client:      h.scaleSets,
-		idlePool:    "review",
-		idleEntered: make(chan struct{}),
+		Client:         h.scaleSets,
+		idleScaleSetID: 2,
+		idleEntered:    make(chan struct{}),
 	}
 	h.controller.deps.ScaleSets = asymmetric
 
@@ -106,35 +88,17 @@ func (r *countingResources) Snapshot(ctx context.Context) (model.ResourceSnapsho
 	return r.ResourceMonitor.Snapshot(ctx)
 }
 
-type countingRuntime struct {
-	*testRuntime
-	listCalls         atomic.Int32
-	listSnapshotCalls atomic.Int32
-}
-
-func (r *countingRuntime) List(ctx context.Context) ([]model.Worker, error) {
-	r.listCalls.Add(1)
-	return r.testRuntime.List(ctx)
-}
-
-func (r *countingRuntime) ListSnapshot(ctx context.Context) ([]model.Worker, error) {
-	r.listSnapshotCalls.Add(1)
-	return r.testRuntime.List(ctx)
-}
-
 func TestBurstStartProbesHostAndDockerOncePerBatch(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, model.ModeEnabled)
 	h.controller.config.Resources.MaximumConcurrentWorkers = 4
 	h.controller.config.GitHub.Targets[0].MaxCapacity = 4
 	h.controller.config.GitHub.Targets[0].WarmIdle = 4
-	h.controller.deps.Resources = staticResources{snapshot: model.ResourceSnapshot{
-		TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10,
-	}}
+	h.controller.deps.Resources = staticResources{snapshot: healthyResources(64)}
 
 	desktop := &countingDesktop{DesktopManager: h.desktop}
 	resources := &countingResources{ResourceMonitor: h.controller.deps.Resources}
-	runtime := &countingRuntime{testRuntime: h.runtime}
+	runtime := &snapshotTrackingRuntime{testRuntime: h.runtime}
 	h.controller.deps.Desktop = desktop
 	h.controller.deps.Resources = resources
 	h.controller.deps.Workers = runtime
@@ -152,7 +116,7 @@ func TestBurstStartProbesHostAndDockerOncePerBatch(t *testing.T) {
 	if got := desktop.statusCalls.Load(); got > 3 {
 		t.Fatalf("Desktop.Status calls = %d, want <= 3 (step start + 1 batch probe + final status)", got)
 	}
-	if got := runtime.listSnapshotCalls.Load(); got > 4 {
+	if _, got := runtime.counts(); got > 4 {
 		t.Fatalf("ListSnapshot calls = %d, want <= 4 (1 batch probe + pre/post/final refreshes)", got)
 	}
 	if got := resources.calls.Load(); got > 9 {
@@ -170,11 +134,7 @@ func (s *dropMemoryOnJITScaleSet) CreateJITConfig(ctx context.Context, identity 
 	jit, err := s.Client.CreateJITConfig(ctx, identity, name)
 	if err == nil && !s.dropped {
 		s.dropped = true
-		s.resources.set(model.ResourceSnapshot{
-			TotalMemoryBytes:      64 << 30,
-			AvailableMemoryBytes:  1 << 30,
-			CPUUtilizationPercent: 10,
-		})
+		s.resources.set(healthyResources(1))
 	}
 	return jit, err
 }
@@ -182,11 +142,7 @@ func (s *dropMemoryOnJITScaleSet) CreateJITConfig(ctx context.Context, identity 
 func TestPostJITResourceContractionDeregistersUnusedRunner(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, model.ModeEnabled)
-	resources := &mutableResources{snapshot: model.ResourceSnapshot{
-		TotalMemoryBytes:      64 << 30,
-		AvailableMemoryBytes:  64 << 30,
-		CPUUtilizationPercent: 10,
-	}}
+	resources := &mutableResources{snapshot: healthyResources(64)}
 	h.controller.deps.Resources = resources
 	h.controller.deps.ScaleSets = &dropMemoryOnJITScaleSet{
 		Client:    h.scaleSets,
