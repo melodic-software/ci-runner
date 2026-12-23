@@ -36,6 +36,7 @@ function run(mode) {
     bin,
     "gh",
     `
+printf '%s\\n' "$*" >>gh-calls
 case "\${1:-} \${2:-}" in
   "api --include")
     case "\${FAKE_GH_MODE}" in
@@ -103,13 +104,14 @@ exit 0`,
     },
   });
   const outputs = readFileSync(output, "utf8");
+  const ghCalls = readFileSync(join(directory, "gh-calls"), "utf8").split("\n");
   rmSync(directory, {
     recursive: true,
     force: true,
     maxRetries: 3,
     retryDelay: 100,
   });
-  return { ...result, outputs };
+  return { ...result, outputs, ghCalls };
 }
 
 test("reports an absent release only for an explicit HTTP 404 status line", () => {
@@ -144,4 +146,19 @@ test("verifies exact existing evidence and returns its worker digest", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.outputs, /^exists=true$/m);
   assert.match(result.outputs, /^worker_digest=sha256:[0-9a-f]{64}$/m);
+});
+
+test("checks every existing subject against the full attestation policy", () => {
+  const result = run("success");
+  const policy = `--repo melodic-software/ci-runner --signer-workflow melodic-software/ci-runner/.github/workflows/release-publish-image.yml --source-ref refs/tags/v1.2.3 --source-digest ${"a".repeat(40)} --deny-self-hosted-runners`;
+  assert.deepEqual(
+    result.ghCalls.filter((call) => call.startsWith("attestation")),
+    [
+      "dist/SHA256SUMS",
+      "dist/ci-runner-v1.2.3-windows-amd64.spdx.json",
+      "dist/ci-runner-v1.2.3-windows-amd64.zip",
+      "dist/compatibility.json",
+      `oci://ghcr.io/melodic-software/ci-runner@sha256:${"0".repeat(64)}`,
+    ].map((subject) => `attestation verify ${subject} ${policy}`),
+  );
 });

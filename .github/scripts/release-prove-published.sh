@@ -18,22 +18,19 @@ for attempt in {1..12}; do
   fi
   sleep 5
 done
+attestation_policy=(
+  --repo "$GITHUB_REPOSITORY"
+  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-publish-image.yml"
+  --source-ref "$GITHUB_REF"
+  --source-digest "$GITHUB_SHA"
+  --deny-self-hosted-runners
+)
 for asset in \
   "dist/ci-runner-${RELEASE_VERSION}-windows-amd64.zip" \
   "dist/ci-runner-${RELEASE_VERSION}-windows-amd64.spdx.json" \
   dist/compatibility.json dist/SHA256SUMS; do
   gh release verify-asset "$RELEASE_VERSION" "$asset" --repo "$GITHUB_REPOSITORY"
-  gh attestation verify "$asset" \
-    --repo "$GITHUB_REPOSITORY" \
-    --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-publish-image.yml" \
-    --source-ref "$GITHUB_REF" \
-    --source-digest "$GITHUB_SHA" \
-    --deny-self-hosted-runners
+  gh attestation verify "$asset" "${attestation_policy[@]}"
 done
-gh attestation verify "oci://ghcr.io/$GITHUB_REPOSITORY@$WORKER_DIGEST" \
-  --repo "$GITHUB_REPOSITORY" \
-  --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-publish-image.yml" \
-  --source-ref "$GITHUB_REF" \
-  --source-digest "$GITHUB_SHA" \
-  --deny-self-hosted-runners
+gh attestation verify "oci://ghcr.io/$GITHUB_REPOSITORY@$WORKER_DIGEST" "${attestation_policy[@]}"
 node .github/scripts/release-transaction.cjs verify-tag
