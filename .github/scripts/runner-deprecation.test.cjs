@@ -114,6 +114,9 @@ test("active runner version returns active status without drift or cooldown over
   assert.equal(result.overrideCooldown, false);
   assert.equal(result.driftEntry, null);
   assert.equal(result.advisory, null);
+  assert.equal(result.diagnostic, null);
+  assert.equal(result.earliestDeprecatesAt, null);
+  assert.equal(result.daysRemaining, null);
 });
 
 test("imminent runner deprecation within 14 days emits critical hardFail drift and overrides cooldown", () => {
@@ -161,6 +164,12 @@ test("already-deprecated runner version emits critical hardFail drift with elaps
   assert.equal(result.driftEntry.critical, true);
   assert.equal(result.driftEntry.hardFail, true);
   assert.equal(result.driftEntry.ageDays, 10);
+  assert.equal(result.daysRemaining, -10);
+  assert.equal(result.driftEntry.pinned, "2.335.0");
+  assert.equal(
+    result.driftEntry.latest,
+    "runtime deprecated 2026-12-11T12:00:00Z",
+  );
 });
 
 test("transient 5xx, rate-limit, and permission errors degrade gracefully while 404 fails closed", () => {
@@ -194,6 +203,7 @@ test("transient 5xx, rate-limit, and permission errors degrade gracefully while 
     assert.equal(parsed.overrideCooldown, false);
     assert.equal(parsed.driftEntry, null);
     assert.match(parsed.diagnostic, expectedPattern);
+    assert.match(parsed.diagnostic, /2\.339\.1/u);
     assert.ok(!parsed.diagnostic.includes(apiToken));
   }
 
