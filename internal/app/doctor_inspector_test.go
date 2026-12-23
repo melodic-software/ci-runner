@@ -206,13 +206,24 @@ func TestLocalDoctorInspectorReportsAnExpiredElevatedProbeAsItsOwnDeadline(t *te
 	}
 }
 
+func pendingRebootCheck(t *testing.T, reboot host.PendingReboot, err error) DoctorCheck {
+	t.Helper()
+	inspector := &LocalDoctorInspector{PendingReboot: func() (host.PendingReboot, error) { return reboot, err }}
+	return doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "pending-os-reboot")
+}
+
+func aclFailingAt(failingPath string, err error) stubDoctorACLVerifier {
+	return stubDoctorACLVerifier{verify: func(path string) error {
+		if path == failingPath {
+			return err
+		}
+		return nil
+	}}
+}
+
 func TestLocalDoctorInspectorReportsPendingRebootAsNonFailingAdvisory(t *testing.T) {
 	t.Parallel()
-	inspector := &LocalDoctorInspector{PendingReboot: func() (host.PendingReboot, error) {
-		return host.PendingReboot{ComponentServicing: true, WindowsUpdate: true}, nil
-	}}
-
-	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "pending-os-reboot")
+	check := pendingRebootCheck(t, host.PendingReboot{ComponentServicing: true, WindowsUpdate: true}, nil)
 
 	if !check.Advisory || check.Healthy || check.Skipped {
 		t.Fatalf("pending reboot check = %#v, want an unhealthy non-skipped advisory", check)
@@ -224,11 +235,7 @@ func TestLocalDoctorInspectorReportsPendingRebootAsNonFailingAdvisory(t *testing
 
 func TestLocalDoctorInspectorPassesPendingRebootWhenNoSignalFires(t *testing.T) {
 	t.Parallel()
-	inspector := &LocalDoctorInspector{PendingReboot: func() (host.PendingReboot, error) {
-		return host.PendingReboot{}, nil
-	}}
-
-	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "pending-os-reboot")
+	check := pendingRebootCheck(t, host.PendingReboot{}, nil)
 
 	if !check.Healthy || !check.Advisory || check.Skipped {
 		t.Fatalf("clean pending reboot check = %#v, want a healthy advisory", check)
@@ -237,11 +244,7 @@ func TestLocalDoctorInspectorPassesPendingRebootWhenNoSignalFires(t *testing.T) 
 
 func TestLocalDoctorInspectorKeepsPendingRebootProbeErrorsAdvisory(t *testing.T) {
 	t.Parallel()
-	inspector := &LocalDoctorInspector{PendingReboot: func() (host.PendingReboot, error) {
-		return host.PendingReboot{FileRenameOperations: true}, errors.New("windows update: access denied")
-	}}
-
-	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "pending-os-reboot")
+	check := pendingRebootCheck(t, host.PendingReboot{FileRenameOperations: true}, errors.New("windows update: access denied"))
 
 	if !check.Advisory || check.Healthy || check.Skipped {
 		t.Fatalf("partially failed pending reboot check = %#v, want an unhealthy advisory", check)
@@ -253,11 +256,7 @@ func TestLocalDoctorInspectorKeepsPendingRebootProbeErrorsAdvisory(t *testing.T)
 
 func TestLocalDoctorInspectorSkipsPendingRebootOffWindows(t *testing.T) {
 	t.Parallel()
-	inspector := &LocalDoctorInspector{PendingReboot: func() (host.PendingReboot, error) {
-		return host.PendingReboot{}, host.ErrPendingRebootUnsupported
-	}}
-
-	check := doctorCheckNamed(t, inspector.Inspect(context.Background(), DoctorInspection{}), "pending-os-reboot")
+	check := pendingRebootCheck(t, host.PendingReboot{}, host.ErrPendingRebootUnsupported)
 
 	if !check.Skipped || !strings.Contains(check.Detail, "Windows") {
 		t.Fatalf("unsupported pending reboot check = %#v, want an explicit non-failing skip", check)
@@ -271,12 +270,7 @@ func TestVerifyACLTreeIgnoresVanishedChildDuringProbe(t *testing.T) {
 	if err := os.WriteFile(child, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	verifier := stubDoctorACLVerifier{verify: func(path string) error {
-		if path == child {
-			return fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist)
-		}
-		return nil
-	}}
+	verifier := aclFailingAt(child, fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist))
 	inspector := &LocalDoctorInspector{ACL: verifier}
 
 	count, err := inspector.verifyACLTree(root)
@@ -295,12 +289,7 @@ func TestVerifyACLTreeFailsOnRealACLFault(t *testing.T) {
 	if err := os.WriteFile(child, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	verifier := stubDoctorACLVerifier{verify: func(path string) error {
-		if path == child {
-			return fmt.Errorf("ACL has 3 entries; expected exactly current user and SYSTEM")
-		}
-		return nil
-	}}
+	verifier := aclFailingAt(child, fmt.Errorf("ACL has 3 entries; expected exactly current user and SYSTEM"))
 	inspector := &LocalDoctorInspector{ACL: verifier}
 
 	_, err := inspector.verifyACLTree(root)
@@ -323,12 +312,7 @@ func TestVerifyACLTreeFailsOnMissingRoot(t *testing.T) {
 func TestVerifyACLTreeFailsWhenRootVanishesAfterWalkBegins(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	verifier := stubDoctorACLVerifier{verify: func(path string) error {
-		if path == root {
-			return fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist)
-		}
-		return nil
-	}}
+	verifier := aclFailingAt(root, fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist))
 	inspector := &LocalDoctorInspector{ACL: verifier}
 
 	_, err := inspector.verifyACLTree(root)
@@ -340,12 +324,7 @@ func TestVerifyACLTreeFailsWhenRootVanishesAfterWalkBegins(t *testing.T) {
 func TestLocalDoctorInspectorACLStateCheckFailsWhenRootVanishesDuringProbe(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	verifier := stubDoctorACLVerifier{verify: func(path string) error {
-		if path == root {
-			return fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist)
-		}
-		return nil
-	}}
+	verifier := aclFailingAt(root, fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist))
 	inspector := &LocalDoctorInspector{
 		Config: config.Config{Paths: config.Paths{State: root}},
 		ACL:    verifier,
@@ -391,12 +370,7 @@ func TestLocalDoctorInspectorACLStateCheckStaysHealthyWhenChildVanishesDuringPro
 	if err := os.WriteFile(child, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	verifier := stubDoctorACLVerifier{verify: func(path string) error {
-		if path == child {
-			return fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist)
-		}
-		return nil
-	}}
+	verifier := aclFailingAt(child, fmt.Errorf("inspect ACL target: %w", fs.ErrNotExist))
 	inspector := &LocalDoctorInspector{
 		Config: config.Config{Paths: config.Paths{State: root}},
 		ACL:    verifier,

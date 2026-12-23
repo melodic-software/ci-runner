@@ -10,38 +10,24 @@ import (
 	"github.com/melodic-software/ci-runner/internal/controller"
 )
 
-type desktopLifecycleSpec struct {
-	requestTimeout       time.Duration
-	backoffMax           time.Duration
-	maxAttempts          int
-	targets              int
-	maxConcurrentWorkers int
-	desktopStart         time.Duration
-	desktopStop          time.Duration
-}
-
 func githubRetryConfig(requestTimeout, backoffMax time.Duration, maxAttempts, targets, maxConcurrentWorkers int) config.Config {
-	return desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout:       requestTimeout,
-		backoffMax:           backoffMax,
-		maxAttempts:          maxAttempts,
-		targets:              targets,
-		maxConcurrentWorkers: maxConcurrentWorkers,
-	})
-}
-
-func desktopLifecycleConfig(spec desktopLifecycleSpec) config.Config {
 	return config.Config{
 		GitHub: config.GitHub{
-			RequestTimeout: config.Duration{Duration: spec.requestTimeout},
-			Retry:          config.Retry{Maximum: config.Duration{Duration: spec.backoffMax}, MaxAttempts: spec.maxAttempts},
-			Targets:        make([]config.Target, spec.targets),
+			RequestTimeout: config.Duration{Duration: requestTimeout},
+			Retry:          config.Retry{Maximum: config.Duration{Duration: backoffMax}, MaxAttempts: maxAttempts},
+			Targets:        make([]config.Target, targets),
 		},
-		Resources:     config.Resources{MaximumConcurrentWorkers: spec.maxConcurrentWorkers},
-		DockerDesktop: config.DockerDesktop{StartTimeout: config.Duration{Duration: spec.desktopStart}, StopTimeout: config.Duration{Duration: spec.desktopStop}},
-		WorkerImage:   config.WorkerImage{PullTimeout: config.Duration{Duration: 20 * time.Minute}},
+		Resources:   config.Resources{MaximumConcurrentWorkers: maxConcurrentWorkers},
+		WorkerImage: config.WorkerImage{PullTimeout: config.Duration{Duration: 20 * time.Minute}},
 	}
 }
+
+func expectedStepOps(targets, workers int) int {
+	return reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(workers, reconcileStepJITBudgetFloorWorkers) +
+		reconcileStepRetirementOpsPerWorker*workers + reconcileStepRegistrationCheckOpsPerWorker*workers
+}
+
+func withRetryMargin(budget time.Duration) time.Duration { return budget + budget/2 }
 
 func TestReconcileStepTimeoutClearsConfiguredRetryBudget(t *testing.T) {
 	t.Parallel()
@@ -97,9 +83,7 @@ func TestReconcileStepTimeoutAccountsForJitteredBackoff(t *testing.T) {
 		t.Fatalf("reconcileStepTimeout with jitterRatio=1 = %s, want > jitterRatio=0 baseline %s", got, baseline)
 	}
 
-	ops := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
-	extraRetryBudget := time.Duration(ops*attempts) * backoffMax
-	wantDelta := extraRetryBudget + extraRetryBudget/2
+	wantDelta := withRetryMargin(time.Duration(expectedStepOps(targets, maxConcurrentWorkers)*attempts) * backoffMax)
 	if diff := got - baseline; diff != wantDelta {
 		t.Fatalf("reconcileStepTimeout delta across jitterRatio 0->1 = %s, want exactly %s", diff, wantDelta)
 	}
@@ -121,16 +105,14 @@ func TestReconcileStepTimeoutIncludesRetirementRetryBudget(t *testing.T) {
 	cfg := githubRetryConfig(requestTO, backoffMax, attempts, targets, maxConcurrentWorkers)
 	got := reconcileStepTimeout(cfg, maxConcurrentWorkers)
 
-	preFixOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers)
-	preFixRetryBudget := time.Duration(preFixOps*attempts) * (requestTO + backoffMax)
-	preFixGithubBudget := preFixRetryBudget + preFixRetryBudget/2
+	fullOps := expectedStepOps(targets, maxConcurrentWorkers)
+	preFixOps := fullOps - (reconcileStepRetirementOpsPerWorker+reconcileStepRegistrationCheckOpsPerWorker)*maxConcurrentWorkers
+	preFixGithubBudget := withRetryMargin(time.Duration(preFixOps*attempts) * (requestTO + backoffMax))
 	if got <= preFixGithubBudget {
 		t.Fatalf("reconcileStepTimeout = %s, want > pre-fix (JIT-only) github budget %s once retirement retries are budgeted", got, preFixGithubBudget)
 	}
 
-	fullOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
-	fullRetryBudget := time.Duration(fullOps*attempts) * (requestTO + backoffMax)
-	want := fullRetryBudget + fullRetryBudget/2 + reconcileStepWorkerImagePullBudget(cfg)
+	want := withRetryMargin(time.Duration(fullOps*attempts)*(requestTO+backoffMax)) + reconcileStepWorkerImagePullBudget(cfg)
 	if got != want {
 		t.Fatalf("reconcileStepTimeout = %s, want exactly %s (target sweep + JIT starts + retirements + registration checks, all margined 1.5x, plus the configured image-pull term)", got, want)
 	}
@@ -147,16 +129,14 @@ func TestReconcileStepTimeoutIncludesRegistrationCheckRetryBudget(t *testing.T) 
 	cfg := githubRetryConfig(requestTO, backoffMax, attempts, targets, maxConcurrentWorkers)
 	got := reconcileStepTimeout(cfg, maxConcurrentWorkers)
 
-	preFixOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers
-	preFixRetryBudget := time.Duration(preFixOps*attempts) * (requestTO + backoffMax)
-	preFixGithubBudget := preFixRetryBudget + preFixRetryBudget/2
+	fullOps := expectedStepOps(targets, maxConcurrentWorkers)
+	preFixOps := fullOps - reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
+	preFixGithubBudget := withRetryMargin(time.Duration(preFixOps*attempts) * (requestTO + backoffMax))
 	if got <= preFixGithubBudget {
 		t.Fatalf("reconcileStepTimeout = %s, want > pre-fix (JIT+retirement) github budget %s once registration checks are budgeted", got, preFixGithubBudget)
 	}
 
-	fullOps := reconcileStepOpsPerTarget*targets + reconcileStepJITOpsPerWorker*max(maxConcurrentWorkers, reconcileStepJITBudgetFloorWorkers) + reconcileStepRetirementOpsPerWorker*maxConcurrentWorkers + reconcileStepRegistrationCheckOpsPerWorker*maxConcurrentWorkers
-	fullRetryBudget := time.Duration(fullOps*attempts) * (requestTO + backoffMax)
-	want := fullRetryBudget + fullRetryBudget/2 + reconcileStepWorkerImagePullBudget(cfg)
+	want := withRetryMargin(time.Duration(fullOps*attempts)*(requestTO+backoffMax)) + reconcileStepWorkerImagePullBudget(cfg)
 	if got != want {
 		t.Fatalf("reconcileStepTimeout = %s, want exactly %s (target sweep + JIT starts + retirements + registration checks, all margined 1.5x, plus the configured image-pull term)", got, want)
 	}
@@ -167,16 +147,11 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 	const startTimeout = 2 * time.Minute
 	const stopTimeout = 90 * time.Second
 
-	smallGitHubRetryCfg := desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1, desktopStart: startTimeout, desktopStop: stopTimeout,
-	})
-	githubOnlyBudget := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1,
-	}), 1)
-
-	got := reconcileStepTimeout(smallGitHubRetryCfg, 1)
+	cfg := githubRetryConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1)
+	githubOnlyBudget := reconcileStepTimeout(cfg, 1)
+	cfg.DockerDesktop.StartTimeout.Duration = startTimeout
+	cfg.DockerDesktop.StopTimeout.Duration = stopTimeout
+	got := reconcileStepTimeout(cfg, 1)
 
 	desktopWorstCase := reconcileStepDesktopStartAttempts*startTimeout + stopTimeout
 	if got < githubOnlyBudget+desktopWorstCase {
@@ -191,14 +166,11 @@ func TestReconcileStepTimeoutAccountsForDesktopLifecycleTimeouts(t *testing.T) {
 
 func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 	t.Parallel()
-	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1, desktopStart: time.Minute,
-	}), 1)
-	longer := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1, desktopStart: 10 * time.Minute,
-	}), 1)
+	cfg := githubRetryConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1)
+	cfg.DockerDesktop.StartTimeout.Duration = time.Minute
+	shorter := reconcileStepTimeout(cfg, 1)
+	cfg.DockerDesktop.StartTimeout.Duration = 10 * time.Minute
+	longer := reconcileStepTimeout(cfg, 1)
 	if longer <= shorter {
 		t.Fatalf("reconcileStepTimeout with 10m StartTimeout = %s, want > with 1m StartTimeout = %s", longer, shorter)
 	}
@@ -209,14 +181,11 @@ func TestReconcileStepTimeoutScalesWithDesktopStartTimeout(t *testing.T) {
 
 func TestReconcileStepTimeoutScalesWithDesktopStopTimeout(t *testing.T) {
 	t.Parallel()
-	shorter := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1, desktopStop: time.Minute,
-	}), 1)
-	longer := reconcileStepTimeout(desktopLifecycleConfig(desktopLifecycleSpec{
-		requestTimeout: time.Second, backoffMax: time.Second, maxAttempts: reconcileStepMinRetryAttempts,
-		targets: 1, maxConcurrentWorkers: 1, desktopStop: 10 * time.Minute,
-	}), 1)
+	cfg := githubRetryConfig(time.Second, time.Second, reconcileStepMinRetryAttempts, 1, 1)
+	cfg.DockerDesktop.StopTimeout.Duration = time.Minute
+	shorter := reconcileStepTimeout(cfg, 1)
+	cfg.DockerDesktop.StopTimeout.Duration = 10 * time.Minute
+	longer := reconcileStepTimeout(cfg, 1)
 	if longer <= shorter {
 		t.Fatalf("reconcileStepTimeout with 10m StopTimeout = %s, want > with 1m StopTimeout = %s", longer, shorter)
 	}
@@ -277,8 +246,7 @@ func TestReconcileStepTimeoutSizesJITBudgetFromEffectiveOverride(t *testing.T) {
 	}
 
 	jitOpsDelta := reconcileStepJITOpsPerWorker * (override - reconcileStepJITBudgetFloorWorkers)
-	wantDelta := time.Duration(jitOpsDelta*attempts) * (requestTO + backoffMax)
-	wantDelta = wantDelta + wantDelta/2
+	wantDelta := withRetryMargin(time.Duration(jitOpsDelta*attempts) * (requestTO + backoffMax))
 	if diff := overrideBudget - staticBudget; diff != wantDelta {
 		t.Fatalf("reconcileStepTimeout delta across effectiveMaxConcurrentWorkers %d->%d = %s, want exactly %s (only JIT ops scale with the override; retirement/registration-check ops stay tied to the static cap %d)", staticCap, override, diff, wantDelta, staticCap)
 	}
@@ -366,8 +334,7 @@ func TestReconcileStepTimeoutWorkerImagePullBudgetIsFixedNotScaled(t *testing.T)
 	highBudget := reconcileStepTimeout(cfg, high)
 
 	jitOpsDelta := reconcileStepJITOpsPerWorker * (high - low)
-	wantDelta := time.Duration(jitOpsDelta*attempts) * (requestTO + backoffMax)
-	wantDelta = wantDelta + wantDelta/2
+	wantDelta := withRetryMargin(time.Duration(jitOpsDelta*attempts) * (requestTO + backoffMax))
 	if diff := highBudget - lowBudget; diff != wantDelta {
 		t.Fatalf("reconcileStepTimeout delta across effectiveMaxConcurrentWorkers %d->%d = %s, want exactly %s (the configured image-pull term must not scale with worker count; only JIT ops may)", low, high, diff, wantDelta)
 	}
@@ -418,8 +385,7 @@ func TestReconcileStepTimeoutIncludesNotFoundRecoveryOpsPerTarget(t *testing.T) 
 	oneTarget := reconcileStepTimeout(githubRetryConfig(requestTO, backoffMax, attempts, 1, maxConcurrentWorkers), maxConcurrentWorkers)
 	twoTargets := reconcileStepTimeout(githubRetryConfig(requestTO, backoffMax, attempts, 2, maxConcurrentWorkers), maxConcurrentWorkers)
 
-	perTargetOps := time.Duration(reconcileStepOpsPerTarget*attempts) * (requestTO + backoffMax)
-	wantDelta := perTargetOps + perTargetOps/2
+	wantDelta := withRetryMargin(time.Duration(reconcileStepOpsPerTarget*attempts) * (requestTO + backoffMax))
 	if diff := twoTargets - oneTarget; diff != wantDelta {
 		t.Fatalf("reconcileStepTimeout delta across targets 1->2 = %s, want exactly %s (%d ops per target, including the not-found recovery pair)", diff, wantDelta, reconcileStepOpsPerTarget)
 	}

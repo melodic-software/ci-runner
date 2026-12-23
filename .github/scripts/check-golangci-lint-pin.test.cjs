@@ -18,23 +18,6 @@ const currentPin = parseLocalPin(
   readFileSync(join(repositoryRoot, "scripts", "install-golangci-lint.sh"), "utf8"),
 );
 
-function withTempWorkflow(workflowContent, scriptVersion, fn) {
-  const dir = mkdtempSync(join(tmpdir(), "golangci-lint-pin-"));
-  try {
-    const workflowPath = join(dir, "pr-run-checks-go.yml");
-    writeFileSync(workflowPath, workflowContent);
-    let scriptPath;
-    if (scriptVersion !== undefined) {
-      mkdirSync(join(dir, "scripts"), { recursive: true });
-      scriptPath = join(dir, "scripts", "install-golangci-lint.sh");
-      writeFileSync(scriptPath, `#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="${scriptVersion}"\n`);
-    }
-    return fn({ workflowPath, scriptPath });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 function withTempRepo(files, fn) {
   const dir = mkdtempSync(join(tmpdir(), "golangci-lint-repo-"));
   try {
@@ -116,13 +99,14 @@ test("checkNoDuplicatePins rejects duplicate pins in any tracked file", () => {
 });
 
 test("verifyPin passes when local script matches workflow pin", async () => {
-  await withTempWorkflow(
-    `      GOLANGCI_LINT_VERSION: ${currentPin}\n      GOLANGCI_LINT_VERSION: ${currentPin}\n`,
-    undefined,
-    async ({ workflowPath }) => {
+  await withTempRepo(
+    {
+      "pr-run-checks-go.yml": `      GOLANGCI_LINT_VERSION: ${currentPin}\n      GOLANGCI_LINT_VERSION: ${currentPin}\n`,
+    },
+    async (dir) => {
       const result = await verifyPin({
         repoRoot: repositoryRoot,
-        ciWorkflowPath: workflowPath,
+        ciWorkflowPath: join(dir, "pr-run-checks-go.yml"),
       });
       assert.equal(result.localVersion, currentPin);
       assert.equal(result.ciVersion, currentPin);
@@ -134,21 +118,16 @@ test("verifyPin fails on a deliberately wrong pin", async () => {
   await withTempRepo(
     {
       "scripts/install-golangci-lint.sh": '#!/usr/bin/env bash\nGOLANGCI_LINT_VERSION="9.98.0"\n',
+      "pr-run-checks-go.yml": "      GOLANGCI_LINT_VERSION: 9.99.0\n",
     },
     async (dir) => {
-      await withTempWorkflow(
-        "      GOLANGCI_LINT_VERSION: 9.99.0\n",
-        undefined,
-        async ({ workflowPath }) => {
-          await assert.rejects(
-            () =>
-              verifyPin({
-                repoRoot: dir,
-                ciWorkflowPath: workflowPath,
-              }),
-            /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pins 9\.99\.0/u,
-          );
-        },
+      await assert.rejects(
+        () =>
+          verifyPin({
+            repoRoot: dir,
+            ciWorkflowPath: join(dir, "pr-run-checks-go.yml"),
+          }),
+        /golangci-lint pin mismatch: scripts\/install-golangci-lint\.sh pins 9\.98\.0, but ci-workflows main pins 9\.99\.0/u,
       );
     },
   );

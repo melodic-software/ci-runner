@@ -42,8 +42,8 @@ func validCompatibilityManifest() CompatibilityManifest {
 	}
 }
 
-func TestCompatibilityManifestBindsControllerAndWorkerPair(t *testing.T) {
-	manifest := validCompatibilityManifest()
+func writeCompatibilityManifest(t *testing.T, manifest CompatibilityManifest) string {
+	t.Helper()
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +52,22 @@ func TestCompatibilityManifestBindsControllerAndWorkerPair(t *testing.T) {
 	if err := os.WriteFile(path, encoded, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func restoreBuildInfo(t *testing.T) {
+	t.Helper()
+	origRepo := buildinfo.SourceRepository
+	origServer := buildinfo.GitHubServerURL
+	t.Cleanup(func() {
+		buildinfo.SourceRepository = origRepo
+		buildinfo.GitHubServerURL = origServer
+	})
+}
+
+func TestCompatibilityManifestBindsControllerAndWorkerPair(t *testing.T) {
+	manifest := validCompatibilityManifest()
+	path := writeCompatibilityManifest(t, manifest)
 	loaded, err := LoadCompatibilityManifest(path, "1.2.3")
 	if err != nil {
 		t.Fatalf("LoadCompatibilityManifest: %v", err)
@@ -110,12 +126,7 @@ func TestCompatibilityManifestUsesBuildInfoDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("default GitHubServerURL = %q", buildinfo.GitHubServerURL)
 	}
 
-	origRepo := buildinfo.SourceRepository
-	origServer := buildinfo.GitHubServerURL
-	t.Cleanup(func() {
-		buildinfo.SourceRepository = origRepo
-		buildinfo.GitHubServerURL = origServer
-	})
+	restoreBuildInfo(t)
 
 	buildinfo.SourceRepository = "acme-corp/ci-runner"
 	buildinfo.GitHubServerURL = "https://acme.ghe.com/"
@@ -137,12 +148,7 @@ func TestCompatibilityManifestUsesBuildInfoDefaultsAndOverrides(t *testing.T) {
 }
 
 func TestCompatibilityManifestFailsClosedOnInvalidBuildInfo(t *testing.T) {
-	origRepo := buildinfo.SourceRepository
-	origServer := buildinfo.GitHubServerURL
-	t.Cleanup(func() {
-		buildinfo.SourceRepository = origRepo
-		buildinfo.GitHubServerURL = origServer
-	})
+	restoreBuildInfo(t)
 
 	tests := []struct {
 		name   string
