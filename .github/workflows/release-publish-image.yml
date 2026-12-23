@@ -18,7 +18,7 @@ jobs:
   verify:
     name: Verify
     if: github.repository == 'melodic-software/ci-runner'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -134,7 +134,7 @@ jobs:
     name: Publish Evidence
     if: github.repository == 'melodic-software/ci-runner' && github.ref_type == 'tag'
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_HOSTED_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 45
     outputs:
       worker-digest: ${{ steps.result.outputs.worker_digest }}
@@ -334,7 +334,7 @@ jobs:
     name: Promote Image
     if: github.repository == 'melodic-software/ci-runner'
     needs: publish-evidence
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_HOSTED_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
