@@ -295,8 +295,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now}
 	}
 	if r.ShuttingDown() {
-		desired.Mode = model.ModeDisabled
-		desired.TemporaryCapacityOverride = nil
+		forceDisabled(&desired)
 	}
 
 	previous, err := r.deps.State.LoadObserved(ctx)
@@ -307,7 +306,6 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 	recoveryOnly := false
 	var observedLoadErr error
-	observedTransientLoadErr := false
 	if err != nil && !errors.Is(err, statepkg.ErrNotFound) {
 		if errors.Is(err, statepkg.ErrCorruptObserved) {
 			quarantiner, ok := r.deps.State.(interface{ QuarantineObserved(context.Context) error })
@@ -320,11 +318,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			observedLoadErr = err
 			previous = model.ObservedState{}
 			recoveryOnly = true
-			desired.Mode = model.ModeDisabled
-			desired.TemporaryCapacityOverride = nil
+			forceDisabled(&desired)
 		} else {
 			observedLoadErr = fmt.Errorf("load observed state: %w", err)
-			observedTransientLoadErr = true
 			previous = model.ObservedState{}
 		}
 	}
@@ -343,18 +339,26 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	note := func(code, message, poolID string) {
 		r.writeLog(ctx, LogEvent{At: now, Code: code, Message: message, PoolID: poolID})
 	}
+	startDesktop := func() bool {
+		if err := r.deps.Desktop.Start(ctx, r.config.DockerDesktop.StartTimeout.Duration); err != nil {
+			record("desktop-start-error", "Docker Desktop did not start within the configured policy", "", true, err)
+			return false
+		}
+		note("desktop-started", "controller started Docker Desktop", "")
+		return true
+	}
 	if desiredLoadErr != nil {
 		record("desired-state-error", "desired state could not be read; capacity is held at zero", "", true, desiredLoadErr)
 	}
 	if observedLoadErr != nil {
-		if observedTransientLoadErr {
+		if !recoveryOnly {
 			record("observed-state-error", "observed state could not be read; new work is blocked", "", true, observedLoadErr)
 		} else {
 			record("observed-state-recovered", "corrupt observed state was quarantined; exact configured listeners are held at zero and lifecycle mutations are suspended", "", false, observedLoadErr)
 		}
 	}
 
-	observationFailed := observedTransientLoadErr
+	observationFailed := observedLoadErr != nil && !recoveryOnly
 	r.inputIdle = r.readInputIdle()
 	r.capLogged.CompareAndSwap(capStateUnknown, capStateOf(previous.Presence.InteractiveCapActive))
 	r.gateLogged.CompareAndSwap(gateStateUnknown, gateStateOf(previous.ResourceGate))
@@ -384,13 +388,8 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	if desired.Mode == model.ModeEnabled && desktopStatusKnown && powerErr == nil {
 		_, powerAllowed := evaluatePowerGate(previous.PowerGate, power, r.config.Power, now)
 		if powerAllowed && (!desktop.DesktopRunning || !desktop.EngineReachable) {
-			startErr := r.deps.Desktop.Start(ctx, r.config.DockerDesktop.StartTimeout.Duration)
-			if startErr == nil {
-				note("desktop-started", "controller started Docker Desktop", "")
-			}
-			if startErr != nil {
+			if !startDesktop() {
 				observationFailed = true
-				record("desktop-start-error", "Docker Desktop did not start within the configured policy", "", true, startErr)
 			} else if refreshed, statusErr := r.deps.Desktop.Status(ctx); statusErr != nil {
 				desktopStatusKnown = false
 				observationFailed = true
@@ -436,11 +435,25 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	} else {
 		workers = enriched
 	}
-
-	previousPools := make(map[string]model.PoolObservation, len(previous.Pools))
-	for _, pool := range previous.Pools {
-		previousPools[pool.ID] = pool
+	refreshWorkers := func(listCode, listMessage, jobCode, jobMessage string) bool {
+		code, message := listCode, listMessage
+		latest, err := r.listWorkerSnapshot(ctx)
+		if err == nil {
+			code, message = jobCode, jobMessage
+			latest, err = r.enrichWorkerJobs(ctx, latest)
+		}
+		if err != nil {
+			jobStateKnown = false
+			observationFailed = true
+			resources = model.ResourceSnapshot{}
+			record(code, message, "", true, err)
+			return false
+		}
+		workers = latest
+		return true
 	}
+
+	previousPools := poolObservationsByID(previous.Pools)
 	identities := make(map[string]scaleset.Identity, len(r.config.GitHub.Targets))
 	pools := make([]PoolSnapshot, 0, len(r.config.GitHub.Targets))
 	reregister := r.reregisterListeners
@@ -530,11 +543,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	if !recoveryOnly {
 		starts := r.startsBeforePoll(provisional, previousPools, pools, workers)
 		if provisional.StartDesktop && (provisional.Phase == model.PhaseStarting || len(starts) > 0) {
-			if startErr := r.deps.Desktop.Start(ctx, r.config.DockerDesktop.StartTimeout.Duration); startErr != nil {
-				record("desktop-start-error", "Docker Desktop did not start within the configured policy", "", true, startErr)
-			} else {
-				note("desktop-started", "controller started Docker Desktop", "")
-			}
+			startDesktop()
 		}
 		if len(starts) > 0 {
 			if err := r.executePlannedStarts(ctx, plannedStartsExecution{
@@ -558,21 +567,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 				return ReconcileResult{}, err
 			}
 			if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-				if latest, listErr := r.listWorkerSnapshot(ctx); listErr != nil {
-					jobStateKnown = false
-					observationFailed = true
-					prePollRefreshFailed = true
-					resources = model.ResourceSnapshot{}
-					record("worker-pre-poll-refresh-error", "managed-worker refresh failed before the listener poll; new work is blocked", "", true, listErr)
-				} else if enriched, lookupErr := r.enrichWorkerJobs(ctx, latest); lookupErr != nil {
-					jobStateKnown = false
-					observationFailed = true
-					prePollRefreshFailed = true
-					resources = model.ResourceSnapshot{}
-					record("job-index-pre-poll-refresh-error", "durable job lifecycle state could not be refreshed before the listener poll; new work is blocked", "", true, lookupErr)
-				} else {
-					workers = enriched
-				}
+				prePollRefreshFailed = !refreshWorkers(
+					"worker-pre-poll-refresh-error", "managed-worker refresh failed before the listener poll; new work is blocked",
+					"job-index-pre-poll-refresh-error", "durable job lifecycle state could not be refreshed before the listener poll; new work is blocked",
+				)
 			}
 		}
 	}
@@ -616,13 +614,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			pollWatchDone <- r.watchPollCadence(pollWatchContext, cancel, cadenceState)
 		}()
 	}
-	activeByPool := make(map[string]int, len(pools))
+	activeByPool := activeWorkersByPool(workers)
 	activeWorkers := 0
-	for _, worker := range workers {
-		if worker.Active() {
-			activeByPool[worker.PoolID]++
-			activeWorkers++
-		}
+	for _, active := range activeByPool {
+		activeWorkers += active
 	}
 	canPreemptPool := make(map[string]bool, len(pools))
 	if !recoveryOnly && desired.Mode == model.ModeEnabled && !r.ShuttingDown() {
@@ -693,24 +688,20 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	collected := make([]pollResult, 0, readyCount)
 	var preemptTimer *time.Timer
 	var preemptC <-chan time.Time
-	preempted := false
 	for len(collected) < readyCount {
 		select {
 		case result := <-pollResults:
 			collected = append(collected, result)
-			if !preempted && len(collected) < readyCount {
+			if preemptTimer == nil && len(collected) < readyCount {
 				pool := pools[result.index]
 				target := r.target(pool.TargetID)
 				canService := result.advertised > activeByPool[pool.TargetID] || pool.DrainServiceCapacity > activeByPool[pool.TargetID]
 				if canPreemptPool[pool.TargetID] && canService && result.err == nil && min(result.stats.TotalAssignedJobs, target.MaxCapacity) > activeByPool[pool.TargetID] {
-					if preemptTimer == nil {
-						preemptTimer = time.NewTimer(peerPollPreemptGrace)
-						preemptC = preemptTimer.C
-					}
+					preemptTimer = time.NewTimer(peerPollPreemptGrace)
+					preemptC = preemptTimer.C
 				}
 			}
 		case <-preemptC:
-			preempted = true
 			preemptC = nil
 			cancelPreemptibleSiblings()
 		}
@@ -729,10 +720,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	power = cadenceResult.observed.Power
 	previous.ResourceGate = cadenceResult.observed.ResourceGate
 	previous.PowerGate = cadenceResult.observed.PowerGate
-	cadencePools := make(map[string]model.PoolObservation, len(cadenceResult.observed.Pools))
-	for _, pool := range cadenceResult.observed.Pools {
-		cadencePools[pool.ID] = pool
-	}
+	cadencePools := poolObservationsByID(cadenceResult.observed.Pools)
 	now = time.Now().UTC()
 	for _, result := range collected {
 		pool := &pools[result.index]
@@ -852,19 +840,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 
 	if mayHaveManagedWorkers(desktop, desktopStatusKnown) {
-		if latest, listErr := r.listWorkerSnapshot(ctx); listErr != nil {
-			jobStateKnown = false
-			observationFailed = true
-			resources = model.ResourceSnapshot{}
-			record("worker-refresh-error", "managed-worker refresh failed after capacity update; new work is blocked", "", true, listErr)
-		} else if enriched, lookupErr := r.enrichWorkerJobs(ctx, latest); lookupErr != nil {
-			jobStateKnown = false
-			observationFailed = true
-			resources = model.ResourceSnapshot{}
-			record("job-index-refresh-error", "durable job lifecycle state could not be refreshed after the capacity update; automatic retirement is blocked", "", true, lookupErr)
-		} else {
-			workers = enriched
-		}
+		refreshWorkers(
+			"worker-refresh-error", "managed-worker refresh failed after capacity update; new work is blocked",
+			"job-index-refresh-error", "durable job lifecycle state could not be refreshed after the capacity update; automatic retirement is blocked",
+		)
 	}
 
 	if jobStateKnown {
@@ -904,12 +883,16 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		}
 	}
 
-	plan := BuildPlan(PlanInput{
-		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
-		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
-	})
-	alignAdvertisedCapacity(plan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
+	servingPlan := func() Plan {
+		plan := BuildPlan(PlanInput{
+			Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
+			Workers: workers, Resources: resources, Power: power, Desktop: desktop,
+			EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
+		})
+		alignAdvertisedCapacity(plan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
+		return plan
+	}
+	plan := servingPlan()
 	if recoveryOnly {
 		plan.Start = nil
 		plan.Remove = nil
@@ -919,11 +902,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 
 	if plan.StartDesktop {
-		if startErr := r.deps.Desktop.Start(ctx, r.config.DockerDesktop.StartTimeout.Duration); startErr != nil {
-			record("desktop-start-error", "Docker Desktop did not start within the configured policy", "", true, startErr)
-		} else {
-			note("desktop-started", "controller started Docker Desktop", "")
-		}
+		startDesktop()
 	}
 
 	retirementDeregistrationCap := max(r.config.Resources.MaximumConcurrentWorkers, 1)
@@ -1062,7 +1041,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 			record("gaming-preflight-error", "gaming shutdown was deferred because worker status could not be verified", "", true, inventoryErr)
 		} else if enriched, lookupErr := r.enrichWorkerJobs(ctx, currentWorkers); lookupErr != nil {
 			record("gaming-job-index-error", "gaming shutdown was deferred because durable job lifecycle state could not be verified", "", true, lookupErr)
-		} else if containsActiveWorker(enriched) {
+		} else if hasActiveWorkers(enriched) {
 			record("gaming-active-race", "gaming shutdown was deferred because a managed worker is still active", "", false, nil)
 		} else {
 			if plan.StopDesktop {
@@ -1103,12 +1082,7 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		workers = nil
 	}
 
-	postPlan := BuildPlan(PlanInput{
-		Config: r.config, Desired: desired, Previous: previous, CapacityHysteresis: acknowledgedCapacity, Pools: pools,
-		Workers: workers, Resources: resources, Power: power, Desktop: desktop,
-		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
-	})
-	alignAdvertisedCapacity(postPlan.AdvertisedCapacity, acknowledgedCapacity, capacityAcknowledged)
+	postPlan := servingPlan()
 	if superseded(ctx) {
 		if staleThisStep {
 			r.noteStaleHandshake()
@@ -1151,16 +1125,9 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 	}
 	problems := append([]model.Problem(nil), postPlan.Problems...)
 	problems = append(problems, operationProblems...)
-	var drainStartedAt *time.Time
-	if postPlan.Phase == model.PhaseDraining {
-		drainStartedAt = previous.DrainStartedAt
-		if drainStartedAt == nil || now.Before(*drainStartedAt) {
-			value := now
-			drainStartedAt = &value
-		}
-		if now.Sub(*drainStartedAt) >= r.config.Drain.WarningAfter.Duration {
-			problems = append(problems, problem(now, "drain-warning", "drain is taking longer than the configured warning threshold; active work will continue", "", false))
-		}
+	drainStartedAt := drainStart(postPlan.Phase, previous.DrainStartedAt, now)
+	if drainStartedAt != nil && now.Sub(*drainStartedAt) >= r.config.Drain.WarningAfter.Duration {
+		problems = append(problems, problem(now, "drain-warning", "drain is taking longer than the configured warning threshold; active work will continue", "", false))
 	}
 	phase := postPlan.Phase
 	if len(operationProblems) > 0 {
@@ -1329,7 +1296,7 @@ func (r *Reconciler) target(id string) config.Target {
 	return config.Target{ID: id}
 }
 
-func (r *Reconciler) nextRunnerName(_ string, now time.Time) string {
+func (r *Reconciler) nextRunnerName(now time.Time) string {
 	r.stateMu.Lock()
 	r.sequence++
 	sequence := r.sequence
@@ -1388,6 +1355,19 @@ func (r *Reconciler) seedPendingCapacity(capacity map[string]int) {
 	}
 }
 
+func (r *Reconciler) loadDesiredOrDisabled(ctx context.Context) (model.DesiredState, error) {
+	desired, err := r.deps.State.LoadDesired(ctx)
+	if errors.Is(err, statepkg.ErrNotFound) {
+		return model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}, nil
+	}
+	return desired, err
+}
+
+func forceDisabled(desired *model.DesiredState) {
+	desired.Mode = model.ModeDisabled
+	desired.TemporaryCapacityOverride = nil
+}
+
 func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.DesiredState, power model.PowerSnapshot, cancel context.CancelCauseFunc, forcedZero bool) {
 	ticker := time.NewTicker(r.safetyWatchInterval())
 	defer ticker.Stop()
@@ -1397,13 +1377,9 @@ func (r *Reconciler) watchSafetyInputs(ctx context.Context, desired model.Desire
 			return
 		case <-ticker.C:
 			if !forcedZero {
-				latestDesired, err := r.deps.State.LoadDesired(ctx)
+				latestDesired, err := r.loadDesiredOrDisabled(ctx)
 				if ctx.Err() != nil {
 					return
-				}
-				if errors.Is(err, statepkg.ErrNotFound) {
-					latestDesired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}
-					err = nil
 				}
 				if err != nil || !sameAdmissionIntent(desired, latestDesired) {
 					cancel(errReconcileInputsChanged)
@@ -1435,12 +1411,7 @@ func (r *Reconciler) startsBeforePoll(p Plan, previous map[string]model.PoolObse
 	if len(p.Start) == 0 {
 		return p.Start
 	}
-	active := make(map[string]int, len(p.AdvertisedCapacity))
-	for _, w := range workers {
-		if w.Active() {
-			active[w.PoolID]++
-		}
-	}
+	active := activeWorkersByPool(workers)
 	withdrawing := make(map[string]bool)
 	for id, capacity := range p.AdvertisedCapacity {
 		if previous[id].MaxCapacity > max(capacity, active[id]) {
@@ -1545,21 +1516,22 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				*exec.operationErrors = append(*exec.operationErrors, err)
 				break
 			}
-			allowed, safetyChanged, admissionErr := r.freshStartAllowed(ctx, startAdmissionCheck{
+			check := startAdmissionCheck{
 				poolID:          decision.PoolID,
 				baseline:        exec.baseline,
 				batch:           batch,
 				reservedMemory:  *exec.reservedMemory,
 				latestResources: exec.latestResources,
-			})
-			if admissionErr != nil || safetyChanged {
+			}
+			allowed, safetyChanged := r.freshStartAllowed(ctx, check)
+			if safetyChanged {
 				exec.cancel(errReconcileInputsChanged)
 				return errReconcileInputsChanged
 			}
 			if !allowed {
 				break
 			}
-			name := r.nextRunnerName(decision.PoolID, exec.now)
+			name := r.nextRunnerName(exec.now)
 			resourceTier := r.resourceTier(decision.PoolID)
 			registrationStartedAt := time.Now()
 			jit, jitErr := RetryValue(ctx, r.backoffPolicy(), scaleset.Retryable, func(callCtx context.Context) (scaleset.JITConfig, error) {
@@ -1570,21 +1542,12 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 				exec.record("jit-config-error", safeScaleSetMessage("create JIT configuration", jitErr), decision.PoolID, scaleset.Retryable(jitErr), jitErr)
 				break
 			}
-			allowed, safetyChanged, admissionErr = r.freshStartAllowed(ctx, startAdmissionCheck{
-				poolID:          decision.PoolID,
-				baseline:        exec.baseline,
-				batch:           batch,
-				reservedMemory:  *exec.reservedMemory,
-				latestResources: exec.latestResources,
-			})
-			if admissionErr != nil || safetyChanged || !allowed {
-				cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
-				cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
-				cleanupCancel()
-				if cleanupErr != nil {
+			allowed, safetyChanged = r.freshStartAllowed(ctx, check)
+			if safetyChanged || !allowed {
+				if cleanupErr := r.deregisterDetached(ctx, decision.PoolID, jit.RunnerID()); cleanupErr != nil {
 					r.writeLog(ctx, LogEvent{At: time.Now().UTC(), Code: "unused-jit-runner-cleanup-error", Message: safeScaleSetMessage("deregister unused JIT runner", cleanupErr), PoolID: decision.PoolID})
 				}
-				if admissionErr != nil || safetyChanged {
+				if safetyChanged {
 					exec.cancel(errReconcileInputsChanged)
 					return errReconcileInputsChanged
 				}
@@ -1597,10 +1560,7 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 			if startErr != nil {
 				exec.record("worker-start-error", "one-job worker start failed; inventory will reconcile before retry", decision.PoolID, true, startErr)
 				if !RunnerStartMayBeActive(startErr) {
-					cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
-					cleanupErr := r.deregisterRunner(cleanupContext, decision.PoolID, jit.RunnerID())
-					cleanupCancel()
-					if cleanupErr != nil {
+					if cleanupErr := r.deregisterDetached(ctx, decision.PoolID, jit.RunnerID()); cleanupErr != nil {
 						exec.record("failed-start-runner-cleanup-error", safeScaleSetMessage("deregister runner after pre-start failure", cleanupErr), decision.PoolID, scaleset.Retryable(cleanupErr), cleanupErr)
 					}
 				}
@@ -1613,43 +1573,44 @@ func (r *Reconciler) executePlannedStarts(ctx context.Context, exec plannedStart
 	return nil
 }
 
-func (r *Reconciler) loadFreshSafetyInputs(ctx context.Context, baseline startAdmissionBaseline) (model.DesiredState, model.PowerSnapshot, bool, error) {
-	desired, err := r.deps.State.LoadDesired(ctx)
-	if errors.Is(err, statepkg.ErrNotFound) {
-		desired = model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}
-		err = nil
-	}
+func (r *Reconciler) deregisterDetached(ctx context.Context, poolID string, runnerID int64) error {
+	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.config.GitHub.RequestTimeout.Duration)
+	defer cancel()
+	return r.deregisterRunner(cleanupContext, poolID, runnerID)
+}
+
+func (r *Reconciler) loadFreshSafetyInputs(ctx context.Context, baseline startAdmissionBaseline) (desired model.DesiredState, power model.PowerSnapshot, changed bool) {
+	desired, err := r.loadDesiredOrDisabled(ctx)
 	if err != nil {
-		return model.DesiredState{}, model.PowerSnapshot{}, true, err
+		return model.DesiredState{}, model.PowerSnapshot{}, true
 	}
 	if r.ShuttingDown() {
-		desired.Mode = model.ModeDisabled
-		desired.TemporaryCapacityOverride = nil
+		forceDisabled(&desired)
 	}
 	if !sameAdmissionIntent(baseline.desired, desired) {
-		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
+		return model.DesiredState{}, model.PowerSnapshot{}, true
 	}
-	power, err := r.deps.Power.Snapshot(ctx)
+	power, err = r.deps.Power.Snapshot(ctx)
 	if err != nil {
-		return model.DesiredState{}, model.PowerSnapshot{}, true, err
+		return model.DesiredState{}, model.PowerSnapshot{}, true
 	}
 	if r.config.Power.Policy == config.PowerACOnly && power.ACConnected != baseline.power.ACConnected {
-		return model.DesiredState{}, model.PowerSnapshot{}, true, nil
+		return model.DesiredState{}, model.PowerSnapshot{}, true
 	}
-	return desired, power, false, nil
+	return desired, power, false
 }
 
 func (r *Reconciler) freshStartAllowed(
 	ctx context.Context,
 	check startAdmissionCheck,
-) (allowed bool, safetyChanged bool, err error) {
-	desired, power, changed, err := r.loadFreshSafetyInputs(ctx, check.baseline)
-	if err != nil || changed {
-		return false, true, err
+) (allowed bool, safetyChanged bool) {
+	desired, power, changed := r.loadFreshSafetyInputs(ctx, check.baseline)
+	if changed {
+		return false, true
 	}
 	resources, err := r.deps.Resources.Snapshot(ctx)
 	if err != nil {
-		return false, true, err
+		return false, true
 	}
 	if check.latestResources != nil {
 		*check.latestResources = resources
@@ -1665,13 +1626,13 @@ func (r *Reconciler) freshStartAllowed(
 		EngineMemoryTotalBytes: r.engineMemoryTotal, InputIdle: r.inputIdle, Now: now,
 	}
 	if plansStart(BuildPlan(input), check.poolID) {
-		return true, false, nil
+		return true, false
 	}
 	if check.reservedMemory > 0 || r.finalAdmissionAttempt || (resources == check.baseline.resources && check.batch.desktop == check.baseline.desktop) {
-		return false, false, nil
+		return false, false
 	}
 	input.Resources, input.Desktop = check.baseline.resources, check.baseline.desktop
-	return false, plansStart(BuildPlan(input), check.poolID), nil
+	return false, plansStart(BuildPlan(input), check.poolID)
 }
 
 func plansStart(plan Plan, poolID string) bool {
@@ -1885,13 +1846,22 @@ func findPool(pools []PoolSnapshot, id string) PoolSnapshot {
 	return PoolSnapshot{TargetID: id}
 }
 
-func containsActiveWorker(workers []model.Worker) bool {
+func poolObservationsByID(pools []model.PoolObservation) map[string]model.PoolObservation {
+	byID := make(map[string]model.PoolObservation, len(pools))
+	for _, pool := range pools {
+		byID[pool.ID] = pool
+	}
+	return byID
+}
+
+func activeWorkersByPool(workers []model.Worker) map[string]int {
+	active := make(map[string]int)
 	for _, worker := range workers {
 		if worker.Active() {
-			return true
+			active[worker.PoolID]++
 		}
 	}
-	return false
+	return active
 }
 
 func gamingTeardownConfirmed(targets []config.Target, pools []PoolSnapshot, acknowledged map[string]bool, confirmations map[string]int) bool {
