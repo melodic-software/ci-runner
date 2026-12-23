@@ -1,0 +1,7 @@
+{
+  "tools": {
+    "golangci": {
+      "maxFindings": 61
+    }
+  }
+}
