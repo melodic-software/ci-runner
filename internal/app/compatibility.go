@@ -132,10 +132,10 @@ func (m CompatibilityManifest) Validate(expectedControllerVersion string) error 
 	add(m.Controller.Version == expectedControllerVersion, "compatibility controller version does not match this executable")
 	add(m.ReleaseVersion == "v"+expectedControllerVersion, "compatibility releaseVersion does not match this executable")
 	expectedRepo, repoOK := expectedSourceRepository()
-	if !repoOK {
-		add(false, "injected source repository is invalid")
-	} else {
+	if repoOK {
 		add(m.Source.Repository == expectedRepo, fmt.Sprintf("compatibility source repository is not %s", expectedRepo))
+	} else {
+		add(false, "injected source repository is invalid")
 	}
 	add(shaPattern.MatchString(m.Source.SHA), "compatibility source SHA must be 40 lowercase hexadecimal characters")
 	add(m.Controller.WindowsArchive == fmt.Sprintf("ci-runner-v%s-windows-amd64.zip", expectedControllerVersion), "compatibility Windows archive name does not match this executable")

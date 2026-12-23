@@ -351,10 +351,10 @@ func (r *Reconciler) step(ctx context.Context, cancel context.CancelCauseFunc, m
 		record("desired-state-error", "desired state could not be read; capacity is held at zero", "", true, desiredLoadErr)
 	}
 	if observedLoadErr != nil {
-		if !recoveryOnly {
-			record("observed-state-error", "observed state could not be read; new work is blocked", "", true, observedLoadErr)
-		} else {
+		if recoveryOnly {
 			record("observed-state-recovered", "corrupt observed state was quarantined; exact configured listeners are held at zero and lifecycle mutations are suspended", "", false, observedLoadErr)
+		} else {
+			record("observed-state-error", "observed state could not be read; new work is blocked", "", true, observedLoadErr)
 		}
 	}
 

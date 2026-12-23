@@ -98,12 +98,7 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 	var traceProtocol, metricProtocol, endpoint string
 	metricInterval, metricTimeout := defaultMetricExportInterval, defaultMetricExportTimeout
 	var problems []error
-	if options.Export != nil {
-		traceEnabled, metricEnabled = options.Export.Traces, options.Export.Metrics
-		traceProtocol, metricProtocol = options.Export.Protocol, options.Export.Protocol
-		endpoint = options.Export.Endpoint
-		metricInterval, metricTimeout = options.Export.MetricExportInterval, options.Export.MetricExportTimeout
-	} else {
+	if options.Export == nil {
 		disabled, err := sdkDisabled(os.LookupEnv)
 		if err != nil {
 			return provider, []error{err}
@@ -115,6 +110,11 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 		traceEnabled, traceErr = signalEnabled(os.LookupEnv, "OTEL_TRACES_EXPORTER", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 		metricEnabled, metricErr = signalEnabled(os.LookupEnv, "OTEL_METRICS_EXPORTER", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
 		problems = compactErrors(traceErr, metricErr)
+	} else {
+		traceEnabled, metricEnabled = options.Export.Traces, options.Export.Metrics
+		traceProtocol, metricProtocol = options.Export.Protocol, options.Export.Protocol
+		endpoint = options.Export.Endpoint
+		metricInterval, metricTimeout = options.Export.MetricExportInterval, options.Export.MetricExportTimeout
 	}
 	if !traceEnabled && !metricEnabled {
 		return provider, problems
