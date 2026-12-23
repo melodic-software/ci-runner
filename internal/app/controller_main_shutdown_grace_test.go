@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/config"
-	"github.com/melodic-software/ci-runner/internal/control"
 	"github.com/melodic-software/ci-runner/internal/controller"
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 	"github.com/melodic-software/ci-runner/internal/model"
@@ -192,51 +191,14 @@ func loopTestConfig() config.Config {
 
 func TestRunControllerLoopHonorsStepDrainGraceOnShutdown(t *testing.T) {
 	t.Parallel()
-	cfg := loopTestConfig()
+	harness := startLoop(t, loopTestConfig(), 25*time.Millisecond)
+	defer close(harness.wedged.release)
 
-	wedged := &wedgedScaleSet{entered: make(chan struct{}), release: make(chan struct{})}
-	defer close(wedged.release)
-
-	rec, err := controller.NewReconciler(cfg, "1.0.0", controller.Dependencies{
-		ScaleSets: wedged,
-		Workers:   noopWorkerRuntime{},
-		Desktop:   noopDesktop{},
-		Power:     noopPower{},
-		Resources: noopResources{},
-		State:     memoryStateStore{},
-		Jobs:      noopJobs{},
-		Logs:      controller.DiscardLogSink{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err := controller.NewControlHandler(rec, 42)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv, err := control.NewServer(&stubListener{closed: make(chan struct{})}, handler)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- runControllerLoop(ctx, controllerLoopDeps{
-			cfg:                    cfg,
-			reconciler:             rec,
-			handler:                handler,
-			server:                 srv,
-			logs:                   controller.DiscardLogSink{},
-			stepDrainGraceOverride: 25 * time.Millisecond,
-		})
-	}()
-
-	<-wedged.entered
-	cancel()
+	<-harness.wedged.entered
+	harness.cancel()
 
 	select {
-	case err := <-done:
+	case err := <-harness.done:
 		if !errors.Is(err, errReconcileStepAbandoned) {
 			t.Fatalf("runControllerLoop err = %v, want errReconcileStepAbandoned", err)
 		}

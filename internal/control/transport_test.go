@@ -49,20 +49,26 @@ func (h *testHandler) AbortShutdown(requestID string) {
 	h.aborted = requestID
 }
 
-func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
+func startPipeTransport(t *testing.T, handler *testHandler) (*Server, *Client) {
+	t.Helper()
 	serverConnection, clientConnection := net.Pipe()
-	handler := &testHandler{}
 	server, err := NewServer(&singleConnectionListener{connection: serverConnection}, handler)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	go func() { _ = server.Serve(ctx) }()
 	client, err := NewClient(func(context.Context) (net.Conn, error) { return clientConnection, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
+	return server, client
+}
+
+func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
+	handler := &testHandler{}
+	_, client := startPipeTransport(t, handler)
 	expected := Status{ProcessID: 123, Version: "test"}
 	status, err := client.Shutdown(context.Background(), "test restart", expected, true)
 	if err != nil {
@@ -94,25 +100,13 @@ func TestTransportStatusAndTwoPhaseShutdown(t *testing.T) {
 }
 
 func TestTransportRejectsRestartAcceptanceWithoutRequestID(t *testing.T) {
-	serverConnection, clientConnection := net.Pipe()
-	handler := &testHandler{omitRestartRequestID: true}
-	server, err := NewServer(&singleConnectionListener{connection: serverConnection}, handler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	server, client := startPipeTransport(t, &testHandler{omitRestartRequestID: true})
 	defer func() {
 		if closeErr := server.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
 			t.Errorf("close server: %v", closeErr)
 		}
 	}()
-	go func() { _ = server.Serve(ctx) }()
-	client, err := NewClient(func(context.Context) (net.Conn, error) { return clientConnection, nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = client.Shutdown(context.Background(), "test restart", Status{ProcessID: 123, Version: "test"}, true)
+	_, err := client.Shutdown(context.Background(), "test restart", Status{ProcessID: 123, Version: "test"}, true)
 	if err == nil || !strings.Contains(err.Error(), "authenticated request ID") {
 		t.Fatalf("Shutdown error = %v, want missing authenticated request ID", err)
 	}

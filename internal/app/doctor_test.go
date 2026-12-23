@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,17 +47,44 @@ func (f *doctorInspectorFake) Inspect(ctx context.Context, request DoctorInspect
 	return append([]DoctorCheck(nil), f.checks...)
 }
 
+var doctorNow = time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
+
+func newDoctorTestApplication(t *testing.T, mode model.Mode, observed model.ObservedState) (*Application, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	store := state.NewMemoryStore()
+	if err := store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: mode, UpdatedAt: doctorNow}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveObserved(context.Background(), observed); err != nil {
+		t.Fatal(err)
+	}
+	inventory := host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}
+	if mode == model.ModeDisabled {
+		inventory = host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}
+	}
+	application, out, errOut := newTestApplication(t, "", store, nil)
+	application.dependencies.Config = doctorTestConfig()
+	application.dependencies.Now = func() time.Time { return doctorNow }
+	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: observed.Phase, Version: "1.2.3"}}
+	application.dependencies.Gaming = fakeGamingHost{inventory: inventory}
+	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	return application, out, errOut
+}
+
+func decodeDoctorChecks(t *testing.T, output string) []DoctorCheck {
+	t.Helper()
+	var result struct {
+		Checks []DoctorCheck `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil {
+		t.Fatalf("decode doctor JSON: %v\n%s", err, output)
+	}
+	return result.Checks
+}
+
 func TestDoctorDisabledHealthyRequiresLiveControllerAndExitsZero(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	inspector := &doctorInspectorFake{checks: []DoctorCheck{
 		{Name: "environment", Healthy: true, Detail: "verified"},
 		{Name: "bitlocker", Skipped: true, Detail: "explicit opt-in required"},
@@ -77,15 +105,7 @@ func TestDoctorDisabledHealthyRequiresLiveControllerAndExitsZero(t *testing.T) {
 
 func TestDoctorJSONDefaultsToNonElevatedInspectionWithoutWarning(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, errOut := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, errOut := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	inspector := &doctorInspectorFake{checks: []DoctorCheck{{
 		Name: "bitlocker", Skipped: true, Detail: "explicit opt-in required",
 	}}}
@@ -97,28 +117,14 @@ func TestDoctorJSONDefaultsToNonElevatedInspectionWithoutWarning(t *testing.T) {
 	if inspector.request.IncludeElevated || errOut.Len() != 0 {
 		t.Fatalf("default JSON doctor requested elevation or warned: request=%#v stderr=%q", inspector.request, errOut.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("decode doctor JSON: %v\n%s", err, out.String())
-	}
-	if check := doctorCheckNamed(t, result.Checks, "bitlocker"); !check.Skipped {
+	if check := doctorCheckNamed(t, decodeDoctorChecks(t, out.String()), "bitlocker"); !check.Skipped {
 		t.Fatalf("default JSON BitLocker check = %#v, want skipped", check)
 	}
 }
 
 func TestDoctorLeavesTheInspectionRoomForTheElevatedProbeBudget(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, errOut := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, errOut := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	inspector := &doctorInspectorFake{checks: []DoctorCheck{{Name: "bitlocker", Healthy: true, Detail: "verified"}}}
 	application.dependencies.Doctor = inspector
 
@@ -136,15 +142,7 @@ func TestDoctorLeavesTheInspectionRoomForTheElevatedProbeBudget(t *testing.T) {
 
 func TestDoctorIncludeElevatedWarnsBeforeInspectionAndPreservesJSON(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, errOut := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, errOut := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	warnedBeforeInspection := false
 	inspector := &doctorInspectorFake{
 		beforeInspect: func() {
@@ -160,25 +158,12 @@ func TestDoctorIncludeElevatedWarnsBeforeInspectionAndPreservesJSON(t *testing.T
 	if !inspector.request.IncludeElevated || !warnedBeforeInspection {
 		t.Fatalf("elevated request or warning order is wrong: request=%#v warnedBeforeInspection=%t stderr=%q", inspector.request, warnedBeforeInspection, errOut.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("doctor --json output was corrupted by the warning: %v\n%s", err, out.String())
-	}
+	decodeDoctorChecks(t, out.String())
 }
 
 func TestDoctorAdvisoryPendingRebootWarnsWithoutDegradingExitCode(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{
 		{Name: "pending-os-reboot", Advisory: true, Detail: "OS reboot pending (component-servicing)"},
 	}}
@@ -192,14 +177,9 @@ func TestDoctorAdvisoryPendingRebootWarnsWithoutDegradingExitCode(t *testing.T) 
 }
 
 type verifyingGamingHost struct {
-	inventory    host.GamingInventory
+	fakeGamingHost
 	verification host.GamingVerification
 	verifyErr    error
-}
-
-func (f verifyingGamingHost) Inventory(context.Context) host.GamingInventory { return f.inventory }
-func (verifyingGamingHost) StopAll(context.Context) error {
-	return errors.New("CLI must not stop host directly")
 }
 
 func (f verifyingGamingHost) Verify(context.Context) (host.GamingVerification, error) {
@@ -208,16 +188,9 @@ func (f verifyingGamingHost) Verify(context.Context) (host.GamingVerification, e
 
 func TestDoctorExitsZeroInGamingModeWhenTheDesktopProbeCouldNotAnswer(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeGaming, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseGaming))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseGaming, Version: "1.2.3"}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeGaming, healthyDoctorObserved(doctorNow, model.PhaseGaming))
 	application.dependencies.Gaming = verifyingGamingHost{
-		inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusUnknown, Problems: []string{"Docker Desktop status: probe did not complete"}},
+		fakeGamingHost: fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusUnknown, Problems: []string{"Docker Desktop status: probe did not complete"}}},
 		verification: host.GamingVerification{
 			DesktopUnverified: true,
 			DockerUnreachable: true,
@@ -225,7 +198,6 @@ func TestDoctorExitsZeroInGamingModeWhenTheDesktopProbeCouldNotAnswer(t *testing
 		},
 		verifyErr: errors.New("query Docker Desktop status: probe did not complete"),
 	}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitOK {
 		t.Fatalf("an unverifiable postcondition degraded the gaming-mode exit code to %d; output:\n%s", code, out.String())
@@ -240,16 +212,9 @@ func TestDoctorExitsZeroInGamingModeWhenTheDesktopProbeCouldNotAnswer(t *testing
 
 func TestDoctorStillFailsInGamingModeWhenAPostconditionIsObservedViolated(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeGaming, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseGaming))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseGaming, Version: "1.2.3"}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeGaming, healthyDoctorObserved(doctorNow, model.PhaseGaming))
 	application.dependencies.Gaming = verifyingGamingHost{
-		inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusUnknown},
+		fakeGamingHost: fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusUnknown}},
 		verification: host.GamingVerification{
 			DesktopUnverified:    true,
 			DockerUnreachable:    true,
@@ -257,7 +222,6 @@ func TestDoctorStillFailsInGamingModeWhenAPostconditionIsObservedViolated(t *tes
 		},
 		verifyErr: errors.New("WSL distributions are still running: [Ubuntu]"),
 	}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("an observed postcondition violation must degrade the exit code, got %d; output:\n%s", code, out.String())
@@ -269,15 +233,7 @@ func TestDoctorStillFailsInGamingModeWhenAPostconditionIsObservedViolated(t *tes
 
 func TestDoctorJSONPreservesAdvisoryClassification(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{
 		{Name: "pending-os-reboot", Advisory: true, Detail: "OS reboot pending (windows-update)"},
 	}}
@@ -285,13 +241,7 @@ func TestDoctorJSONPreservesAdvisoryClassification(t *testing.T) {
 	if code := application.Run(context.Background(), []string{"host", "doctor", "--json"}); code != ExitOK {
 		t.Fatalf("advisory pending reboot degraded JSON doctor exit code to %d; output:\n%s", code, out.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("decode doctor JSON: %v\n%s", err, out.String())
-	}
-	check := doctorCheckNamed(t, result.Checks, "pending-os-reboot")
+	check := doctorCheckNamed(t, decodeDoctorChecks(t, out.String()), "pending-os-reboot")
 	if !check.Advisory || check.Healthy || check.Skipped {
 		t.Fatalf("JSON pending reboot check = %#v, want an unhealthy advisory", check)
 	}
@@ -299,16 +249,9 @@ func TestDoctorJSONPreservesAdvisoryClassification(t *testing.T) {
 
 func TestDoctorRejectsPersistedReadyStateWhenControllerIsUnavailable(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseReady))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseReady))
 	application.dependencies.Control = doctorControlFake{err: control.ErrUnavailable}
 	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d", code, ExitDegraded)
@@ -320,16 +263,7 @@ func TestDoctorRejectsPersistedReadyStateWhenControllerIsUnavailable(t *testing.
 
 func TestDoctorRejectsStaleObservedHeartbeatDespiteLiveControlPlane(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now.Add(-time.Hour), model.PhaseReady))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow.Add(-time.Hour), model.PhaseReady))
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d", code, ExitDegraded)
@@ -352,16 +286,7 @@ func TestDoctorReconcileLiveness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-			store := state.NewMemoryStore()
-			_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-			_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now.Add(-tc.heartbeatAge), model.PhaseReady))
-			application, out, _ := newTestApplication(t, "", store, nil)
-			application.dependencies.Config = doctorTestConfig()
-			application.dependencies.Now = func() time.Time { return now }
-			application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-			application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-			application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+			application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow.Add(-tc.heartbeatAge), model.PhaseReady))
 
 			if code := application.Run(context.Background(), []string{"host", "doctor"}); code != tc.wantCode {
 				t.Fatalf("doctor exit code = %d, want %d; output:\n%s", code, tc.wantCode, out.String())
@@ -388,14 +313,7 @@ func TestReconcileLivenessLimitScalesTheIntervalAboveAFloor(t *testing.T) {
 
 func TestDoctorRequiresLocalEngineOnlyForEnabledComputePhase(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseReady))
-	application, _, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
+	application, _, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseReady))
 	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning}}
 	inspector := &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 	application.dependencies.Doctor = inspector
@@ -452,22 +370,13 @@ func TestListenerAcknowledgementGraceBudgetsAFullRetryEnvelopePerConvergenceLeg(
 
 func TestListenerAcknowledgementStaysAHardFaultForAWedgedListener(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 	grace := listenerAcknowledgementGrace(doctorTestConfig())
 
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	observed := healthyDoctorObserved(now, model.PhaseReady)
+	observed := healthyDoctorObserved(doctorNow, model.PhaseReady)
 	observed.Pools[0].CapacityAcknowledged = false
-	observed.Pools[0].UpdatedAt = now.Add(-10 * grace)
-	_ = store.SaveObserved(context.Background(), observed)
+	observed.Pools[0].UpdatedAt = doctorNow.Add(-10 * grace)
 
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, observed)
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d (sustained non-acknowledgement must stay a hard fault)\n%s", code, ExitDegraded, out.String())
@@ -479,7 +388,6 @@ func TestListenerAcknowledgementStaysAHardFaultForAWedgedListener(t *testing.T) 
 
 func TestDoctorAllowsOnlyBoundedListenerAcknowledgementTransition(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 	grace := listenerAcknowledgementGrace(doctorTestConfig())
 	for _, test := range []struct {
 		name       string
@@ -487,25 +395,17 @@ func TestDoctorAllowsOnlyBoundedListenerAcknowledgementTransition(t *testing.T) 
 		wantCode   int
 		wantMarker string
 	}{
-		{name: "within-grace", transition: now.Add(-15 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
-		{name: "benign-busy-fleet-lag", transition: now.Add(-129 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
-		{name: "at-grace", transition: now.Add(-grace), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
-		{name: "past-grace", transition: now.Add(-grace - time.Second), wantCode: ExitDegraded, wantMarker: "[FAIL] github-listener/organization"},
+		{name: "within-grace", transition: doctorNow.Add(-15 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
+		{name: "benign-busy-fleet-lag", transition: doctorNow.Add(-129 * time.Second), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
+		{name: "at-grace", transition: doctorNow.Add(-grace), wantCode: ExitOK, wantMarker: "[PASS] github-listener/organization"},
+		{name: "past-grace", transition: doctorNow.Add(-grace - time.Second), wantCode: ExitDegraded, wantMarker: "[FAIL] github-listener/organization"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			store := state.NewMemoryStore()
-			_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-			observed := healthyDoctorObserved(now, model.PhaseReady)
+			observed := healthyDoctorObserved(doctorNow, model.PhaseReady)
 			observed.Pools[0].CapacityAcknowledged = false
 			observed.Pools[0].UpdatedAt = test.transition
-			_ = store.SaveObserved(context.Background(), observed)
-			application, out, _ := newTestApplication(t, "", store, nil)
-			application.dependencies.Config = doctorTestConfig()
-			application.dependencies.Now = func() time.Time { return now }
-			application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-			application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-			application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+			application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, observed)
 
 			if code := application.Run(context.Background(), []string{"host", "doctor"}); code != test.wantCode {
 				t.Fatalf("doctor exit code = %d, want %d\n%s", code, test.wantCode, out.String())
@@ -519,16 +419,7 @@ func TestDoctorAllowsOnlyBoundedListenerAcknowledgementTransition(t *testing.T) 
 
 func TestDoctorFailsNeverReadyControllerWhenEnabledAndObservedDisabled(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d; output:\n%s", code, ExitDegraded, out.String())
@@ -540,16 +431,8 @@ func TestDoctorFailsNeverReadyControllerWhenEnabledAndObservedDisabled(t *testin
 
 func TestDoctorAllowsStartingPhaseWithinStartupGrace(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now.Add(-500 * time.Millisecond)})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseStarting))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseStarting, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseStarting))
+	_ = application.dependencies.Store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: doctorNow.Add(-500 * time.Millisecond)})
 
 	code := application.Run(context.Background(), []string{"host", "doctor"})
 	if code != ExitOK {
@@ -562,16 +445,8 @@ func TestDoctorAllowsStartingPhaseWithinStartupGrace(t *testing.T) {
 
 func TestDoctorFailsStartingPhaseAfterStartupGrace(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now.Add(-2 * time.Second)})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseStarting))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseStarting, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseStarting))
+	_ = application.dependencies.Store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: doctorNow.Add(-2 * time.Second)})
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d after startup grace\n%s", code, ExitDegraded, out.String())
@@ -583,20 +458,11 @@ func TestDoctorFailsStartingPhaseAfterStartupGrace(t *testing.T) {
 
 func TestDoctorFailsGitHubListenerWhenAcknowledgedCapacityIsZeroWithDesiredWorkers(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	observed := healthyDoctorObserved(now, model.PhaseReady)
+	observed := healthyDoctorObserved(doctorNow, model.PhaseReady)
 	observed.Pools[0].CapacityAcknowledged = true
 	observed.Pools[0].DesiredWorkers = 3
 	observed.Pools[0].MaxCapacity = 0
-	_ = store.SaveObserved(context.Background(), observed)
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, observed)
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d; output:\n%s", code, ExitDegraded, out.String())
@@ -611,20 +477,11 @@ func TestDoctorFailsGitHubListenerWhenAcknowledgedCapacityIsZeroWithDesiredWorke
 
 func TestDoctorAllowsAcknowledgedZeroDuringPlannedDrain(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	observed := healthyDoctorObserved(now, model.PhaseDraining)
+	observed := healthyDoctorObserved(doctorNow, model.PhaseDraining)
 	observed.Pools[0].CapacityAcknowledged = true
 	observed.Pools[0].DesiredWorkers = 3
 	observed.Pools[0].MaxCapacity = 0
-	_ = store.SaveObserved(context.Background(), observed)
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDraining, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, observed)
 
 	code := application.Run(context.Background(), []string{"host", "doctor"})
 	if code != ExitOK {
@@ -637,16 +494,7 @@ func TestDoctorAllowsAcknowledgedZeroDuringPlannedDrain(t *testing.T) {
 
 func TestDoctorFailsCapacityStarvedWhenResourceConstrainedAndAllPoolsZero(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseResourceConstrained))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseResourceConstrained, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseResourceConstrained))
 
 	if code := application.Run(context.Background(), []string{"host", "doctor"}); code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want %d; output:\n%s", code, ExitDegraded, out.String())
@@ -658,18 +506,9 @@ func TestDoctorFailsCapacityStarvedWhenResourceConstrainedAndAllPoolsZero(t *tes
 
 func TestDoctorDoesNotReportCapacityStarvedWhileWorkIsActive(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	observed := healthyDoctorObserved(now, model.PhaseResourceConstrained)
+	observed := healthyDoctorObserved(doctorNow, model.PhaseResourceConstrained)
 	observed.Workers = []model.Worker{{ID: "busy", PoolID: "organization", State: model.WorkerBusy}}
-	_ = store.SaveObserved(context.Background(), observed)
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseResourceConstrained, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, observed)
 
 	code := application.Run(context.Background(), []string{"host", "doctor"})
 	if code != ExitOK {
@@ -682,27 +521,12 @@ func TestDoctorDoesNotReportCapacityStarvedWhileWorkIsActive(t *testing.T) {
 
 func TestDoctorDisabledModeStaysHealthyAndNamesPostRebootEnable(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseDisabled))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
 
 	if code := application.Run(context.Background(), []string{"host", "doctor", "--json"}); code != ExitOK {
 		t.Fatalf("doctor exit code = %d, want healthy disabled mode; output:\n%s", code, out.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("decode doctor JSON: %v\n%s", err, out.String())
-	}
-	check := doctorCheckNamed(t, result.Checks, "desired-state")
+	check := doctorCheckNamed(t, decodeDoctorChecks(t, out.String()), "desired-state")
 	if !check.Healthy {
 		t.Fatalf("desired-state = %#v, want healthy for an intentional disable", check)
 	}
@@ -713,27 +537,12 @@ func TestDoctorDisabledModeStaysHealthyAndNamesPostRebootEnable(t *testing.T) {
 
 func TestDoctorEnabledModeDoesNotRequireHostEnable(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, UpdatedAt: now})
-	_ = store.SaveObserved(context.Background(), healthyDoctorObserved(now, model.PhaseReady))
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
-	application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseReady, Version: "1.2.3"}}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusRunning, DockerReachable: true}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
+	application, out, _ := newDoctorTestApplication(t, model.ModeEnabled, healthyDoctorObserved(doctorNow, model.PhaseReady))
 
 	if code := application.Run(context.Background(), []string{"host", "doctor", "--json"}); code != ExitOK {
 		t.Fatalf("doctor exit code = %d, want healthy enabled mode; output:\n%s", code, out.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("decode doctor JSON: %v\n%s", err, out.String())
-	}
-	check := doctorCheckNamed(t, result.Checks, "desired-state")
+	check := doctorCheckNamed(t, decodeDoctorChecks(t, out.String()), "desired-state")
 	if !check.Healthy || check.Detail != string(model.ModeEnabled) {
 		t.Fatalf("desired-state = %#v, want healthy detail %q", check, model.ModeEnabled)
 	}
@@ -744,25 +553,15 @@ func TestDoctorEnabledModeDoesNotRequireHostEnable(t *testing.T) {
 
 func TestDoctorMissingDesiredStateSaysRebootDoesNotEnable(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
-	store := state.NewMemoryStore()
-	application, out, _ := newTestApplication(t, "", store, nil)
-	application.dependencies.Config = doctorTestConfig()
-	application.dependencies.Now = func() time.Time { return now }
+	application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, healthyDoctorObserved(doctorNow, model.PhaseDisabled))
+	application.dependencies.Store = state.NewMemoryStore()
 	application.dependencies.Control = doctorControlFake{err: control.ErrUnavailable}
-	application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
-	application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 
-	if code := application.Run(context.Background(), []string{"host", "doctor", "--json"}); code != ExitDegraded {
+	code := application.Run(context.Background(), []string{"host", "doctor", "--json"})
+	if code != ExitDegraded {
 		t.Fatalf("doctor exit code = %d, want degraded while desired state is missing; output:\n%s", code, out.String())
 	}
-	var result struct {
-		Checks []DoctorCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
-		t.Fatalf("decode doctor JSON: %v\n%s", err, out.String())
-	}
-	check := doctorCheckNamed(t, result.Checks, "desired-state")
+	check := doctorCheckNamed(t, decodeDoctorChecks(t, out.String()), "desired-state")
 	if check.Healthy || !strings.Contains(check.Detail, "run host enable, disable, or game") || !strings.Contains(check.Detail, "reboot does not enable") {
 		t.Fatalf("desired-state = %#v, want uninitialized guidance that a reboot does not enable", check)
 	}
@@ -836,28 +635,20 @@ func TestDoctorWarnsOnLowMemoryZeroSwapPoolsWithoutDegradingExitCode(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			now := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 			cfg := doctorTestConfig()
 			cfg.Resources.Worker = tc.defaults
 			cfg.GitHub.Targets = tc.targets
-			observed := healthyDoctorObserved(now, model.PhaseDisabled)
+			observed := healthyDoctorObserved(doctorNow, model.PhaseDisabled)
 			observed.Pools = make([]model.PoolObservation, 0, len(tc.targets))
 			for _, target := range tc.targets {
 				observed.Pools = append(observed.Pools, model.PoolObservation{
-					ID: target.ID, ScaleSetID: 42, ListenerID: "listener", CapacityAcknowledged: true, UpdatedAt: now,
+					ID: target.ID, ScaleSetID: 42, ListenerID: "listener", CapacityAcknowledged: true, UpdatedAt: doctorNow,
 				})
 			}
 
 			runDoctor := func(extraArgs ...string) (int, string) {
-				store := state.NewMemoryStore()
-				_ = store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: now})
-				_ = store.SaveObserved(context.Background(), observed)
-				application, out, _ := newTestApplication(t, "", store, nil)
+				application, out, _ := newDoctorTestApplication(t, model.ModeDisabled, observed)
 				application.dependencies.Config = cfg
-				application.dependencies.Now = func() time.Time { return now }
-				application.dependencies.Control = doctorControlFake{status: control.Status{ProcessID: 42, Phase: model.PhaseDisabled, Version: "1.2.3"}}
-				application.dependencies.Gaming = fakeGamingHost{inventory: host.GamingInventory{DesktopStatus: host.DesktopStatusStopped}}
-				application.dependencies.Doctor = &doctorInspectorFake{checks: []DoctorCheck{{Name: "environment", Healthy: true, Detail: "verified"}}}
 				args := append([]string{"host", "doctor"}, extraArgs...)
 				return application.Run(context.Background(), args), out.String()
 			}
@@ -882,20 +673,15 @@ func TestDoctorWarnsOnLowMemoryZeroSwapPoolsWithoutDegradingExitCode(t *testing.
 			if jsonCode != ExitOK {
 				t.Fatalf("json doctor exit code = %d, want %d; output:\n%s", jsonCode, ExitOK, jsonOut)
 			}
-			var result struct {
-				Checks []DoctorCheck `json:"checks"`
-			}
-			if err := json.Unmarshal([]byte(jsonOut), &result); err != nil {
-				t.Fatalf("decode doctor JSON: %v\n%s", err, jsonOut)
-			}
+			checks := decodeDoctorChecks(t, jsonOut)
 			for poolID, wantFragment := range tc.wantWarnPools {
-				check := doctorCheckNamed(t, result.Checks, "pool-memory-swap/"+poolID)
+				check := doctorCheckNamed(t, checks, "pool-memory-swap/"+poolID)
 				if !check.Advisory || check.Healthy || check.Skipped || !strings.Contains(check.Detail, wantFragment) {
 					t.Fatalf("pool-memory-swap/%s = %#v, want unhealthy advisory containing %q", poolID, check, wantFragment)
 				}
 			}
 			for _, poolID := range tc.wantCleanPools {
-				for _, check := range result.Checks {
+				for _, check := range checks {
 					if check.Name == "pool-memory-swap/"+poolID {
 						t.Fatalf("JSON doctor unexpectedly included %#v for healthy pool %q", check, poolID)
 					}

@@ -107,23 +107,30 @@ func TestCompleteControllerShutdownFailsClosedWithoutReceipt(t *testing.T) {
 		shutdownErr error
 		signal      controller.ShutdownSignal
 		writer      *recordingRestartReceiptWriter
+		wantErr     func(error) bool
 	}{
 		"shutdown failure": {
 			shutdownErr: shutdownFailure,
 			signal:      controller.ShutdownSignal{RequestID: "restart-request-1", Restart: true},
 			writer:      &recordingRestartReceiptWriter{},
+			wantErr:     func(err error) bool { return errors.Is(err, shutdownFailure) },
 		},
 		"receipt failure": {
-			signal: controller.ShutdownSignal{RequestID: "restart-request-1", Restart: true},
-			writer: &recordingRestartReceiptWriter{err: receiptFailure},
+			signal:  controller.ShutdownSignal{RequestID: "restart-request-1", Restart: true},
+			writer:  &recordingRestartReceiptWriter{err: receiptFailure},
+			wantErr: func(err error) bool { return errors.Is(err, receiptFailure) },
 		},
 		"missing request ID": {
 			signal: controller.ShutdownSignal{Restart: true},
 			writer: &recordingRestartReceiptWriter{},
+			wantErr: func(err error) bool {
+				return err != nil && err.Error() == "restart completion receipt dependencies are invalid"
+			},
 		},
 		"ordinary stop": {
-			signal: controller.ShutdownSignal{RequestID: "stop-request-1"},
-			writer: &recordingRestartReceiptWriter{},
+			signal:  controller.ShutdownSignal{RequestID: "stop-request-1"},
+			writer:  &recordingRestartReceiptWriter{},
+			wantErr: func(err error) bool { return err == nil },
 		},
 	}
 	for name, test := range tests {
@@ -142,14 +149,8 @@ func TestCompleteControllerShutdownFailsClosedWithoutReceipt(t *testing.T) {
 			if len(test.writer.receipts) != 0 {
 				t.Fatalf("failure produced receipt: %#v", test.writer.receipts)
 			}
-			if name == "shutdown failure" && !errors.Is(err, shutdownFailure) {
-				t.Fatalf("error = %v, want shutdown failure", err)
-			}
-			if name == "receipt failure" && !errors.Is(err, receiptFailure) {
-				t.Fatalf("error = %v, want receipt failure", err)
-			}
-			if name == "ordinary stop" && err != nil {
-				t.Fatalf("ordinary stop error = %v", err)
+			if !test.wantErr(err) {
+				t.Fatalf("unexpected completion error: %v", err)
 			}
 		})
 	}
