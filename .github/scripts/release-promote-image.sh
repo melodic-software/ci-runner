@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+shopt -s inherit_errexit
 
 : "${WORKER_DIGEST:?WORKER_DIGEST is required}"
 : "${WORKER_CANDIDATE:?WORKER_CANDIDATE is required}"
