@@ -1,10 +1,19 @@
 package telemetry
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
+
+func failedExport(signal exportSignal, message string) error {
+	return &signalExportError{signal: signal, err: errors.New(message)}
+}
 
 func newRecordingSink(notices *[]ExportNotice, tracesEnabled, metricsEnabled bool) *exportDegradedSink {
 	return newExportDegradedSink(func(notice ExportNotice) {
@@ -17,7 +26,7 @@ func TestExportDegradedSinkLogsUnreachableOnce(t *testing.T) {
 	var notices []ExportNotice
 	sink := newRecordingSink(&notices, true, true)
 
-	exportErr := errors.New(`traces export: exporter export timeout: rpc error: code = Unavailable desc = connection refused`)
+	exportErr := failedExport(exportSignalTraces, `traces export: exporter export timeout: rpc error: code = Unavailable desc = connection refused`)
 	for range 5 {
 		sink.handle(exportErr)
 	}
@@ -37,7 +46,7 @@ func TestExportDegradedSinkEmitsSummaryAfterInterval(t *testing.T) {
 	sink := newRecordingSink(&notices, false, true)
 	sink.now = func() time.Time { return now }
 
-	exportErr := errors.New("metrics export: exporter export timeout: dial tcp 127.0.0.1:4317: connect: connection refused")
+	exportErr := failedExport(exportSignalMetrics, "metrics export: exporter export timeout: dial tcp 127.0.0.1:4317: connect: connection refused")
 	sink.handle(exportErr)
 	sink.handle(exportErr)
 	sink.handle(exportErr)
@@ -58,7 +67,7 @@ func TestExportDegradedSinkLogsRestoredAfterSuccess(t *testing.T) {
 	var notices []ExportNotice
 	sink := newRecordingSink(&notices, true, false)
 
-	exportErr := errors.New("traces export: exporter export timeout")
+	exportErr := failedExport(exportSignalTraces, "traces export: exporter export timeout")
 	sink.handle(exportErr)
 	sink.recordSuccess(exportSignalTraces)
 
@@ -80,8 +89,8 @@ func TestExportDegradedSinkRestoresOnlyAfterAllSignalsRecover(t *testing.T) {
 	var notices []ExportNotice
 	sink := newRecordingSink(&notices, true, true)
 
-	traceErr := errors.New("traces export: exporter export timeout")
-	metricErr := errors.New("metrics export: exporter export timeout")
+	traceErr := failedExport(exportSignalTraces, "traces export: exporter export timeout")
+	metricErr := failedExport(exportSignalMetrics, "metrics export: exporter export timeout")
 	sink.handle(traceErr)
 	sink.handle(metricErr)
 	sink.recordSuccess(exportSignalTraces)
@@ -95,6 +104,26 @@ func TestExportDegradedSinkRestoresOnlyAfterAllSignalsRecover(t *testing.T) {
 	sink.recordSuccess(exportSignalMetrics)
 	if len(notices) != 2 || notices[0].Kind != ExportNoticeUnreachable || notices[1].Kind != ExportNoticeRestored {
 		t.Fatalf("notices = %#v, want unreachable then restored after both signals recover", notices)
+	}
+}
+
+func TestRejectedMetricUploadDegradesOnlyMetrics(t *testing.T) {
+	t.Parallel()
+	collector := httptest.NewServer(http.NotFoundHandler())
+	defer collector.Close()
+	upload, err := newMetricExporter(context.Background(), "http/protobuf", collector.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices []ExportNotice
+	sink := newRecordingSink(&notices, true, true)
+	exporter := &instrumentedMetricExporter{Exporter: upload, sink: sink}
+	for range 3 {
+		sink.handle(exporter.Export(context.Background(), &metricdata.ResourceMetrics{}))
+	}
+	sink.recordSuccess(exportSignalMetrics)
+	if len(notices) != 2 || notices[0].Kind != ExportNoticeUnreachable || notices[1].Kind != ExportNoticeRestored {
+		t.Fatalf("notices = %#v, want one unreachable then restored", notices)
 	}
 }
 
@@ -119,7 +148,7 @@ func TestExportDegradedSinkStartupProbeDoesNotDuplicateUnreachableNotice(t *test
 
 	probeErr := errors.New("OTLP endpoint probe failed: dial tcp 127.0.0.1:4317: connect: connection refused")
 	sink.markUnreachable(probeErr)
-	sink.handle(errors.New("traces export: exporter export timeout"))
+	sink.handle(failedExport(exportSignalTraces, "traces export: exporter export timeout"))
 
 	if len(notices) != 1 || notices[0].Kind != ExportNoticeUnreachable {
 		t.Fatalf("notices = %#v, want single startup unreachable notice", notices)
@@ -151,31 +180,5 @@ func TestEndpointHostPort(t *testing.T) {
 		if host != test.host || port != test.port {
 			t.Fatalf("endpointHostPort(%q, %q) = %q:%q, want %q:%q", test.endpoint, test.protocol, host, port, test.host, test.port)
 		}
-	}
-}
-
-func TestIsExportError(t *testing.T) {
-	t.Parallel()
-	if !isExportError(errors.New("traces export: exporter export timeout")) {
-		t.Fatal("expected export error classification")
-	}
-	if isExportError(errors.New("duplicate metric instrument registration")) {
-		t.Fatal("did not expect export error classification")
-	}
-}
-
-func TestExportErrorSignals(t *testing.T) {
-	t.Parallel()
-	enabled := map[exportSignal]struct{}{
-		exportSignalTraces:  {},
-		exportSignalMetrics: {},
-	}
-	traceSignals := exportErrorSignals(errors.New("traces export: timeout"), enabled)
-	if len(traceSignals) != 1 || traceSignals[0] != exportSignalTraces {
-		t.Fatalf("trace signals = %#v", traceSignals)
-	}
-	metricSignals := exportErrorSignals(errors.New("metrics export: timeout"), enabled)
-	if len(metricSignals) != 1 || metricSignals[0] != exportSignalMetrics {
-		t.Fatalf("metric signals = %#v", metricSignals)
 	}
 }

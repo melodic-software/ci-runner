@@ -181,18 +181,30 @@ func (s *JSONLogSink) run() {
 		case s.queueSpace <- struct{}{}:
 		default:
 		}
-		request.result <- s.write(request.event)
-		if len(s.requests) == 0 {
-			s.mu.Lock()
-			if s.writer != nil {
-				_ = s.writer.Flush()
+		err := s.write(request.event)
+		if err != nil || len(s.requests) == 0 {
+			if flushErr := s.flush(); err == nil {
+				err = flushErr
 			}
-			s.mu.Unlock()
 		}
+		request.result <- err
 	}
 	s.mu.Lock()
 	s.closeErr = s.closeFileLocked()
 	s.mu.Unlock()
+}
+
+func (s *JSONLogSink) flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writer == nil {
+		return nil
+	}
+	if err := s.writer.Flush(); err != nil {
+		s.writer.Reset(s.file)
+		return fmt.Errorf("flush controller log: %w", err)
+	}
+	return nil
 }
 
 func (s *JSONLogSink) write(event controller.LogEvent) error {

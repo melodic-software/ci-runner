@@ -17,6 +17,14 @@ function deprecationUrl(version) {
   return `https://api.github.com/repos/melodic-software/ci-runner/actions/runners/deprecations/${version}`;
 }
 
+function deprecationPayload(version, registration, runtime) {
+  return {
+    runner_version: version,
+    registration_deprecates_at: registration,
+    runtime_deprecates_at: runtime,
+  };
+}
+
 function runPwsh(command, env = {}) {
   return spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], {
     encoding: "utf8",
@@ -93,14 +101,7 @@ function invokeWithHttpError(statusName, message, headerPairs = {}) {
 }
 
 test("active runner version returns active status without drift or cooldown override", () => {
-  const result = evaluatePayload(
-    {
-      runner_version: "2.339.1",
-      registration_deprecates_at: null,
-      runtime_deprecates_at: null,
-    },
-    { version: "2.339.1" },
-  );
+  const result = evaluatePayload(deprecationPayload("2.339.1", null, null), { version: "2.339.1" });
   assert.equal(result.available, true);
   assert.equal(result.status, "active");
   assert.equal(result.overrideCooldown, false);
@@ -112,11 +113,7 @@ test("active runner version returns active status without drift or cooldown over
 });
 
 test("imminent runner deprecation within 14 days emits critical hardFail drift and overrides cooldown", () => {
-  const result = evaluatePayload({
-    runner_version: "2.338.0",
-    registration_deprecates_at: null,
-    runtime_deprecates_at: "2027-01-04T12:00:00Z",
-  });
+  const result = evaluatePayload(deprecationPayload("2.338.0", null, "2027-01-04T12:00:00Z"));
   assert.equal(result.status, "imminent");
   assert.equal(result.overrideCooldown, true);
   assert.equal(result.daysRemaining, 14);
@@ -129,11 +126,7 @@ test("imminent runner deprecation within 14 days emits critical hardFail drift a
 });
 
 test("runner deprecation one second beyond the lead window emits advisory notice only", () => {
-  const result = evaluatePayload({
-    runner_version: "2.338.0",
-    registration_deprecates_at: null,
-    runtime_deprecates_at: "2027-01-04T12:00:01Z",
-  });
+  const result = evaluatePayload(deprecationPayload("2.338.0", null, "2027-01-04T12:00:01Z"));
   assert.equal(result.status, "advisory");
   assert.equal(result.overrideCooldown, false);
   assert.equal(result.driftEntry, null);
@@ -142,14 +135,9 @@ test("runner deprecation one second beyond the lead window emits advisory notice
 });
 
 test("already-deprecated runner version emits critical hardFail drift with elapsed ageDays", () => {
-  const result = evaluatePayload(
-    {
-      runner_version: "2.335.0",
-      registration_deprecates_at: null,
-      runtime_deprecates_at: "2026-12-11T12:00:00Z",
-    },
-    { version: "2.335.0" },
-  );
+  const result = evaluatePayload(deprecationPayload("2.335.0", null, "2026-12-11T12:00:00Z"), {
+    version: "2.335.0",
+  });
   assert.equal(result.status, "deprecated");
   assert.equal(result.overrideCooldown, true);
   assert.equal(result.driftEntry.dependency, "actions-runner-deprecation");
@@ -185,11 +173,7 @@ test("transient 5xx, rate-limit, and permission errors degrade gracefully while 
 });
 
 test("registration deprecation date alone triggers imminent critical drift", () => {
-  const result = evaluatePayload({
-    runner_version: "2.338.0",
-    registration_deprecates_at: "2027-01-04T12:00:00Z",
-    runtime_deprecates_at: null,
-  });
+  const result = evaluatePayload(deprecationPayload("2.338.0", "2027-01-04T12:00:00Z", null));
   assert.equal(result.status, "imminent");
   assert.equal(result.overrideCooldown, true);
   assert.equal(result.daysRemaining, 14);
@@ -205,11 +189,7 @@ test("earlier of the registration and runtime dates decides the status", () => {
     [later, sooner, "runtime"],
     [sooner, later, "registration"],
   ]) {
-    const result = evaluatePayload({
-      runner_version: "2.338.0",
-      registration_deprecates_at: registration,
-      runtime_deprecates_at: runtime,
-    });
+    const result = evaluatePayload(deprecationPayload("2.338.0", registration, runtime));
     assert.equal(result.status, "imminent");
     assert.equal(result.daysRemaining, 7);
     assert.equal(result.driftEntry.latest, `${expectedKind} deprecates ${sooner}`);
@@ -217,14 +197,9 @@ test("earlier of the registration and runtime dates decides the status", () => {
 });
 
 test("custom lead window widens the imminent range", () => {
-  const result = evaluatePayload(
-    {
-      runner_version: "2.338.0",
-      registration_deprecates_at: null,
-      runtime_deprecates_at: "2027-01-10T12:00:00Z",
-    },
-    { leadDays: 30 },
-  );
+  const result = evaluatePayload(deprecationPayload("2.338.0", null, "2027-01-10T12:00:00Z"), {
+    leadDays: 30,
+  });
   assert.equal(result.status, "imminent");
   assert.equal(result.leadDays, 30);
   assert.equal(result.overrideCooldown, true);
@@ -233,11 +208,7 @@ test("custom lead window widens the imminent range", () => {
 });
 
 test("deprecation timestamp equal to now counts as deprecated", () => {
-  const result = evaluatePayload({
-    runner_version: "2.338.0",
-    registration_deprecates_at: nowIso,
-    runtime_deprecates_at: null,
-  });
+  const result = evaluatePayload(deprecationPayload("2.338.0", nowIso, null));
   assert.equal(result.status, "deprecated");
   assert.equal(result.overrideCooldown, true);
   assert.equal(result.driftEntry.critical, true);
@@ -259,11 +230,7 @@ test("network transport failure degrades to unavailable with its cause", () => {
 });
 
 test("malformed deprecation timestamp fails closed and names its field", () => {
-  const run = invokeWithPayload({
-    runner_version: "2.338.0",
-    registration_deprecates_at: null,
-    runtime_deprecates_at: "not-a-valid-date",
-  });
+  const run = invokeWithPayload(deprecationPayload("2.338.0", null, "not-a-valid-date"));
   assert.notEqual(run.status, 0);
   assert.match(run.stderr + run.stdout, /unparsable runtime_deprecates_at/u);
 });

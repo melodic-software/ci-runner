@@ -302,37 +302,29 @@ func capacityRestoredFromZero(previous, current map[string]int) bool {
 }
 
 func advertisedCapacityExceedsMemoryFunding(advertised map[string]int, resources model.ResourceSnapshot, workers []model.Worker, cfg config.Config, engineMemoryTotal uint64) bool {
-	total := 0
-	for _, capacity := range advertised {
-		total += capacity
-	}
-	if total == 0 {
-		return false
-	}
-	return memoryFundingSlots(resources, workers, cfg, engineMemoryTotal) < total
+	return capacityDecreased(advertised, memoryAffordableAdvertisedCapacity(advertised, resources, workers, cfg, engineMemoryTotal))
 }
 
 func memoryAffordableAdvertisedCapacity(advertised map[string]int, resources model.ResourceSnapshot, workers []model.Worker, cfg config.Config, engineMemoryTotal uint64) map[string]int {
-	remaining := memoryFundingSlots(resources, workers, cfg, engineMemoryTotal)
-	result := make(map[string]int, len(advertised))
-	for poolID, capacity := range advertised {
-		result[poolID] = min(capacity, remaining)
-		remaining -= result[poolID]
-	}
-	return result
-}
-
-func memoryFundingSlots(resources model.ResourceSnapshot, workers []model.Worker, cfg config.Config, engineMemoryTotal uint64) int {
 	gate := evaluateMemoryBasis(PlanInput{
 		Config: cfg, Workers: workers, Resources: resources, EngineMemoryTotalBytes: engineMemoryTotal,
 	})
-	active := 0
-	for _, worker := range workers {
-		if worker.Active() {
-			active++
-		}
+	var reserved map[string]int
+	if gate.budget > 0 {
+		reserved = activeWorkersByPool(workers)
 	}
-	return gate.advertisementLimit(cfg.Resources.Worker.Memory, active)
+	result := make(map[string]int, len(advertised))
+	for _, target := range sortedTargetsByPriority(cfg.GitHub.Targets) {
+		capacity := min(advertised[target.ID], reserved[target.ID])
+		if !gate.floorBlocked {
+			workerMemory := min(target.EffectiveWorker(cfg.Resources.Worker).Memory, cfg.Resources.Worker.Memory)
+			added := min(advertised[target.ID]-capacity, affordableWorkerCount(gate.remaining, workerMemory))
+			capacity += added
+			gate.remaining -= uint64(added) * uint64(workerMemory)
+		}
+		result[target.ID] = capacity
+	}
+	return result
 }
 
 func (gate memoryBasis) advertisementLimit(workerMemory config.ByteSize, active int) int {

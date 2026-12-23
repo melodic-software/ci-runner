@@ -523,7 +523,7 @@ func TestValidLogMarkerAvoidsPostExitArchiveFailure(t *testing.T) {
 		t.Fatal("successfully finalized marker-bearing worker was retained")
 	}
 	sink.mu.Lock()
-	if len(sink.resources) != 1 || sink.resources[0].Source != resourceEvidenceSourceCgroup || sink.resources[0].Memory.PeakBytes != 1986422374 {
+	if len(sink.resources) != 1 || sink.resources[0].Source != resourceEvidenceSourceCgroup || sink.resources[0].Memory.PeakBytes != 1986422374 || sink.resources[0].Missing == nil {
 		t.Fatalf("marker evidence = %#v", sink.resources)
 	}
 	if len(sink.logs) != 1 {

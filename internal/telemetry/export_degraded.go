@@ -41,6 +41,15 @@ const (
 	exportSignalMetrics
 )
 
+type signalExportError struct {
+	signal exportSignal
+	err    error
+}
+
+func (e *signalExportError) Error() string { return e.err.Error() }
+
+func (e *signalExportError) Unwrap() error { return e.err }
+
 type exportDegradedSink struct {
 	notify          func(ExportNotice)
 	mu              sync.Mutex
@@ -80,7 +89,8 @@ func (s *exportDegradedSink) handle(err error) {
 	if err == nil {
 		return
 	}
-	if !isExportError(err) {
+	var failure *signalExportError
+	if !errors.As(err, &failure) {
 		s.notify(ExportNotice{Kind: ExportNoticeOther, Err: err})
 		return
 	}
@@ -88,48 +98,37 @@ func (s *exportDegradedSink) handle(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	signals := exportErrorSignals(err, s.enabled)
-	if len(signals) == 0 {
-		return
-	}
-
 	wasDegraded := len(s.degraded) > 0
-	newlyDegraded := false
-	for _, signal := range signals {
-		if _, already := s.degraded[signal]; already {
-			continue
-		}
-		s.degraded[signal] = struct{}{}
-		newlyDegraded = true
-	}
-
-	if !wasDegraded && newlyDegraded {
-		s.lastErr = err
-		s.suppressed = 0
-		s.lastSummaryAt = s.now()
-		s.notify(ExportNotice{Kind: ExportNoticeUnreachable, Err: err})
-		return
-	}
-
+	s.degraded[failure.signal] = struct{}{}
 	if !wasDegraded {
+		s.enterDegradedLocked(err)
 		return
 	}
 
 	s.suppressed++
-	if s.lastErr == nil {
-		s.lastErr = err
-	}
 	if s.now().Sub(s.lastSummaryAt) >= s.summaryInterval {
 		s.emitSummaryLocked()
 	}
 }
 
+func (s *exportDegradedSink) enterDegradedLocked(err error) {
+	s.lastErr = err
+	s.suppressed = 0
+	s.lastSummaryAt = s.now()
+	s.notify(ExportNotice{Kind: ExportNoticeUnreachable, Err: err})
+}
+
+func (s *exportDegradedSink) recordExport(signal exportSignal, err error) error {
+	if err != nil {
+		return &signalExportError{signal: signal, err: err}
+	}
+	s.recordSuccess(signal)
+	return nil
+}
+
 func (s *exportDegradedSink) recordSuccess(signal exportSignal) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, enabled := s.enabled[signal]; !enabled {
-		return
-	}
 	if _, degraded := s.degraded[signal]; !degraded {
 		return
 	}
@@ -154,16 +153,10 @@ func (s *exportDegradedSink) markUnreachable(err error) {
 	for signal := range s.enabled {
 		s.degraded[signal] = struct{}{}
 	}
-	s.lastErr = err
-	s.suppressed = 0
-	s.lastSummaryAt = s.now()
-	s.notify(ExportNotice{Kind: ExportNoticeUnreachable, Err: err})
+	s.enterDegradedLocked(err)
 }
 
 func (s *exportDegradedSink) emitSummaryLocked() {
-	if s.suppressed == 0 {
-		return
-	}
 	s.notify(ExportNotice{
 		Kind:       ExportNoticeDegradedSummary,
 		Err:        s.lastErr,
@@ -171,33 +164,6 @@ func (s *exportDegradedSink) emitSummaryLocked() {
 	})
 	s.suppressed = 0
 	s.lastSummaryAt = s.now()
-}
-
-func exportErrorSignals(err error, enabled map[exportSignal]struct{}) []exportSignal {
-	message := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(message, "traces export:"):
-		if _, ok := enabled[exportSignalTraces]; ok {
-			return []exportSignal{exportSignalTraces}
-		}
-	case strings.Contains(message, "metrics export:"):
-		if _, ok := enabled[exportSignalMetrics]; ok {
-			return []exportSignal{exportSignalMetrics}
-		}
-	}
-	signals := make([]exportSignal, 0, len(enabled))
-	for signal := range enabled {
-		signals = append(signals, signal)
-	}
-	return signals
-}
-
-func isExportError(err error) bool {
-	message := strings.ToLower(err.Error())
-	return strings.Contains(message, " export:") ||
-		strings.Contains(message, "export timeout") ||
-		strings.Contains(message, "failed to export") ||
-		strings.Contains(message, "exporter export")
 }
 
 func probeEndpointReachable(endpoint, protocol string) error {
@@ -216,12 +182,7 @@ func probeEndpointReachable(endpoint, protocol string) error {
 func endpointHostPort(endpoint, protocol string) (string, string, error) {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
-		switch protocol {
-		case "grpc":
-			return "127.0.0.1", "4317", nil
-		default:
-			return "127.0.0.1", "4318", nil
-		}
+		return "127.0.0.1", defaultOTLPPort(protocol), nil
 	}
 	explicitScheme := strings.Contains(endpoint, "://")
 	if !explicitScheme {
@@ -261,47 +222,19 @@ func defaultOTLPPort(protocol string) string {
 }
 
 type instrumentedTraceExporter struct {
-	inner sdktrace.SpanExporter
-	sink  *exportDegradedSink
+	sdktrace.SpanExporter
+	sink *exportDegradedSink
 }
 
 func (e *instrumentedTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
-	err := e.inner.ExportSpans(ctx, spans)
-	if err == nil {
-		e.sink.recordSuccess(exportSignalTraces)
-	}
-	return err
-}
-
-func (e *instrumentedTraceExporter) Shutdown(ctx context.Context) error {
-	return e.inner.Shutdown(ctx)
+	return e.sink.recordExport(exportSignalTraces, e.SpanExporter.ExportSpans(ctx, spans))
 }
 
 type instrumentedMetricExporter struct {
-	inner metric.Exporter
-	sink  *exportDegradedSink
-}
-
-func (e *instrumentedMetricExporter) Temporality(kind metric.InstrumentKind) metricdata.Temporality {
-	return e.inner.Temporality(kind)
-}
-
-func (e *instrumentedMetricExporter) Aggregation(kind metric.InstrumentKind) metric.Aggregation {
-	return e.inner.Aggregation(kind)
+	metric.Exporter
+	sink *exportDegradedSink
 }
 
 func (e *instrumentedMetricExporter) Export(ctx context.Context, metrics *metricdata.ResourceMetrics) error {
-	err := e.inner.Export(ctx, metrics)
-	if err == nil {
-		e.sink.recordSuccess(exportSignalMetrics)
-	}
-	return err
-}
-
-func (e *instrumentedMetricExporter) ForceFlush(ctx context.Context) error {
-	return e.inner.ForceFlush(ctx)
-}
-
-func (e *instrumentedMetricExporter) Shutdown(ctx context.Context) error {
-	return e.inner.Shutdown(ctx)
+	return e.sink.recordExport(exportSignalMetrics, e.Exporter.Export(ctx, metrics))
 }

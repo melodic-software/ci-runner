@@ -330,12 +330,12 @@ func findTombstonedAdopted(catalog jobindex.Catalog, adopted []ArtifactMetadata)
 	tombstoned := make(map[string]struct{})
 	for _, record := range catalog.Records {
 		if record.TombstonedAt != nil {
-			tombstoned[record.PoolID+"\x00"+record.RunnerName] = struct{}{}
+			tombstoned[jobindex.RecordKey(record.PoolID, record.RunnerName)] = struct{}{}
 		}
 	}
 	var matches []TombstonedAdoptedContainer
 	for _, metadata := range adopted {
-		key := metadata.PoolID + "\x00" + metadata.WorkerName
+		key := jobindex.RecordKey(metadata.PoolID, metadata.WorkerName)
 		if _, frozen := tombstoned[key]; frozen {
 			matches = append(matches, TombstonedAdoptedContainer{
 				ContainerID: metadata.ContainerID,

@@ -140,12 +140,18 @@ paths:
   diagnostics: 'C:\Users\runner\AppData\Local\ci-runner\diagnostics'
 `
 
-func TestLoadValidConfiguration(t *testing.T) {
-	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
+func mustLoad(t *testing.T, input string) Config {
+	t.Helper()
+	cfg, err := Load(strings.NewReader(input))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return cfg
+}
+
+func TestLoadValidConfiguration(t *testing.T) {
+	t.Parallel()
+	cfg := mustLoad(t, validYAML)
 	if cfg.Resources.Worker.Memory != ByteSize(8<<30) {
 		t.Fatalf("memory = %d", cfg.Resources.Worker.Memory)
 	}
@@ -166,15 +172,12 @@ func TestLoadValidConfiguration(t *testing.T) {
 
 func TestLoadIgnoresLegacyHealthWatchdog(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, validYAML)
 	if len(cfg.Warnings) != 0 {
 		t.Fatalf("warnings = %q, want none", cfg.Warnings)
 	}
 	legacy := validYAML + "healthWatchdog:\n  alertWebhook: https://example.invalid/hook\n  checkInterval: 1m\n  heartbeatStaleMultiplier: 3\n  jobsSizeWarningPercent: 90\n"
-	cfg, err = Load(strings.NewReader(legacy))
+	cfg, err := Load(strings.NewReader(legacy))
 	if err != nil {
 		t.Fatalf("legacy healthWatchdog block must still load: %v", err)
 	}
@@ -189,10 +192,7 @@ func TestLoadDefaultsOmittedWorkerImagePullTimeout(t *testing.T) {
 	if input == validYAML {
 		t.Fatal("test fixture did not contain the expected workerImage block")
 	}
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if cfg.WorkerImage.PullTimeout.Duration != defaultWorkerImagePullTimeout {
 		t.Fatalf("workerImage.pullTimeout (omitted) = %s, want the default %s", cfg.WorkerImage.PullTimeout.Duration, defaultWorkerImagePullTimeout)
 	}
@@ -200,10 +200,7 @@ func TestLoadDefaultsOmittedWorkerImagePullTimeout(t *testing.T) {
 
 func TestValidateRejectsNegativeWorkerImagePullTimeout(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, validYAML)
 	cfg.WorkerImage.PullTimeout.Duration = -time.Minute
 	validateErr := cfg.Validate()
 	if validateErr == nil || !strings.Contains(validateErr.Error(), "workerImage.pullTimeout") {
@@ -217,17 +214,11 @@ func TestLoadOptionalElevatedProbeTimeout(t *testing.T) {
 	if input == validYAML {
 		t.Fatal("test fixture did not contain the expected controller block")
 	}
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if cfg.Controller.ElevatedProbeTimeout.Duration != 3*time.Minute {
 		t.Fatalf("controller.elevatedProbeTimeout = %s, want 3m", cfg.Controller.ElevatedProbeTimeout.Duration)
 	}
-	omitted, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	omitted := mustLoad(t, validYAML)
 	if omitted.Controller.ElevatedProbeTimeout.Duration != 0 {
 		t.Fatalf("controller.elevatedProbeTimeout (omitted) = %s, want zero so the consumer's default applies", omitted.Controller.ElevatedProbeTimeout.Duration)
 	}
@@ -235,10 +226,7 @@ func TestLoadOptionalElevatedProbeTimeout(t *testing.T) {
 
 func TestValidateRejectsNegativeElevatedProbeTimeout(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, validYAML)
 	cfg.Controller.ElevatedProbeTimeout.Duration = -time.Minute
 	validateErr := cfg.Validate()
 	if validateErr == nil || !strings.Contains(validateErr.Error(), "controller.elevatedProbeTimeout") {
@@ -250,10 +238,7 @@ func TestLoadLegacySchemaVersionOneDefaultsMemoryCapacityIncreaseMarginToZero(t 
 	t.Parallel()
 	input := strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1)
 	input = strings.Replace(input, "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1)
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if cfg.SchemaVersion != LegacySchemaVersion || cfg.Resources.MemoryCapacityIncreaseMarginPct != 0 {
 		t.Fatalf("legacy config = schema %d, margin %g", cfg.SchemaVersion, cfg.Resources.MemoryCapacityIncreaseMarginPct)
 	}
@@ -265,10 +250,7 @@ func TestLoadWorkerMemoryBudget(t *testing.T) {
 	if input == validYAML {
 		t.Fatal("test fixture did not contain the expected resources block")
 	}
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if cfg.Resources.WorkerMemoryBudget != ByteSize(36<<30) {
 		t.Fatalf("workerMemoryBudget = %d, want 36GiB", cfg.Resources.WorkerMemoryBudget)
 	}
@@ -276,10 +258,7 @@ func TestLoadWorkerMemoryBudget(t *testing.T) {
 
 func TestLoadOmittedWorkerMemoryBudgetStaysZero(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, validYAML)
 	if cfg.Resources.WorkerMemoryBudget != 0 {
 		t.Fatalf("workerMemoryBudget = %d, want unset zero", cfg.Resources.WorkerMemoryBudget)
 	}
@@ -288,10 +267,7 @@ func TestLoadOmittedWorkerMemoryBudgetStaysZero(t *testing.T) {
 func TestLoadInteractiveCap(t *testing.T) {
 	t.Parallel()
 	input := strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 5m\n", 1)
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if cfg.Resources.InteractiveMaximumConcurrentWorkers != 2 || cfg.Resources.InteractiveIdleThreshold.Duration != 5*time.Minute {
 		t.Fatalf("interactive cap = %d after %s, want 2 after 5m", cfg.Resources.InteractiveMaximumConcurrentWorkers, cfg.Resources.InteractiveIdleThreshold.Duration)
 	}
@@ -308,10 +284,7 @@ func TestLoadConfiguredTelemetry(t *testing.T) {
   metricExportTimeout: 10s
 paths:
 `, 1)
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	if !cfg.Telemetry.Enabled() || cfg.Telemetry.Protocol != "grpc" || cfg.Telemetry.MetricExportInterval.Duration != 15*time.Second {
 		t.Fatalf("telemetry = %#v", cfg.Telemetry)
 	}
@@ -363,10 +336,7 @@ func TestTargetWorkerOverridesInheritUnspecifiedGlobalValues(t *testing.T) {
           memory: 24GiB
           memorySwap: 24GiB
       warmIdle: 1`, 1)
-	cfg, err := Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, input)
 	worker, ok := cfg.WorkerForTarget("melodic-org")
 	if !ok {
 		t.Fatal("configured target was not resolved")
@@ -379,18 +349,12 @@ func TestTargetWorkerOverridesInheritUnspecifiedGlobalValues(t *testing.T) {
 
 func TestTargetSeccompProfileAcceptsTheEmbeddedName(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load(strings.NewReader(validYAML))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg := mustLoad(t, validYAML)
 	if got := cfg.SeccompProfileForTarget("melodic-org"); got != "" {
 		t.Fatalf("omitted seccompProfile = %q, want empty (Docker default)", got)
 	}
 	input := strings.Replace(validYAML, "      warmIdle: 1", "      seccompProfile: userns\n      warmIdle: 1", 1)
-	cfg, err = Load(strings.NewReader(input))
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg = mustLoad(t, input)
 	if got := cfg.SeccompProfileForTarget("melodic-org"); got != "userns" {
 		t.Fatalf("seccompProfile = %q, want userns", got)
 	}
@@ -431,20 +395,14 @@ func TestTargetWorkerOverridesUseGlobalValidationContract(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			global, err := Load(strings.NewReader(validYAML))
-			if err != nil {
-				t.Fatal(err)
-			}
+			global := mustLoad(t, validYAML)
 			test.mutate(&global.Resources.Worker)
 			globalErr := global.Validate()
 			if globalErr == nil || !strings.Contains(globalErr.Error(), "resources.worker."+test.field) {
 				t.Fatalf("global validation error = %v", globalErr)
 			}
 
-			target, err := Load(strings.NewReader(validYAML))
-			if err != nil {
-				t.Fatal(err)
-			}
+			target := mustLoad(t, validYAML)
 			invalid := target.Resources.Worker
 			test.mutate(&invalid)
 			target.GitHub.Targets[0].Resources.Worker = &WorkerOverrides{
@@ -528,15 +486,10 @@ func TestLoadRejectsMultipleDocuments(t *testing.T) {
 
 func TestLoadRejectsInvalidUnits(t *testing.T) {
 	t.Parallel()
-	for _, replacement := range []string{"memory: 8GB", "cpuObservationWindow: 60"} {
+	for replacement, valid := range map[string]string{"memory: 8GB": "memory: 8GiB", "cpuObservationWindow: 60": "cpuObservationWindow: 60s"} {
 		t.Run(replacement, func(t *testing.T) {
 			t.Parallel()
-			input := validYAML
-			if strings.HasPrefix(replacement, "memory") {
-				input = strings.Replace(input, "memory: 8GiB", replacement, 1)
-			} else {
-				input = strings.Replace(input, "cpuObservationWindow: 60s", replacement, 1)
-			}
+			input := strings.Replace(validYAML, valid, replacement, 1)
 			if _, err := Load(strings.NewReader(input)); err == nil {
 				t.Fatal("expected invalid unit to fail")
 			}

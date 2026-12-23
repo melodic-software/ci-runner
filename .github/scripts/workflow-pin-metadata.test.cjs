@@ -19,42 +19,32 @@ function jobBlock(source, name) {
   return lines.slice(start + 1, next === -1 ? lines.length : next);
 }
 
+function captures(lines, pattern) {
+  return lines.map((line) => pattern.exec(line)).filter((match) => match !== null);
+}
+
 function directMappingKeys(lines) {
-  return lines
-    .map((line) => /^ {4}([A-Za-z0-9_-]+):(?:\s.*)?$/u.exec(line)?.[1])
-    .filter((key) => key !== undefined);
+  return captures(lines, /^ {4}([A-Za-z0-9_-]+):(?:\s.*)?$/u).map((match) => match[1]);
+}
+
+function nestedLines(lines, name, kind) {
+  const start = lines.indexOf(`    ${name}:`);
+  assert.notEqual(start, -1, `${name} ${kind} is missing`);
+  const nested = lines.slice(start + 1);
+  const end = nested.findIndex((line) => /^ {4}\S/u.test(line));
+  return end === -1 ? nested : nested.slice(0, end);
 }
 
 function nestedMapping(lines, name) {
-  const start = lines.indexOf(`    ${name}:`);
-  assert.notEqual(start, -1, `${name} mapping is missing`);
-  const entries = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^ {4}\S/u.test(line)) {
-      break;
-    }
-    const match = /^ {6}([A-Za-z0-9_-]+):\s*(\S.*)$/u.exec(line);
-    if (match) {
-      entries.push([match[1], match[2]]);
-    }
-  }
-  return Object.fromEntries(entries);
+  const entries = captures(
+    nestedLines(lines, name, "mapping"),
+    /^ {6}([A-Za-z0-9_-]+):\s*(\S.*)$/u,
+  );
+  return Object.fromEntries(entries.map((match) => [match[1], match[2]]));
 }
 
 function directList(lines, name) {
-  const start = lines.indexOf(`    ${name}:`);
-  assert.notEqual(start, -1, `${name} list is missing`);
-  const entries = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^ {4}\S/u.test(line)) {
-      break;
-    }
-    const match = /^ {6}-\s+(\S+)$/u.exec(line);
-    if (match) {
-      entries.push(match[1]);
-    }
-  }
-  return entries;
+  return captures(nestedLines(lines, name, "list"), /^ {6}-\s+(\S+)$/u).map((match) => match[1]);
 }
 
 test("pr-run-checks-go uses the exact reusable caller contract", () => {
