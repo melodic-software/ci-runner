@@ -79,17 +79,7 @@ func TestOfficialStatisticsBatchesJobEvents(t *testing.T) {
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	sink := &batchRecordingSink{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID:         "melo-desk-001",
-		Version:        "0.1.0",
-		RequestTimeout: time.Second,
-		Secrets:        fakeSecretStore{},
-		Events:         sink,
-		Factory:        &fakeOfficialFactory{api: api},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, sink, nil)
 	id, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)

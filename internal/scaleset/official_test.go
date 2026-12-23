@@ -72,13 +72,7 @@ func TestOfficialStatisticsReportsCapacityAcknowledgesAcquiresAndTracksJobs(t *t
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	observer := &recordingJobEventObserver{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Observer: observer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, nil, observer)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -126,13 +120,7 @@ func TestOfficialUnassignedCanceledCompletionAcknowledgesAndLaterCapacityRecover
 	api := newFakeOfficialAPI()
 	events := &recordingJobEventSink{}
 	observer := &recordingJobEventObserver{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: events, Observer: observer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, events, observer)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -179,13 +167,7 @@ func TestOfficialIdentifiedCompletionIsPersistedExactly(t *testing.T) {
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	events := &recordingJobEventSink{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: events,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, events, nil)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -246,13 +228,7 @@ func TestOfficialAnonymousCompletionConflictingWithBatchStartFailsBeforePersiste
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	events := &recordingJobEventSink{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: events,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, events, nil)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -280,13 +256,7 @@ func TestOfficialIdentifiedStartAndCompletionInSameBatchConverge(t *testing.T) {
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	events := &recordingJobEventSink{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: events,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, events, nil)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -355,13 +325,7 @@ func TestOfficialPersistenceFailurePreventsAcquireAndMessageAcknowledgement(t *t
 	t.Parallel()
 	api := newFakeOfficialAPI()
 	persistErr := errors.New("jobs.json unavailable")
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: failingJobEventSink{err: persistErr},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, failingJobEventSink{err: persistErr}, nil)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -545,13 +509,7 @@ func TestOfficialPersistencePrecedesDeleteAndDeleteFailureNeverAcquires(t *testi
 	api.session.deleteErr = deleteErr
 	events := &recordingJobEventSink{}
 	observer := &recordingJobEventObserver{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Events: events, Observer: observer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, events, observer)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -599,13 +557,7 @@ func TestOfficialAcquireFailureRetainsPersistedActiveJobState(t *testing.T) {
 	api := newFakeOfficialAPI()
 	api.session.acquireErr = errors.New("acquire failed after irreversible delete")
 	observer := &recordingJobEventObserver{}
-	client, err := NewOfficialClient(OfficialOptions{
-		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: &fakeOfficialFactory{api: api}, Observer: observer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newOfficialWithEvents(t, &fakeOfficialFactory{api: api}, nil, observer)
 	identity, err := client.Ensure(context.Background(), testDefinition(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -830,9 +782,14 @@ func TestOfficialRateLimitedForbiddenStaysForbidden(t *testing.T) {
 
 func newOfficialForTest(t *testing.T, factory officialFactory) *OfficialClient {
 	t.Helper()
+	return newOfficialWithEvents(t, factory, nil, nil)
+}
+
+func newOfficialWithEvents(t *testing.T, factory officialFactory, events JobEventSink, observer JobEventObserver) *OfficialClient {
+	t.Helper()
 	client, err := NewOfficialClient(OfficialOptions{
 		HostID: "melo-desk-001", Version: "test", RequestTimeout: time.Minute,
-		Secrets: fakeSecretStore{}, Factory: factory,
+		Secrets: fakeSecretStore{}, Factory: factory, Events: events, Observer: observer,
 	})
 	if err != nil {
 		t.Fatal(err)
