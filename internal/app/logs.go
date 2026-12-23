@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/melodic-software/ci-runner/internal/clock"
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 	dockerruntime "github.com/melodic-software/ci-runner/internal/runtime/docker"
 )
@@ -29,8 +30,10 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 	purge := flags.Bool("purge", false, "remove unreferenced worker artifacts")
 	confirm := flags.Bool("confirm", false, "apply reference-based purge deletions")
 	jsonOutput := flags.Bool("json", false, "write machine-readable audit or purge output")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1 {
-		if modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1 {
+	parseErr := flags.Parse(args)
+	conflicting := modeCount(*follow, *jobID != "", *cleanup, *audit, *purge) > 1
+	if parseErr != nil || flags.NArg() != 0 || conflicting {
+		if conflicting {
 			writeln(a.errOut, "--follow, --job, --cleanup, --audit, and --purge are mutually exclusive")
 		}
 		return ExitUsage
@@ -68,10 +71,7 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 			}
 			return ExitOK
 		}
-		if err := writeArtifactAudit(a.out, report); err != nil {
-			writef(a.errOut, "write audit report: %v\n", err)
-			return ExitRuntime
-		}
+		writeArtifactAudit(a.out, report)
 		return ExitOK
 	}
 	if *purge {
@@ -87,10 +87,7 @@ func (a *Application) logs(ctx context.Context, args []string) int {
 			}
 			return ExitOK
 		}
-		if err := writeArtifactPurge(a.out, result); err != nil {
-			writef(a.errOut, "write purge result: %v\n", err)
-			return ExitRuntime
-		}
+		writeArtifactPurge(a.out, result)
 		return ExitOK
 	}
 	if err := a.dependencies.Logs.Write(ctx, a.out, *follow, *jobID); err != nil {
@@ -160,17 +157,8 @@ func (f FileLogs) Write(ctx context.Context, destination io.Writer, follow bool,
 		if err := errors.Join(copyErr, closeErr); err != nil {
 			return err
 		}
-		if !follow {
+		if !follow || clock.Sleep(ctx, interval) != nil {
 			return nil
-		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return nil
-		case <-timer.C:
 		}
 	}
 }
