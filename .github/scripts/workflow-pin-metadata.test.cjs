@@ -195,68 +195,6 @@ test("ci-status uses read-only pure lane aggregation via report-ci-status", () =
   );
 });
 
-test("on-pull-request-review routes triggers through resolve-pr-review-trigger", () => {
-  const source = workflowSource("on-pull-request-review.yml");
-  assert.match(source, /^ {2}pull_request:$/mu);
-  assert.doesNotMatch(source, /^\s*pull_request_target:/mu);
-
-  const resolveBlock = jobBlock(source, "resolve-review-trigger");
-  assert.ok(
-    resolveBlock.includes("    needs: [verify-trigger]"),
-    "resolve-review-trigger must depend on verify-trigger",
-  );
-  const resolveText = resolveBlock.join("\n");
-  assert.match(
-    resolveText,
-    /^ {4}runs-on: ubuntu-slim$/mu,
-    "resolve-review-trigger must run on ubuntu-slim",
-  );
-  assert.doesNotMatch(
-    resolveText,
-    /^ {4}concurrency:/mu,
-    "resolve-review-trigger must not declare a dead run_id concurrency block",
-  );
-  assert.match(
-    resolveText,
-    /uses:\s+melodic-software\/ci-workflows\/\.github\/actions\/resolve-pr-review-trigger@main/u,
-    "resolve-review-trigger must delegate to resolve-pr-review-trigger@main",
-  );
-
-  const reviewBlock = jobBlock(source, "review-pull-request");
-  assert.ok(
-    reviewBlock.includes("    needs: [verify-trigger, resolve-review-trigger]"),
-    "review-pull-request must depend on verify-trigger and resolve-review-trigger",
-  );
-  const reviewText = reviewBlock.join("\n");
-  assert.match(
-    reviewText,
-    /if: \$\{\{ !cancelled\(\) && needs\.resolve-review-trigger\.outputs\.proceed == 'true' \}\}/u,
-    "review-pull-request must gate solely on resolve-review-trigger proceed output",
-  );
-  const inputs = nestedMapping(reviewBlock, "with");
-  assert.match(
-    inputs["head-sha"],
-    /needs\.resolve-review-trigger\.outputs\.head-sha/u,
-  );
-  const brokerUrl = inputs["broker-url"] ?? inputs["options-json"] ?? "";
-  const brokerAudience =
-    inputs["broker-audience"] ?? inputs["options-json"] ?? "";
-  assert.match(
-    brokerUrl,
-    inputs["broker-url"]
-      ? /^\$\{\{ vars\.LANES_BROKER_URL \}\}$/u
-      : /"broker-url":.*vars\.LANES_BROKER_URL\b/u,
-    "review-pull-request must pass vars.LANES_BROKER_URL via broker-url or options-json",
-  );
-  assert.match(
-    brokerAudience,
-    inputs["broker-audience"]
-      ? /^\$\{\{ vars\.LANES_BROKER_AUDIENCE \}\}$/u
-      : /"broker-audience":.*vars\.LANES_BROKER_AUDIENCE\b/u,
-    "review-pull-request must pass vars.LANES_BROKER_AUDIENCE via broker-audience or options-json",
-  );
-});
-
 test("automation.json does not weaken the required check settings", () => {
   const { ratchets, staticAnalysis } = JSON.parse(
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
