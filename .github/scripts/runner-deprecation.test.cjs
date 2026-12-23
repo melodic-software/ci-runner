@@ -31,50 +31,60 @@ function runPwsh(command, env = {}) {
   );
 }
 
-function evaluatePayload(payload, options = {}) {
-  const version = options.version ?? "2.338.0";
-  const leadDays = options.leadDays ?? 14;
-  const command = [
-    "Set-StrictMode -Version Latest",
-    "$ErrorActionPreference = 'Stop'",
-    ". $env:DEPRECATION_SCRIPT",
-    "function Invoke-RestMethod { param($Headers, $Uri) $env:MOCK_PAYLOAD | ConvertFrom-Json }",
-    "$headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }",
-    "$raw = Get-RunnerVersionDeprecation -Repository 'melodic-software/ci-runner' -Version $env:TEST_VERSION -Headers $headers",
-    "$status = Resolve-RunnerDeprecationStatus -Deprecation $raw -PinnedVersion $env:TEST_VERSION -Now ([DateTimeOffset]::Parse($env:NOW_ISO)) -LeadDays ([int]$env:LEAD_DAYS)",
-    "$status | ConvertTo-Json -Depth 6 -Compress",
-  ].join("\n");
-  const run = runPwsh(command, {
-    MOCK_PAYLOAD: JSON.stringify(payload),
-    TEST_VERSION: version,
-    LEAD_DAYS: String(leadDays),
-  });
-  assert.equal(run.status, 0, run.stderr + run.stdout);
-  return JSON.parse(run.stdout);
-}
-
-function invokeWithHttpError(statusName, message, headerPairs = {}) {
+function runDeprecationStatus(mockBody, options = {}) {
   const command = [
     "Set-StrictMode -Version Latest",
     "$ErrorActionPreference = 'Stop'",
     ". $env:DEPRECATION_SCRIPT",
     "function Invoke-RestMethod {",
     "  param($Headers, $Uri)",
-    "  $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::$env:HTTP_STATUS)",
-    "  $extra = $env:HTTP_HEADERS | ConvertFrom-Json -AsHashtable",
-    "  foreach ($entry in $extra.GetEnumerator()) { $null = $response.Headers.TryAddWithoutValidation([string]$entry.Key, [string]$entry.Value) }",
-    "  throw [Microsoft.PowerShell.Commands.HttpResponseException]::new($env:HTTP_MESSAGE, $response)",
+    ...mockBody,
     "}",
     "$headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }",
-    "$raw = Get-RunnerVersionDeprecation -Repository 'melodic-software/ci-runner' -Version '2.339.1' -Headers $headers",
-    "$status = Resolve-RunnerDeprecationStatus -Deprecation $raw -PinnedVersion '2.339.1' -Now ([DateTimeOffset]::Parse($env:NOW_ISO)) -LeadDays 14",
+    "$raw = Get-RunnerVersionDeprecation -Repository 'melodic-software/ci-runner' -Version $env:TEST_VERSION -Headers $headers",
+    "$status = Resolve-RunnerDeprecationStatus -Deprecation $raw -PinnedVersion $env:TEST_VERSION -Now ([DateTimeOffset]::Parse($env:NOW_ISO)) -LeadDays ([int]$env:LEAD_DAYS)",
     "$status | ConvertTo-Json -Depth 6 -Compress",
   ].join("\n");
   return runPwsh(command, {
-    HTTP_STATUS: statusName,
-    HTTP_MESSAGE: message,
-    HTTP_HEADERS: JSON.stringify(headerPairs),
+    TEST_VERSION: options.version ?? "2.338.0",
+    LEAD_DAYS: String(options.leadDays ?? 14),
+    ...options.env,
   });
+}
+
+function parseStatus(run) {
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  return JSON.parse(run.stdout);
+}
+
+function invokeWithPayload(payload, options = {}) {
+  return runDeprecationStatus(["  $env:MOCK_PAYLOAD | ConvertFrom-Json"], {
+    ...options,
+    env: { MOCK_PAYLOAD: JSON.stringify(payload) },
+  });
+}
+
+function evaluatePayload(payload, options) {
+  return parseStatus(invokeWithPayload(payload, options));
+}
+
+function invokeWithHttpError(statusName, message, headerPairs = {}) {
+  return runDeprecationStatus(
+    [
+      "  $response = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::$env:HTTP_STATUS)",
+      "  $extra = $env:HTTP_HEADERS | ConvertFrom-Json -AsHashtable",
+      "  foreach ($entry in $extra.GetEnumerator()) { $null = $response.Headers.TryAddWithoutValidation([string]$entry.Key, [string]$entry.Value) }",
+      "  throw [Microsoft.PowerShell.Commands.HttpResponseException]::new($env:HTTP_MESSAGE, $response)",
+    ],
+    {
+      version: "2.339.1",
+      env: {
+        HTTP_STATUS: statusName,
+        HTTP_MESSAGE: message,
+        HTTP_HEADERS: JSON.stringify(headerPairs),
+      },
+    },
+  );
 }
 
 test("active runner version returns active status without drift or cooldown override", () => {
@@ -161,9 +171,9 @@ test("transient 5xx, rate-limit, and permission errors degrade gracefully while 
     ],
     ["Unauthorized", "Bad credentials", {}, /401.*administration:read/u],
   ]) {
-    const run = invokeWithHttpError(statusName, message, headers);
-    assert.equal(run.status, 0, run.stderr + run.stdout);
-    const parsed = JSON.parse(run.stdout);
+    const parsed = parseStatus(
+      invokeWithHttpError(statusName, message, headers),
+    );
     assert.equal(parsed.available, false);
     assert.equal(parsed.status, "unavailable");
     assert.equal(parsed.overrideCooldown, false);
@@ -174,6 +184,93 @@ test("transient 5xx, rate-limit, and permission errors degrade gracefully while 
   const notFound = invokeWithHttpError("NotFound", "404 Not Found");
   assert.notEqual(notFound.status, 0);
   assert.match(notFound.stderr + notFound.stdout, /404/u);
+});
+
+test("registration deprecation date alone triggers imminent critical drift", () => {
+  const result = evaluatePayload({
+    runner_version: "2.338.0",
+    registration_deprecates_at: "2027-01-04T12:00:00Z",
+    runtime_deprecates_at: null,
+  });
+  assert.equal(result.status, "imminent");
+  assert.equal(result.overrideCooldown, true);
+  assert.equal(result.daysRemaining, 14);
+  assert.equal(result.driftEntry.critical, true);
+  assert.equal(result.driftEntry.hardFail, true);
+  assert.match(result.driftEntry.latest, /^registration deprecates /u);
+});
+
+test("earlier of the registration and runtime dates decides the status", () => {
+  const sooner = "2026-12-28T12:00:00Z";
+  const later = "2027-02-19T12:00:00Z";
+  for (const [registration, runtime, expectedKind] of [
+    [later, sooner, "runtime"],
+    [sooner, later, "registration"],
+  ]) {
+    const result = evaluatePayload({
+      runner_version: "2.338.0",
+      registration_deprecates_at: registration,
+      runtime_deprecates_at: runtime,
+    });
+    assert.equal(result.status, "imminent");
+    assert.equal(result.daysRemaining, 7);
+    assert.equal(
+      result.driftEntry.latest,
+      `${expectedKind} deprecates ${sooner}`,
+    );
+  }
+});
+
+test("custom lead window widens the imminent range", () => {
+  const result = evaluatePayload(
+    {
+      runner_version: "2.338.0",
+      registration_deprecates_at: null,
+      runtime_deprecates_at: "2027-01-10T12:00:00Z",
+    },
+    { leadDays: 30 },
+  );
+  assert.equal(result.status, "imminent");
+  assert.equal(result.leadDays, 30);
+  assert.equal(result.overrideCooldown, true);
+  assert.equal(result.driftEntry.critical, true);
+  assert.equal(result.driftEntry.hardFail, true);
+});
+
+test("deprecation timestamp equal to now counts as deprecated", () => {
+  const result = evaluatePayload({
+    runner_version: "2.338.0",
+    registration_deprecates_at: nowIso,
+    runtime_deprecates_at: null,
+  });
+  assert.equal(result.status, "deprecated");
+  assert.equal(result.overrideCooldown, true);
+  assert.equal(result.driftEntry.critical, true);
+  assert.equal(result.driftEntry.hardFail, true);
+  assert.equal(result.driftEntry.ageDays, 0);
+});
+
+test("network transport failure degrades to unavailable with its cause", () => {
+  const result = parseStatus(
+    runDeprecationStatus([
+      "  throw [System.Net.Http.HttpRequestException]::new('Connection reset by peer')",
+    ]),
+  );
+  assert.equal(result.available, false);
+  assert.equal(result.status, "unavailable");
+  assert.equal(result.overrideCooldown, false);
+  assert.equal(result.driftEntry, null);
+  assert.match(result.diagnostic, /transport error.*Connection reset by peer/u);
+});
+
+test("malformed deprecation timestamp fails closed and names its field", () => {
+  const run = invokeWithPayload({
+    runner_version: "2.338.0",
+    registration_deprecates_at: null,
+    runtime_deprecates_at: "not-a-valid-date",
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr + run.stdout, /unparsable runtime_deprecates_at/u);
 });
 
 test("freshness monitor wires runner deprecation check with 2026-03-10 API version and cooldown override", () => {
