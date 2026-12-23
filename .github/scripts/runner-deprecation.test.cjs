@@ -14,6 +14,12 @@ const freshnessScript = join(
   "Test-DependencyFreshness.ps1",
 );
 const nowIso = "2026-12-21T12:00:00Z";
+const apiVersion = "2026-03-10";
+const apiToken = "test-token-value";
+
+function deprecationUrl(version) {
+  return `https://api.github.com/repos/melodic-software/ci-runner/actions/runners/deprecations/${version}`;
+}
 
 function runPwsh(command, env = {}) {
   return spawnSync(
@@ -32,21 +38,28 @@ function runPwsh(command, env = {}) {
 }
 
 function runDeprecationStatus(mockBody, options = {}) {
+  const version = options.version ?? "2.338.0";
   const command = [
     "Set-StrictMode -Version Latest",
     "$ErrorActionPreference = 'Stop'",
     ". $env:DEPRECATION_SCRIPT",
     "function Invoke-RestMethod {",
     "  param($Headers, $Uri)",
+    "  if ($Uri -cne $env:EXPECTED_URI -or $Headers['X-GitHub-Api-Version'] -cne $env:API_VERSION) {",
+    "    throw \"unexpected request: $Uri with API version $($Headers['X-GitHub-Api-Version'])\"",
+    "  }",
     ...mockBody,
     "}",
-    "$headers = @{ Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2026-03-10' }",
+    "$headers = @{ Authorization = \"Bearer $env:API_TOKEN\"; 'X-GitHub-Api-Version' = $env:API_VERSION }",
     "$raw = Get-RunnerVersionDeprecation -Repository 'melodic-software/ci-runner' -Version $env:TEST_VERSION -Headers $headers",
     "$status = Resolve-RunnerDeprecationStatus -Deprecation $raw -PinnedVersion $env:TEST_VERSION -Now ([DateTimeOffset]::Parse($env:NOW_ISO)) -LeadDays ([int]$env:LEAD_DAYS)",
     "$status | ConvertTo-Json -Depth 6 -Compress",
   ].join("\n");
   return runPwsh(command, {
-    TEST_VERSION: options.version ?? "2.338.0",
+    TEST_VERSION: version,
+    EXPECTED_URI: deprecationUrl(version),
+    API_VERSION: apiVersion,
+    API_TOKEN: apiToken,
     LEAD_DAYS: String(options.leadDays ?? 14),
     ...options.env,
   });
@@ -113,16 +126,18 @@ test("imminent runner deprecation within 14 days emits critical hardFail drift a
   assert.equal(result.overrideCooldown, true);
   assert.equal(result.daysRemaining, 14);
   assert.equal(result.driftEntry.dependency, "actions-runner-deprecation");
+  assert.equal(result.driftEntry.pinned, "2.338.0");
+  assert.equal(result.driftEntry.source, deprecationUrl("2.338.0"));
   assert.equal(result.driftEntry.critical, true);
   assert.equal(result.driftEntry.hardFail, true);
   assert.equal(result.driftEntry.ageDays, 0);
 });
 
-test("far-future runner deprecation beyond lead window emits advisory notice only", () => {
+test("runner deprecation one second beyond the lead window emits advisory notice only", () => {
   const result = evaluatePayload({
     runner_version: "2.338.0",
     registration_deprecates_at: null,
-    runtime_deprecates_at: "2027-01-20T12:00:00Z",
+    runtime_deprecates_at: "2027-01-04T12:00:01Z",
   });
   assert.equal(result.status, "advisory");
   assert.equal(result.overrideCooldown, false);
@@ -179,6 +194,7 @@ test("transient 5xx, rate-limit, and permission errors degrade gracefully while 
     assert.equal(parsed.overrideCooldown, false);
     assert.equal(parsed.driftEntry, null);
     assert.match(parsed.diagnostic, expectedPattern);
+    assert.ok(!parsed.diagnostic.includes(apiToken));
   }
 
   const notFound = invokeWithHttpError("NotFound", "404 Not Found");
