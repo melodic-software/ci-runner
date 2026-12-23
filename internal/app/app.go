@@ -310,14 +310,15 @@ func (a *Application) requestMode(ctx context.Context, mode model.Mode, wait boo
 	}
 	desired.SchemaVersion = 1
 	desired.Mode = mode
-	if code := a.saveDesired(ctx, desired); code != ExitOK {
+	requestedAt, code := a.saveDesired(ctx, desired)
+	if code != ExitOK {
 		return code
 	}
 	writef(a.out, "Requested %s mode.\n", mode)
 	if !wait {
 		return ExitOK
 	}
-	return a.waitForMode(ctx, mode)
+	return a.waitForMode(ctx, mode, requestedAt)
 }
 
 func (a *Application) loadDesiredOrDefault(ctx context.Context) (model.DesiredState, int) {
@@ -332,13 +333,13 @@ func (a *Application) loadDesiredOrDefault(ctx context.Context) (model.DesiredSt
 	return desired, ExitOK
 }
 
-func (a *Application) saveDesired(ctx context.Context, desired model.DesiredState) int {
+func (a *Application) saveDesired(ctx context.Context, desired model.DesiredState) (time.Time, int) {
 	desired.UpdatedAt = a.dependencies.Now().UTC()
 	if err := a.dependencies.Store.SaveDesired(ctx, desired); err != nil {
 		writef(a.errOut, "write desired state: %v\n", err)
-		return ExitRuntime
+		return time.Time{}, ExitRuntime
 	}
-	return ExitOK
+	return desired.UpdatedAt, ExitOK
 }
 
 func parseWaitDetach(name string, args []string, errOut io.Writer) (bool, bool) {
@@ -357,28 +358,23 @@ func parseWaitDetach(name string, args []string, errOut io.Writer) (bool, bool) 
 	return !*detach, true
 }
 
-func (a *Application) waitForMode(ctx context.Context, mode model.Mode) int {
+func (a *Application) waitForMode(ctx context.Context, mode model.Mode, requestedAt time.Time) int {
 	draining := mode != model.ModeEnabled
 	warningAfter := a.dependencies.Config.Drain.WarningAfter.Duration
 	started := a.dependencies.Now()
 	warned := false
 	for {
 		observed, err := a.dependencies.Store.LoadObserved(ctx)
-		if err == nil {
-			if observed.Phase == model.PhaseDegraded {
-				for _, problem := range observed.Problems {
-					writef(a.errOut, "%s: %s\n", problem.Code, problem.Message)
-				}
-				return classifyProblems(observed.Problems)
+		switch {
+		case err == nil:
+			if code, settled := a.reportSettledMode(mode, observed, requestedAt); settled {
+				return code
 			}
-			if modeReached(mode, observed.Phase) {
-				writef(a.out, "Host reached %s phase.\n", observed.Phase)
-				return ExitOK
-			}
-		} else if draining && errors.Is(err, context.Canceled) {
+		case errors.Is(err, state.ErrNotFound):
+		case draining && ctx.Err() != nil && errors.Is(err, ctx.Err()):
 			writeln(a.out, "Detached; the controller will continue the requested transition.")
 			return ExitOK
-		} else if !errors.Is(err, state.ErrNotFound) {
+		default:
 			writef(a.errOut, "read observed state: %v\n", err)
 			return ExitRuntime
 		}
@@ -395,6 +391,23 @@ func (a *Application) waitForMode(ctx context.Context, mode model.Mode) int {
 			return ExitRuntime
 		}
 	}
+}
+
+func (a *Application) reportSettledMode(mode model.Mode, observed model.ObservedState, requestedAt time.Time) (int, bool) {
+	if observed.HeartbeatAt.Before(requestedAt) {
+		return ExitOK, false
+	}
+	if observed.Phase == model.PhaseDegraded {
+		for _, problem := range observed.Problems {
+			writef(a.errOut, "%s: %s\n", problem.Code, problem.Message)
+		}
+		return classifyProblems(observed.Problems), true
+	}
+	if modeReached(mode, observed.Phase) {
+		writef(a.out, "Host reached %s phase.\n", observed.Phase)
+		return ExitOK, true
+	}
+	return ExitOK, false
 }
 
 func modeReached(mode model.Mode, phase model.Phase) bool {

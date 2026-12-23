@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -9,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,35 +133,93 @@ func (f FileLogs) Write(ctx context.Context, destination io.Writer, follow bool,
 	if interval <= 0 {
 		interval = time.Second
 	}
-	var lastPath string
-	var offset int64
+	reader := controllerLogReader{directory: f.ControllerDirectory}
 	for {
-		path, err := newestRegularFile(f.ControllerDirectory)
-		if err != nil {
-			return err
-		}
-		if path != lastPath {
-			lastPath = path
-			offset = 0
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		if _, err := file.Seek(offset, io.SeekStart); err != nil {
-			_ = file.Close()
-			return err
-		}
-		written, copyErr := io.Copy(destination, file)
-		offset += written
-		closeErr := file.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
+		if err := reader.copyNew(destination); err != nil {
 			return err
 		}
 		if !follow || clock.Sleep(ctx, interval) != nil {
 			return nil
 		}
 	}
+}
+
+type controllerLogReader struct {
+	directory string
+	current   string
+	copied    map[string]int64
+	skipped   map[string]int64
+}
+
+func (r *controllerLogReader) copyNew(destination io.Writer) error {
+	paths, err := regularFilesByAge(r.directory)
+	if err != nil {
+		return err
+	}
+	if r.current == "" {
+		if err := r.start(paths); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(paths, r.current) {
+		if err := r.copyCurrent(destination); err != nil {
+			return err
+		}
+	}
+	for _, path := range paths {
+		size, err := logSize(path)
+		if err != nil {
+			return err
+		}
+		if size <= max(r.copied[path], r.skipped[path]) {
+			continue
+		}
+		r.current = path
+		if err := r.copyCurrent(destination); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *controllerLogReader) start(paths []string) error {
+	newest := len(paths) - 1
+	r.current = paths[newest]
+	r.copied = make(map[string]int64)
+	r.skipped = make(map[string]int64, newest)
+	for _, older := range paths[:newest] {
+		size, err := logSize(older)
+		if err != nil {
+			return err
+		}
+		r.skipped[older] = size
+	}
+	return nil
+}
+
+func (r *controllerLogReader) copyCurrent(destination io.Writer) error {
+	file, err := os.Open(r.current)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Seek(r.copied[r.current], io.SeekStart); err != nil {
+		_ = file.Close()
+		return err
+	}
+	written, copyErr := io.Copy(destination, file)
+	r.copied[r.current] += written
+	return errors.Join(copyErr, file.Close())
+}
+
+func logSize(path string) (int64, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }
 
 func (f FileLogs) Cleanup(ctx context.Context) error {
@@ -264,34 +323,31 @@ func validateArtifactReadPath(root, path string) error {
 	return nil
 }
 
-func newestRegularFile(directory string) (string, error) {
+func regularFilesByAge(directory string) ([]string, error) {
 	entries, err := os.ReadDir(directory)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	type candidate struct {
-		path string
-		at   time.Time
-	}
-	var files []candidate
+	var files []os.FileInfo
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		files = append(files, candidate{path: filepath.Join(directory, entry.Name()), at: info.ModTime()})
+		files = append(files, info)
 	}
 	if len(files) == 0 {
-		return "", fmt.Errorf("no controller log files in %q", directory)
+		return nil, fmt.Errorf("no controller log files in %q", directory)
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].at.Equal(files[j].at) {
-			return files[i].path < files[j].path
-		}
-		return files[i].at.Before(files[j].at)
+	slices.SortFunc(files, func(left, right os.FileInfo) int {
+		return cmp.Or(left.ModTime().Compare(right.ModTime()), strings.Compare(left.Name(), right.Name()))
 	})
-	return files[len(files)-1].path, nil
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, filepath.Join(directory, file.Name()))
+	}
+	return paths, nil
 }

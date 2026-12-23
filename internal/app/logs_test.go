@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -129,6 +130,152 @@ func TestFollowPrintsAppendedLinesUntilCancelled(t *testing.T) {
 			t.Fatalf("followed output = %q, error = %v", output.String(), err)
 		}
 	})
+}
+
+func writeControllerLogFile(t *testing.T, path, contents string, modified time.Time) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.WriteString(contents)
+	if err := errors.Join(writeErr, file.Close(), os.Chtimes(path, modified, modified)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFollowCopiesEveryLineAcrossRotations(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	start := time.Date(2026, 7, 9, 1, 0, 0, 0, time.UTC)
+	log := func(name string) string { return filepath.Join(directory, name+".jsonl") }
+	writeControllerLogFile(t, log("0"), "history\n", start)
+	writeControllerLogFile(t, log("1"), "one\n", start.Add(time.Minute))
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var output lockedBuffer
+		done := make(chan error, 1)
+		go func() {
+			done <- FileLogs{ControllerDirectory: directory, PollInterval: time.Second}.Write(ctx, &output, true, "")
+		}()
+		time.Sleep(500 * time.Millisecond)
+		expect := func(want string) {
+			t.Helper()
+			synctest.Wait()
+			if got := output.String(); got != want {
+				t.Fatalf("followed output = %q, want %q", got, want)
+			}
+		}
+		expect("one\n")
+
+		writeControllerLogFile(t, log("1"), "two\n", start.Add(2*time.Minute))
+		writeControllerLogFile(t, log("2"), "three\n", start.Add(3*time.Minute))
+		writeControllerLogFile(t, log("3"), "four\n", start.Add(4*time.Minute))
+		time.Sleep(time.Second)
+		expect("one\ntwo\nthree\nfour\n")
+
+		if err := os.Remove(log("2")); err != nil {
+			t.Fatal(err)
+		}
+		writeControllerLogFile(t, log("0"), "", start.Add(5*time.Minute))
+		writeControllerLogFile(t, log("3"), "five\n", start.Add(4*time.Minute))
+		time.Sleep(time.Second)
+		expect("one\ntwo\nthree\nfour\nfive\n")
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("follow error = %v", err)
+		}
+	})
+}
+
+func TestFollowReadsALiveLogWithAnEarlierTimestamp(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 7, 9, 1, 0, 0, 0, time.UTC)
+	type write struct {
+		name, contents string
+		after          time.Duration
+	}
+	for name, test := range map[string]struct {
+		polls [][]write
+		want  string
+	}{
+		"the live log is older when following starts": {
+			polls: [][]write{
+				{{"a", "old\n", 5 * time.Second}, {"b", "new1\n", time.Second}},
+				{{"b", "new2\n", 10 * time.Second}},
+			},
+			want: "old\nnew1\nnew2\n",
+		},
+		"the live log stays older": {
+			polls: [][]write{
+				{{"a", "old\n", time.Hour}, {"b", "new1\n", time.Second}},
+				{{"b", "new2\n", 2 * time.Second}},
+				{{"b", "new3\n", 3 * time.Second}},
+			},
+			want: "old\nnew1\nnew2\nnew3\n",
+		},
+		"the live log is older than one closed while following": {
+			polls: [][]write{
+				{{"a", "one\n", 0}},
+				{{"b", "two\n", 20 * time.Second}, {"c", "three\n", 10 * time.Second}},
+				{{"c", "four\n", 11 * time.Second}},
+				{{"c", "five\n", 30 * time.Second}},
+			},
+			want: "one\nthree\ntwo\nfour\nfive\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var output lockedBuffer
+				done := make(chan error, 1)
+				for poll, writes := range test.polls {
+					for _, w := range writes {
+						writeControllerLogFile(t, filepath.Join(directory, w.name+".jsonl"), w.contents, start.Add(w.after))
+					}
+					if poll == 0 {
+						go func() {
+							done <- FileLogs{ControllerDirectory: directory, PollInterval: time.Second}.Write(ctx, &output, true, "")
+						}()
+						time.Sleep(500 * time.Millisecond)
+					} else {
+						time.Sleep(time.Second)
+					}
+					synctest.Wait()
+				}
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatalf("follow error = %v", err)
+				}
+				if got := output.String(); got != test.want {
+					t.Fatalf("followed output = %q, want %q", got, test.want)
+				}
+			})
+		})
+	}
+}
+
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 type staticJobStore struct{ records map[string]jobindex.Record }
