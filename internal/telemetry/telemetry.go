@@ -254,7 +254,7 @@ func newRecorder(tracerProvider trace.TracerProvider, meterProvider metric.Meter
 	r.checkpointAge = float64Gauge("ci_runner.controller.observed.checkpoint.age", "s", "Age of the prior durable observed checkpoint when reconciliation began.")
 	r.advertised = int64Gauge("ci_runner.capacity.advertised", "{worker}", "Capacity acknowledged to GitHub by target pool.")
 	r.capacityAcknowledged = int64Gauge("ci_runner.capacity.acknowledged", "1", "Whether the latest target capacity is acknowledged by the GitHub listener.")
-	r.acknowledgementPendingAge = float64Gauge("ci_runner.capacity.acknowledgement.pending.age", "s", "Age of the current unacknowledged capacity transition; omitted when acknowledged or unavailable.")
+	r.acknowledgementPendingAge = float64Gauge("ci_runner.capacity.acknowledgement.pending.age", "s", "Age of the current unacknowledged capacity transition; 0 when acknowledged, omitted when unavailable.")
 	r.assigned = int64Gauge("ci_runner.capacity.assigned", "{job}", "Authoritative assigned jobs by target pool.")
 	r.desired = int64Gauge("ci_runner.capacity.desired", "{worker}", "Desired workers by target pool.")
 	r.workers = int64Gauge("ci_runner.workers", "{worker}", "Managed workers by target pool and bounded lifecycle state.")

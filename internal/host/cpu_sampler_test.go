@@ -7,20 +7,23 @@ import (
 	"time"
 )
 
+func scriptedTimes(samples []systemTimes) (read func() (systemTimes, error), reads *int) {
+	reads = new(int)
+	return func() (systemTimes, error) {
+		sample := samples[*reads]
+		*reads++
+		return sample, nil
+	}, reads
+}
+
 func TestCPUDeltaSamplerUsesDeltaWithoutBlockingAfterFirstSample(t *testing.T) {
 	t.Parallel()
-	samples := []systemTimes{
+	read, reads := scriptedTimes([]systemTimes{
 		{idle: 100, kernel: 200, user: 100},
 		{idle: 150, kernel: 250, user: 150},
 		{idle: 175, kernel: 300, user: 200},
 		{idle: 275, kernel: 350, user: 250},
-	}
-	idx := 0
-	read := func() (systemTimes, error) {
-		val := samples[idx]
-		idx++
-		return val, nil
-	}
+	})
 
 	sampler := cpuDeltaSampler{sampleInterval: 40 * time.Millisecond}
 	first, err := sampler.sample(context.Background(), read)
@@ -51,25 +54,19 @@ func TestCPUDeltaSamplerUsesDeltaWithoutBlockingAfterFirstSample(t *testing.T) {
 	if math.Abs(third-0) > 0.01 {
 		t.Fatalf("third cpu = %v, want 0", third)
 	}
-	if idx != 4 {
-		t.Fatalf("read count = %d, want 4", idx)
+	if *reads != 4 {
+		t.Fatalf("read count = %d, want 4", *reads)
 	}
 }
 
 func TestCPUDeltaSamplerFallsBackWhenCounterUnchanged(t *testing.T) {
 	t.Parallel()
-	samples := []systemTimes{
+	read, _ := scriptedTimes([]systemTimes{
 		{idle: 100, kernel: 200, user: 100},
 		{idle: 150, kernel: 250, user: 150},
 		{idle: 150, kernel: 250, user: 150},
 		{idle: 170, kernel: 300, user: 200},
-	}
-	idx := 0
-	read := func() (systemTimes, error) {
-		val := samples[idx]
-		idx++
-		return val, nil
-	}
+	})
 
 	sampler := cpuDeltaSampler{sampleInterval: 5 * time.Millisecond}
 	if _, err := sampler.sample(context.Background(), read); err != nil {

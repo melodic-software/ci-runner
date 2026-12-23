@@ -181,21 +181,17 @@ func NewFromEnv(ctx context.Context, options Options) (*Provider, []error) {
 			probeProtocol = metricProtocol
 		}
 		if options.Export == nil {
-			if traceEnabled {
-				if protocol, protocolErr := signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"); protocolErr == nil {
-					probeProtocol = protocol
-				}
-			} else if metricEnabled {
-				if protocol, protocolErr := signalProtocol(os.LookupEnv, "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"); protocolErr == nil {
-					probeProtocol = protocol
-				}
+			protocolVariable, endpointVariable := "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+			if !traceEnabled {
+				protocolVariable, endpointVariable = "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
 			}
-			if probeEndpoint == "" {
-				for _, variable := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"} {
-					if raw, present := os.LookupEnv(variable); present && strings.TrimSpace(raw) != "" {
-						probeEndpoint = strings.TrimSpace(raw)
-						break
-					}
+			if protocol, protocolErr := signalProtocol(os.LookupEnv, protocolVariable); protocolErr == nil {
+				probeProtocol = protocol
+			}
+			for _, variable := range []string{endpointVariable, "OTEL_EXPORTER_OTLP_ENDPOINT"} {
+				if raw, present := os.LookupEnv(variable); present && strings.TrimSpace(raw) != "" {
+					probeEndpoint = strings.TrimSpace(raw)
+					break
 				}
 			}
 		}
