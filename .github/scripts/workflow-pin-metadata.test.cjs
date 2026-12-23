@@ -227,7 +227,10 @@ test("PR and scheduled workflows restrict BuildKit cache writes to main and allo
   const prChecks = workflowSource("pr-require-checks.yml");
 
   const workerBuild = jobBlock(prChecks, "build-worker-image").join("\n");
-  assert.match(workerBuild, /^ {4}runs-on: ubuntu-24\.04$/mu);
+  assert.match(
+    workerBuild,
+    /^ {4}runs-on: \$\{\{ vars\.RUNNER_ROLE_BUILD \|\| 'ubuntu-24\.04' \}\}$/mu,
+  );
   assert.match(workerBuild, /^ {10}cache-from: type=gha$/mu);
   assert.match(
     workerBuild,

@@ -24,7 +24,7 @@ jobs:
   bump:
     name: Bump
     if: ${{ github.repository == 'melodic-software/ci-runner' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER_ROLE_HOSTED_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
