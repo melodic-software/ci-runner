@@ -1,0 +1,6 @@
+test-cmd: 'node --test "$REPO_ROOT"/.github/scripts/*.test.cjs'
+requires:
+  test-cmd:
+    - name: PowerShell 7
+      probe: "command -v pwsh"
+      hint: "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"

@@ -1,14 +1,2 @@
-enabled: true
-globs: ["*.ps1", "*.psm1"]
-project-discovery: []
-build-cmd: null
 test-cmd: 'node --test "$REPO_ROOT"/.github/scripts/*.test.cjs && pwsh -NoProfile -File "$REPO_ROOT/scripts/Test-ReleasePins.ps1"'
-check-cmd: 'pwsh -NoProfile -NonInteractive -WorkingDirectory "$REPO_ROOT" -File "${CI_WORKFLOWS_DIR:-$(git config --path --get ghq.root || printf ''%s'' "$HOME/ghq")/github.com/melodic-software/ci-workflows}/.github/actions/psscriptanalyzer/Invoke-Pssa.ps1" -RequireAnalyzer -Settings "${STANDARDS_DIR:-$(git config --path --get ghq.root || printf ''%s'' "$HOME/ghq")/github.com/melodic-software/standards}/PSScriptAnalyzerSettings.psd1" <files>'
-fix-cmd: 'pwsh -NoProfile -NonInteractive -WorkingDirectory "$REPO_ROOT" -File "${CI_WORKFLOWS_DIR:-$(git config --path --get ghq.root || printf ''%s'' "$HOME/ghq")/github.com/melodic-software/ci-workflows}/.github/actions/psscriptanalyzer/Invoke-Pssa.ps1" -RequireAnalyzer -Settings "${STANDARDS_DIR:-$(git config --path --get ghq.root || printf ''%s'' "$HOME/ghq")/github.com/melodic-software/standards}/PSScriptAnalyzerSettings.psd1" -Fix <files>'
-code-fix-cmd: null
-opt-in: "PowerShell files present"
-install-hint: "PowerShell 7: https://learn.microsoft.com/powershell/scripting/install/installing-powershell | Install-PSResource PSScriptAnalyzer at the analyzer-version default of ci-workflows' .github/actions/psscriptanalyzer/action.yml | Node.js 26.15.0: https://nodejs.org/en/download"
-tool-pin:
-  node: "26.15.0"
-gates: []
-notes: "CI runs pwsh from the ubuntu-24.04 image, unpinned. check-cmd and fix-cmd run the script that CI runs with the settings of melodic-software/standards, because this repository has none; both set -WorkingDirectory, so <files> must be repository-relative. fix-cmd applies only the indentation, whitespace and brace rules, then runs the check. Test-ReleasePins.ps1 also reads the Dockerfile, release/dependencies.json and the workflows, which match no glob here; a change to only those files selects no ecosystem that runs it."
+notes: "scripts/Test-ReleasePins.ps1 also reads the Dockerfile, release/dependencies.json and the workflows, which these globs do not select: run test-cmd after a change to one of them."

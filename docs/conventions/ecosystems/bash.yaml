@@ -1,17 +1,6 @@
-enabled: true
-globs: ["*.sh", "*.bash"]
-project-discovery: []
-build-cmd: null
 test-cmd: 'node --test "$REPO_ROOT"/.github/scripts/*.test.cjs'
-check-cmd: |
-  rc=0
-  std="${STANDARDS_DIR:-$(git config --path --get ghq.root || printf '%s' "$HOME/ghq")/github.com/melodic-software/standards}"
-  if [ -f "$std/.shellcheckrc" ]; then shellcheck --rcfile="$std/.shellcheckrc" <files> || rc=1; else echo "shellcheck: $std/.shellcheckrc not found. Clone melodic-software/standards there or set STANDARDS_DIR to a checkout; without this file ShellCheck passes code that CI rejects. Not a fix: dropping --rcfile or creating an empty .shellcheckrc." >&2; rc=1; fi
-  shfmt -d <files> || rc=1
-  test "$rc" -eq 0
-fix-cmd: "shfmt -w <files>"
-code-fix-cmd: null
-opt-in: "shellcheck always applies to shell files; shfmt reads the shell style in .editorconfig"
-install-hint: "shellcheck at the version ci-workflows' shellcheck action pins: https://github.com/koalaman/shellcheck/releases | shfmt at the version ci-workflows' shfmt action pins: https://github.com/mvdan/sh/releases"
-gates: []
-notes: "test-cmd is CI's test-policy-contracts node step in pr-require-checks.yml, because .github/scripts/verify-existing-release.test.cjs runs .github/scripts/verify-existing-release.sh. CI's build-worker-image job in the same workflow also runs scripts/verify-worker-image.sh and the worker/*.sh scripts inside a built image; that needs a Docker daemon, so no record runs it."
+requires:
+  test-cmd:
+    - name: PowerShell 7
+      probe: "command -v pwsh"
+      hint: "https://learn.microsoft.com/powershell/scripting/install/installing-powershell"
