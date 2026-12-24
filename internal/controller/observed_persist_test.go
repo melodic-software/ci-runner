@@ -48,14 +48,20 @@ func TestCancelledStepReturnsWithinDetachedPersistDrain(t *testing.T) {
 			t.Parallel()
 			for range tc.runs {
 				synctest.Test(t, func(t *testing.T) {
-					requireCancelledStepWithinDrain(t, tc.mode, tc.cancelOn)
+					if drained := cancelledStepDrain(t, tc.mode, tc.cancelOn); drained > StepDetachedPersistDrain {
+						t.Fatalf("Step returned %s after its cancellation, want at most StepDetachedPersistDrain (%s), or the watchdog reports a healthy Step as abandoned; "+
+							"stop saving once the context is cancelled: return on ctx.Err() before each repeated SaveObserved, and remove any extra detached one; "+
+							"raise serialObservedPersistsPerCancelledStep only for a fixed number of saves that must run in series; "+
+							"raising it for a save in a loop, a shorter ObservedPersistTimeout, or fewer cases or runs here is not a fix", drained, StepDetachedPersistDrain)
+					}
 				})
 			}
 		})
 	}
 }
 
-func requireCancelledStepWithinDrain(t *testing.T, mode model.Mode, cancelOn int) {
+// cancelledStepDrain reports how long Step kept running after its context was cancelled.
+func cancelledStepDrain(t *testing.T, mode model.Mode, cancelOn int) time.Duration {
 	t.Helper()
 	h := newHarness(t, mode)
 	h.controller.deps.ScaleSets = newFirstBlockingScaleSet(h.scaleSets)
@@ -67,10 +73,5 @@ func requireCancelledStepWithinDrain(t *testing.T, mode model.Mode, cancelOn int
 	if _, err := h.controller.Step(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Step error = %v, want context.Canceled", err)
 	}
-	if drained := time.Since(store.cancelledAt); drained > StepDetachedPersistDrain {
-		t.Fatalf("Step returned %s after its cancellation, want at most StepDetachedPersistDrain (%s), or the watchdog reports a healthy Step as abandoned; "+
-			"stop saving once the context is cancelled: return on ctx.Err() before each repeated SaveObserved, and remove any extra detached one; "+
-			"raise serialObservedPersistsPerCancelledStep only for a fixed number of saves that must run in series; "+
-			"raising it for a save in a loop, a shorter ObservedPersistTimeout, or fewer cases or runs here is not a fix", drained, StepDetachedPersistDrain)
-	}
+	return time.Since(store.cancelledAt)
 }
