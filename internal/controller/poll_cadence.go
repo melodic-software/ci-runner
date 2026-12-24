@@ -176,6 +176,9 @@ func (r *Reconciler) watchPollCadence(ctx context.Context, cancel context.Cancel
 			return result
 		case <-ticker.C:
 		}
+		if ctx.Err() != nil {
+			return result
+		}
 
 		now := time.Now().UTC()
 		checkpoint := result.observed
