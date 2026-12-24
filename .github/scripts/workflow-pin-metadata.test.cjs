@@ -47,6 +47,13 @@ function directList(lines, name) {
   return captures(nestedLines(lines, name, "list"), /^ {6}-\s+(\S+)$/u).map((match) => match[1]);
 }
 
+function reportOptions(block) {
+  const start = block.indexOf("          options-json: |");
+  assert.notEqual(start, -1, "ci-status must pass options-json to report-ci-status");
+  const options = block.slice(start + 1).join("\n");
+  return JSON.parse(options.replace(/\$\{\{ toJSON\(needs\) \}\}/u, '"every job"'));
+}
+
 test("pr-run-checks-go uses the exact reusable caller contract", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "pr-run-checks-go");
 
@@ -101,8 +108,9 @@ test("local Go jobs do not duplicate reusable quality checks", () => {
 });
 
 test("ci-status is the stable gateway for every Go lane", () => {
-  const block = jobBlock(workflowSource("pr-require-checks.yml"), "ci-status");
-  const expectedNeeds = [
+  const source = workflowSource("pr-require-checks.yml");
+  const block = jobBlock(source, "ci-status");
+  const jobs = [
     "detect-changes",
     "run-checks",
     "pr-audit-workflows",
@@ -112,33 +120,34 @@ test("ci-status is the stable gateway for every Go lane", () => {
     "build-worker-image",
     "review-dependencies",
   ];
-  assert.deepEqual(directList(block, "needs"), expectedNeeds);
+  assert.deepEqual(directList(block, "needs"), jobs);
 
-  const results = block
-    .map((line) => /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result[ }]/u.exec(line)?.[1])
-    .filter((name) => name !== undefined);
+  const filterGroupOfJob = Object.fromEntries(
+    jobs.flatMap((job) =>
+      captures(jobBlock(source, job), /^ {4}if: .*outputs\.skipped, ',([a-z-]+),'\)/u).map(
+        ([, group]) => [job, group],
+      ),
+    ),
+  );
   assert.deepEqual(
-    results,
-    expectedNeeds,
-    "ci-status must aggregate every declared dependency once",
+    reportOptions(block),
+    {
+      "needs-status": "every job",
+      "scope-job": "detect-changes",
+      "scope-map": filterGroupOfJob,
+      "event-sanctioned-skips": {
+        merge_group: ["review-dependencies"],
+        schedule: ["review-dependencies"],
+        workflow_dispatch: ["review-dependencies"],
+      },
+    },
+    "only a job whose own condition skipped it may pass as skipped",
   );
-  const skipPasses = block
-    .map(
-      (line) =>
-        /\$\{\{ needs\.([A-Za-z0-9_-]+)\.result == 'skipped' && 'success' \|\| needs\.\1\.result \}\}/u.exec(
-          line,
-        )?.[1],
-    )
-    .filter((name) => name !== undefined);
-  assert.deepEqual(
-    skipPasses,
-    ["pr-run-checks-go", "build-go-windows", "build-worker-image", "review-dependencies"],
-    "only path-gated or event-gated lanes may pass a skip",
-  );
-  assert.ok(
-    !block.some((line) => line.includes("treat-skipped-as")),
-    "every other skipped lane must fail",
-  );
+  assert.deepEqual(filterGroupOfJob, {
+    "pr-run-checks-go": "go",
+    "build-go-windows": "go",
+    "build-worker-image": "worker-image",
+  });
   assert.ok(block.includes("    name: CI Status"));
   assert.ok(block.includes("    if: always()"));
 });

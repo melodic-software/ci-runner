@@ -193,12 +193,18 @@ jobs:
         id: report
         uses: melodic-software/ci-workflows/.github/actions/pr-require-checks/report-ci-status@main
         with:
-          results: >-
-            ${{ needs.detect-changes.result }}
-            ${{ needs.run-checks.result }}
-            ${{ needs.pr-audit-workflows.result }}
-            ${{ needs.test-policy-contracts.result }}
-            ${{ needs.pr-run-checks-go.result == 'skipped' && 'success' || needs.pr-run-checks-go.result }}
-            ${{ needs.build-go-windows.result == 'skipped' && 'success' || needs.build-go-windows.result }}
-            ${{ needs.build-worker-image.result == 'skipped' && 'success' || needs.build-worker-image.result }}
-            ${{ needs.review-dependencies.result == 'skipped' && 'success' || needs.review-dependencies.result }}
+          options-json: |
+            {
+              "needs-status": ${{ toJSON(needs) }},
+              "scope-job": "detect-changes",
+              "scope-map": {
+                "pr-run-checks-go": "go",
+                "build-go-windows": "go",
+                "build-worker-image": "worker-image"
+              },
+              "event-sanctioned-skips": {
+                "merge_group": ["review-dependencies"],
+                "schedule": ["review-dependencies"],
+                "workflow_dispatch": ["review-dependencies"]
+              }
+            }
