@@ -1,2 +1,1 @@
 test-cmd: 'node --test "$REPO_ROOT"/.github/scripts/*.test.cjs && pwsh -NoProfile -File "$REPO_ROOT/scripts/Test-ReleasePins.ps1"'
-notes: "scripts/Test-ReleasePins.ps1 also reads the Dockerfile, release/dependencies.json and the workflows, which these globs do not select: run test-cmd after a change to one of them."

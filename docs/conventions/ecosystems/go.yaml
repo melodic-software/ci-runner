@@ -1,2 +1,1 @@
 build-cmd: "env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/ci-runner && env CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags=-H=windowsgui -o /dev/null ./cmd/ci-runner-controller"
-notes: "When golangci-lint refuses this module because it was built with an older Go, run scripts/install-golangci-lint.sh: it builds the linter with the Go that go.mod names."
