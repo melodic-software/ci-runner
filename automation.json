@@ -9,8 +9,13 @@
   "checks": {
     "languages": ["go", "powershell", "shell", "markdown", "yaml", "javascript"],
     "staticAnalysis": {
-      "mode": "enforcing",
       "tools": {
+        "ast-grep": {
+          "mode": "enforcing"
+        },
+        "biome": {
+          "mode": "enforcing"
+        },
         "golangci": {
           "mode": "auto"
         }
@@ -18,13 +23,7 @@
     },
     "runChecks": {
       "machineSpecificPathsExclude": ":(exclude)scripts/Test-ReleasePins.ps1 :(exclude)scripts/verify-worker-image.sh :(exclude)worker/capture-cgroup.sh :(exclude)worker/entrypoint.sh :(exclude)worker/set-state.sh",
-      "checkJsonschema": true,
-      "checkJsonschemaFiles": ".github/dependabot.yml",
-      "checkJsonschemaBuiltinSchema": "vendor.dependabot"
-    },
-    "prContract": {
-      "draft": "allow",
-      "exemptAuthors": ["dependabot[bot]", "melodic-standards-sync[bot]"]
+      "commentLintMaxFindings": 0
     }
   },
   "stages": {

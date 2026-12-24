@@ -12,14 +12,10 @@ const syncedFilesUrl =
 const mainBranchUrl = `https://raw.githubusercontent.com/${repository}/main`;
 
 const ownedCallers = {
-  "maintenance-bump-pinned-versions.yml": [
-    ".github/actions/bump-versions",
-    ".github/actions/bump-versions",
-  ],
+  "maintenance-bump-pinned-versions.yml": [".github/workflows/bump-pinned-versions.yml"],
   "pr-require-checks.yml": [
     ".github/actions/detect-changes",
     ".github/actions/pr-require-checks/report-ci-status",
-    ".github/workflows/pr-audit-workflows.yml",
     ".github/workflows/pr-run-checks-go.yml",
     ".github/workflows/run-checks.yml",
   ],

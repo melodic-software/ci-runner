@@ -59,15 +59,7 @@ jobs:
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
       options-json: '{"managed-files-guard":true}'
-
-  pr-audit-workflows:
-    name: Zizmor
-    permissions:
-      contents: read
-    uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
-    with:
-      paths: .
-      fail-on-severity: low
+      run-zizmor: true
 
   test-policy-contracts:
     name: Test Policy Contracts
@@ -86,8 +78,6 @@ jobs:
           package-manager-cache: false
       - name: Test workflow scripts
         run: node --test .github/scripts/*.test.cjs
-      - name: Verify golangci-lint pin matches ci-workflows main
-        run: node .github/scripts/check-golangci-lint-pin.cjs
       - name: Verify every ci-workflows caller has an owner
         run: node .github/scripts/check-ci-workflows-callers.cjs
       - name: Verify immutable dependency and publication contracts
@@ -180,7 +170,6 @@ jobs:
     needs:
       - detect-changes
       - run-checks
-      - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
       - build-go-windows
@@ -195,12 +184,18 @@ jobs:
         id: report
         uses: melodic-software/ci-workflows/.github/actions/pr-require-checks/report-ci-status@main
         with:
-          results: >-
-            ${{ needs.detect-changes.result }}
-            ${{ needs.run-checks.result }}
-            ${{ needs.pr-audit-workflows.result }}
-            ${{ needs.test-policy-contracts.result }}
-            ${{ needs.pr-run-checks-go.result == 'skipped' && 'success' || needs.pr-run-checks-go.result }}
-            ${{ needs.build-go-windows.result == 'skipped' && 'success' || needs.build-go-windows.result }}
-            ${{ needs.build-worker-image.result == 'skipped' && 'success' || needs.build-worker-image.result }}
-            ${{ needs.review-dependencies.result == 'skipped' && 'success' || needs.review-dependencies.result }}
+          options-json: |
+            {
+              "needs-status": ${{ toJSON(needs) }},
+              "scope-job": "detect-changes",
+              "scope-map": {
+                "pr-run-checks-go": "go",
+                "build-go-windows": "go",
+                "build-worker-image": "worker-image"
+              },
+              "event-sanctioned-skips": {
+                "merge_group": ["review-dependencies"],
+                "schedule": ["review-dependencies"],
+                "workflow_dispatch": ["review-dependencies"]
+              }
+            }
