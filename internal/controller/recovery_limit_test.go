@@ -90,9 +90,7 @@ func TestRecoveryLimitEnsureFailureWithHealthyPeer(t *testing.T) {
 	if checkpoint.Pools[0].CapacityAcknowledged || checkpoint.Pools[0].DrainServiceCapacity != 2 {
 		t.Fatalf("no offer was sent to org: %+v", checkpoint.Pools)
 	}
-	if err := h.store.SaveObserved(ctx, checkpoint); err != nil {
-		t.Fatal(err)
-	}
+	h.seedObserved(t, ctx, checkpoint)
 	requireColdHold(t, h, 2)
 }
 
@@ -130,9 +128,7 @@ func TestRecoveryLimitReenableAfterHeldDrain(t *testing.T) {
 			if _, err := h.controller.Step(ctx); !errors.Is(err, fault) {
 				t.Fatal(err)
 			}
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 			h.controller.deps.ScaleSets = h.scaleSets
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
 			for range 2 {
@@ -141,9 +137,7 @@ func TestRecoveryLimitReenableAfterHeldDrain(t *testing.T) {
 					t.Fatalf("drain: %v workers=%+v pools=%+v", err, h.runtime.snapshot(), step.Observed.Pools)
 				}
 			}
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 			probe := &launchObserver{Client: h.scaleSets, h: h}
 			h.controller.deps.ScaleSets = probe
 			if reject {
@@ -175,12 +169,10 @@ func TestRecoveryLimitTransferAcrossWriteFailure(t *testing.T) {
 			org, review := &cfg.GitHub.Targets[0], &cfg.GitHub.Targets[1]
 			org.WarmIdle, org.MaxCapacity, org.Priority = 0, 3, 0
 			review.MaxCapacity, review.Priority = 1, 10
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
 				{ID: "org", ScaleSetID: 1, ListenerID: "regular", CapacityAcknowledged: true},
 				{ID: "review", ScaleSetID: 2, ListenerID: "review", CapacityAcknowledged: true},
-			}}); err != nil {
-				t.Fatal(err)
-			}
+			}})
 			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
 			fault := errors.New("disk unavailable")
 			h.controller.deps.State = &interruptedObservation{StateStore: h.store, permanent: true, fault: fault}

@@ -93,13 +93,11 @@ func TestControlHandlerAbortReleasesOnlyUncommittedReservation(t *testing.T) {
 func TestControlHandlerAcceptsExactBusyDrainAndRejectsChangedCounts(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseReady,
 		Pools:   []model.PoolObservation{{ID: "org", TotalAssignedJobs: 1}},
 		Workers: []model.Worker{{ID: "worker", PoolID: "org", State: model.WorkerBusy, JobID: "job-1"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	handler, _ := NewControlHandler(harness.controller, 1234)
 	shutdown := exactShutdownRequest("release promotion")
 	shutdown.ExpectedAssignedJobCount = 1
@@ -159,12 +157,10 @@ func forceStopHarness(t *testing.T) (*harness, *ControlHandler) {
 	harness := newHarness(t, model.ModeDisabled)
 	workers := []model.Worker{{ID: "worker-1", PoolID: "org", Name: "runner-1", State: model.WorkerBusy, JobID: "job-1"}}
 	harness.runtime.workers = append([]model.Worker(nil), workers...)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDraining,
 		Pools: []model.PoolObservation{{ID: "org", MaxCapacity: 0, CapacityAcknowledged: true}}, Workers: workers,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	handler, _ := NewControlHandler(harness.controller, 1234)
 	return harness, handler
 }
@@ -211,12 +207,10 @@ func TestControlHandlerForceStopRejectsStalePreviewWithoutStopping(t *testing.T)
 func previewForceStop(t *testing.T, pool model.PoolObservation) control.Response {
 	t.Helper()
 	harness := newHarness(t, model.ModeDisabled)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDraining,
 		Pools: []model.PoolObservation{pool},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	handler, _ := NewControlHandler(harness.controller, 1234)
 	return handler.Handle(context.Background(), forcePreviewRequest())
 }

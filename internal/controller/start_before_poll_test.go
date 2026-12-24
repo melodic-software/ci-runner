@@ -53,12 +53,10 @@ func TestPrePollStartDoesNotSelfCancelPollCadence(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
 		harness.controller.config.Controller.ReconcileInterval.Duration = 50 * time.Millisecond
 		now := harness.now
-		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+		harness.seedObserved(t, context.Background(), model.ObservedState{
 			SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now.Add(-time.Minute),
 			Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true}},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
 		ctx, cancel := context.WithCancel(context.Background())
@@ -85,12 +83,10 @@ func TestCancelStormStillReplenishesWarmPool(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
 	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
 		Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 64 << 30, CPUUtilizationPercent: 10}}
 	harness.controller.deps.Resources = resources
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)

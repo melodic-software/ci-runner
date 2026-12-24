@@ -28,13 +28,11 @@ func TestResourceRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		harness.controller.config.Controller.ReconcileInterval.Duration = 100 * time.Millisecond
 		harness.controller.config.Resources.CPUHysteresisWindow.Duration = 300 * time.Millisecond
 		now := harness.now
-		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+		harness.seedObserved(t, context.Background(), model.ObservedState{
 			SchemaVersion: 1, Phase: model.PhaseResourceConstrained, HeartbeatAt: now.Add(-time.Minute),
 			Pools:        []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 0, CapacityAcknowledged: true}},
 			ResourceGate: model.ResourceGateState{Blocked: true, Reason: model.ResourceGateReasonCPU},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
 		done := startStep(context.Background(), harness.controller)
@@ -94,13 +92,11 @@ func TestPowerRecoveryInterruptsLongPollAtReconcileCadence(t *testing.T) {
 		harness.controller.config.Power.Policy = config.PowerACOnly
 		now := harness.now
 		acSince := now
-		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+		harness.seedObserved(t, context.Background(), model.ObservedState{
 			SchemaVersion: 1, Phase: model.PhasePowerSuspended, HeartbeatAt: now.Add(-time.Minute),
 			Pools:     []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 0, CapacityAcknowledged: true}},
 			PowerGate: model.PowerGateState{ACSince: &acSince},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		harness.controller.deps.Power = &mutablePower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: now}}
 		blocking := newFirstBlockingScaleSet(harness.scaleSets)
 		harness.controller.deps.ScaleSets = blocking
@@ -245,12 +241,10 @@ func TestHeartbeatCheckpointDoesNotRestartStableLongPoll(t *testing.T) {
 		harness := newHarness(t, model.ModeEnabled)
 		harness.controller.config.Controller.ReconcileInterval.Duration = 100 * time.Millisecond
 		now := harness.now
-		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+		harness.seedObserved(t, context.Background(), model.ObservedState{
 			SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now.Add(-time.Minute),
 			Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true}},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		harness.runtime.workers = []model.Worker{{ID: "idle", Name: "idle", PoolID: "org", RunnerID: 1000, State: model.WorkerIdle}}
 		notifying := &notifyingStateStore{StateStore: harness.store, saved: make(chan model.ObservedState, 8)}
 		harness.controller.deps.State = notifying
@@ -316,15 +310,13 @@ func TestMemorySlotFlapDoesNotRestartNonzeroLongPoll(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Controller.ReconcileInterval.Duration = 5 * time.Millisecond
 	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDegraded, HeartbeatAt: now,
 		Pools: []model.PoolObservation{{
 			ID: "org", ScaleSetID: 1, ListenerID: "listener-org",
 			TotalAssignedJobs: 3, MaxCapacity: 2, CapacityAcknowledged: true,
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	resources := &mutableResources{snapshot: healthyResources(33)}
 	harness.controller.deps.Resources = resources
 	notifying := &notifyingStateStore{StateStore: harness.store, saved: make(chan model.ObservedState, 8)}
@@ -658,15 +650,13 @@ func TestFailedLongPollPreservesCadenceAcknowledgementTransitionAge(t *testing.T
 		harness := newHarness(t, model.ModeEnabled)
 		harness.controller.config.Controller.ReconcileInterval.Duration = 10 * time.Second
 		started := harness.now
-		if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+		harness.seedObserved(t, context.Background(), model.ObservedState{
 			SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: started,
 			Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 8,
 				CapacityAcknowledged: true, UpdatedAt: started.Add(-time.Minute),
 			}},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		notifying := &notifyingStateStore{StateStore: harness.store, saved: make(chan model.ObservedState, 8)}
 		harness.controller.deps.State = notifying
 		blocking := newBlockingPollFailure(harness.scaleSets)

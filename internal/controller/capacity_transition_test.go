@@ -20,15 +20,13 @@ func TestReconcilerAcknowledgesDecreaseBeforeCrossPoolIncrease(t *testing.T) {
 		WarmIdle: 0, MaxCapacity: 1, Priority: 0,
 	})
 	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now,
 		Pools: []model.PoolObservation{
 			{ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true},
 			{ID: "build", ScaleSetID: 2, ListenerID: "listener-build", MaxCapacity: 0, CapacityAcknowledged: true},
 		},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	first, err := harness.controller.Step(context.Background())
 	if err != nil {
