@@ -9,6 +9,8 @@ const test = require("node:test");
 
 const repositoryRoot = resolve(__dirname, "..", "..");
 const installScript = join(repositoryRoot, "scripts", "install-golangci-lint.sh");
+const versionOwner =
+  "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github/actions/install-golangci-lint/action.yml";
 const actionWithVersion = `name: Install
 inputs:
   version:
@@ -37,13 +39,13 @@ function install(t, curl) {
   });
 }
 
-function printing(text) {
-  return `cat <<'ACTION'\n${text}ACTION`;
+function serving(text) {
+  return `[[ " $* " == *" ${versionOwner} "* ]] || exit 22\ncat <<'ACTION'\n${text}ACTION`;
 }
 
 test("the version default of the ci-workflows action is installed with the Go of go.mod", (t) => {
   const goVersion = /^go (\S+)$/mu.exec(readFileSync(join(repositoryRoot, "go.mod"), "utf8"))[1];
-  const run = install(t, printing(actionWithVersion));
+  const run = install(t, serving(actionWithVersion));
 
   assert.equal(run.status, 0, run.stderr);
   assert.equal(
@@ -54,13 +56,16 @@ test("the version default of the ci-workflows action is installed with the Go of
 
 test("nothing is installed when the version cannot be read", (t) => {
   for (const [curl, problem] of [
-    ["exit 22", /cannot download https:\/\/\S+\/action\.yml.*Fix: .*Not a fix: /u],
     [
-      printing(actionWithVersion.replace("9.99.0", "latest")),
+      "exit 22",
+      /cannot download https:\/\/\S+\/action\.yml.*Fix: if curl reports 404, point version_owner .*Not a fix: /u,
+    ],
+    [
+      serving(actionWithVersion.replace("9.99.0", "latest")),
       /no X\.Y\.Z default for its version input \(read 'latest'\)\. Fix: .*Not a fix: /u,
     ],
     [
-      printing(actionWithVersion.replace("  version:", "  release:")),
+      serving(actionWithVersion.replace("  version:", "  release:")),
       /no X\.Y\.Z default for its version input \(read ''\)\. Fix: .*Not a fix: /u,
     ],
   ]) {

@@ -6,7 +6,7 @@ test-cmd: 'node --test "$REPO_ROOT"/.github/scripts/*.test.cjs'
 check-cmd: |
   rc=0
   std="${STANDARDS_DIR:-$(git config --path --get ghq.root || printf '%s' "$HOME/ghq")/github.com/melodic-software/standards}"
-  if [ -f "$std/.shellcheckrc" ]; then shellcheck --rcfile="$std/.shellcheckrc" <files> || rc=1; else echo "shellcheck: $std/.shellcheckrc not found. Clone melodic-software/standards there or set STANDARDS_DIR to a checkout; without this file ShellCheck passes code that CI rejects." >&2; rc=1; fi
+  if [ -f "$std/.shellcheckrc" ]; then shellcheck --rcfile="$std/.shellcheckrc" <files> || rc=1; else echo "shellcheck: $std/.shellcheckrc not found. Clone melodic-software/standards there or set STANDARDS_DIR to a checkout; without this file ShellCheck passes code that CI rejects. Not a fix: dropping --rcfile or creating an empty .shellcheckrc." >&2; rc=1; fi
   shfmt -d <files> || rc=1
   test "$rc" -eq 0
 fix-cmd: "shfmt -w <files>"

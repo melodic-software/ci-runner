@@ -49,7 +49,11 @@ function directList(lines, name) {
 
 function reportOptions(block) {
   const start = block.indexOf("          options-json: |");
-  assert.notEqual(start, -1, "ci-status must pass options-json to report-ci-status");
+  assert.notEqual(
+    start,
+    -1,
+    "job ci-status in .github/workflows/pr-require-checks.yml must pass `options-json: |` to report-ci-status, because CI Status reads every job result from it. Fix: restore the block. Not a fix: editing this test.",
+  );
   const options = block.slice(start + 1).join("\n");
   return JSON.parse(options.replace(/\$\{\{ toJSON\(needs\) \}\}/u, '"every job"'));
 }
@@ -80,6 +84,15 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
       "    uses: melodic-software/ci-workflows/.github/workflows/pr-run-checks-go.yml@main",
     ),
     "pr-run-checks-go must call the first-party reusable workflow at main",
+  );
+});
+
+test("run-checks audits the workflow files", () => {
+  const block = jobBlock(workflowSource("pr-require-checks.yml"), "run-checks");
+  assert.equal(
+    nestedMapping(block, "with")["run-zizmor"],
+    "true",
+    "job run-checks in .github/workflows/pr-require-checks.yml must pass `run-zizmor: true`, because no other job runs zizmor, the actions.lock check, the workflow schemas and the workflow policies. Fix: restore the line and correct what the audit reports. Not a fix: editing this test.",
   );
 });
 
@@ -140,13 +153,17 @@ test("ci-status is the stable gateway for every Go lane", () => {
         workflow_dispatch: ["review-dependencies"],
       },
     },
-    "only a job whose own condition skipped it may pass as skipped",
+    "options-json of job ci-status in .github/workflows/pr-require-checks.yml must let a job pass as skipped only when that job's own `if` skipped it. Fix: give scope-map exactly one entry for each job whose `if` reads a filter group, naming that group. Not a fix: listing the job under event-sanctioned-skips, or changing this assertion.",
   );
-  assert.deepEqual(filterGroupOfJob, {
-    "pr-run-checks-go": "go",
-    "build-go-windows": "go",
-    "build-worker-image": "worker-image",
-  });
+  assert.deepEqual(
+    filterGroupOfJob,
+    {
+      "pr-run-checks-go": "go",
+      "build-go-windows": "go",
+      "build-worker-image": "worker-image",
+    },
+    "the filter groups that the `if` lines in .github/workflows/pr-require-checks.yml read have changed. Fix: restore the `if` of the job in the diff; for a new job that a filter group may skip, add the job to this list. Not a fix: removing a job from this list.",
+  );
   assert.ok(block.includes("    name: CI Status"));
   assert.ok(block.includes("    if: always()"));
 });
