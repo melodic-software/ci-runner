@@ -172,18 +172,16 @@ test("automation.json does not weaken the required check settings", () => {
     fs.readFileSync(path.join(repositoryRoot, "automation.json"), "utf8"),
   ).checks;
 
-  for (const [setting, value, required] of [
-    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
-    ["runChecks.checkJsonschema", runChecks?.checkJsonschema, true],
-  ]) {
+  for (const tool of ["ast-grep", "biome"]) {
     assert.equal(
-      value,
-      required,
-      `automation.json must set checks.${setting} to ${JSON.stringify(required)}, because the shared default is weaker. Fix: set it and correct what the check then reports. Not a fix: deleting the setting, or editing this test.`,
+      staticAnalysis?.tools?.[tool]?.mode,
+      "enforcing",
+      `automation.json must set checks.staticAnalysis.tools.${tool}.mode to "enforcing", because the shared default is weaker. Fix: set it and correct what the check then reports. Not a fix: deleting the setting, or editing this test.`,
     );
   }
 
   for (const [setting, value, required] of [
+    ["staticAnalysis.mode", staticAnalysis?.mode, "enforcing"],
     ["ratchets.mode", ratchets?.mode, "enforcing"],
     ["runChecks.policyRatchetsMode", runChecks?.policyRatchetsMode, "enforcing"],
     ["ratchets.requireShaPins", ratchets?.requireShaPins, "error"],

@@ -8,11 +8,7 @@ remotes:
     ref: main
     refetch_frequency: 24h
     configs:
-      - components/lefthook/security.yaml
-      - components/lefthook/format.yaml
-      - components/lefthook/lint.yaml
-      - components/lefthook/comment-lint.yaml
-      - components/lefthook/guardrails.yaml
+      - components/lefthook/default.yaml
 
 pre-commit:
   parallel: true
