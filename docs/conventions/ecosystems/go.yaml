@@ -7,7 +7,7 @@ check-cmd: 'rc=0; golangci-lint config verify --config .golangci.yml || rc=1; go
 fix-cmd: "gofmt -w <files>"
 code-fix-cmd: "golangci-lint run --config .golangci.yml --fix <files>"
 opt-in: ".golangci.yml at the repository root"
-install-hint: "Go: the go directive in go.mod (GOTOOLCHAIN=auto fetches it). golangci-lint at the version ci-workflows' pr-run-checks-go workflow pins: https://golangci-lint.run/docs/welcome/install/ (run scripts/install-golangci-lint.sh if the prebuilt binary refuses this module)"
+install-hint: "Go: the go directive in go.mod (GOTOOLCHAIN=auto fetches it). golangci-lint at the version default of ci-workflows' .github/actions/install-golangci-lint/action.yml: https://golangci-lint.run/docs/welcome/install/ (scripts/install-golangci-lint.sh reads that version and builds it with this module's Go; run it if the prebuilt binary refuses this module)"
 gates:
   - name: go-mod-tidy-drift
     cmd: "env GOWORK=off go mod tidy -diff"
@@ -17,4 +17,4 @@ gates:
     cmd: "go mod verify"
     trigger-globs: ["go.mod", "go.sum"]
     remediation: "The module cache does not match go.sum; clear the damaged module from the cache (go clean -modcache) and rerun."
-notes: "build-cmd is CI's Windows cross-compile, the product's runtime target; CI has no separate Linux build step, and test-cmd compiles every Linux package. CI writes the two executables under /tmp; build-cmd links them to /dev/null so a local build leaves no binary in the tree. CI also runs, with no local equivalent here: the check-windows job (golangci-lint and go test -race on a Windows runner), govulncheck against vuln.go.dev, and the scheduled fuzz-go job in pr-require-checks.yml. fix-cmd and code-fix-cmd take only *.go paths from <files>, as the lint skill filters them."
+notes: "build-cmd is CI's Windows cross-compile, the product's runtime target; CI has no separate Linux build step, and test-cmd compiles every Linux package. CI writes the two executables under /tmp; build-cmd links them to /dev/null so a local build leaves no binary in the tree. CI also runs, with no local equivalent here: golangci-lint with GOOS=windows on Linux, the check-windows job (go test -race on a Windows runner), govulncheck against vuln.go.dev, and the scheduled fuzz-go job in on-schedule-fuzz-go.yml. fix-cmd and code-fix-cmd take only *.go paths from <files>, as the lint skill filters them."

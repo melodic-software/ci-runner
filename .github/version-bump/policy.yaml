@@ -11,13 +11,11 @@ exceptions:
   - tool: buildKitSbomScanner
     reason: release/dependencies.json pins both the OCI index digest and the linux/amd64 platform manifest digest alongside release-publish-image.yml.
   - tool: node
-    reason: No nodejs-lts source exists in bump-versions and node-version is also pinned in workflow files, which melodic-ai cannot edit without workflows:write.
+    reason: node-version is also pinned in pr-require-checks.yml and release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
   - tool: govulncheck
     reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
   - tool: syft
     reason: Pinned in .github/workflows/release-publish-image.yml, which melodic-ai cannot edit without workflows:write.
-  - tool: golangci-lint
-    reason: scripts/install-golangci-lint.sh must stay equal to the version default of melodic-software/ci-workflows main .github/actions/install-golangci-lint/action.yml (.github/scripts/check-golangci-lint-pin.cjs).
   - tool: go
     reason: Dockerfile and release/dependencies.json pin GO_SHA256 and linuxAmd64ArchiveSha256 alongside go.mod, and the go-dev bump-versions source does not supply archive digests.
 
