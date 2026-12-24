@@ -60,7 +60,6 @@ func TestCancelledStepReturnsWithinDetachedPersistDrain(t *testing.T) {
 	}
 }
 
-// cancelledStepDrain reports how long Step kept running after its context was cancelled.
 func cancelledStepDrain(t *testing.T, mode model.Mode, cancelOn int) time.Duration {
 	t.Helper()
 	h := newHarness(t, mode)
