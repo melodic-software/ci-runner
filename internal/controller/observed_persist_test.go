@@ -33,34 +33,44 @@ func (s *storeWedgedByCancellation) SaveObserved(ctx context.Context, observed m
 
 func TestCancelledStepReturnsWithinDetachedPersistDrain(t *testing.T) {
 	t.Parallel()
+	const runsToHitRandomSelectChoice = 20
 	for _, tc := range []struct {
 		name     string
 		mode     model.Mode
 		cancelOn int
+		runs     int
 	}{
-		{"cancelled in pre-poll checkpoint", model.ModeEnabled, 1},
-		{"cancelled in cadence checkpoint", model.ModeEnabled, 2},
-		{"cancelled in cadence checkpoint while disabled", model.ModeDisabled, 2},
+		{"cancelled in pre-poll checkpoint", model.ModeEnabled, 1, 1},
+		{"cancelled in cadence checkpoint", model.ModeEnabled, 2, 1},
+		{"cancelled in cadence checkpoint while disabled", model.ModeDisabled, 2, runsToHitRandomSelectChoice},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(t, tc.mode)
-				h.controller.deps.ScaleSets = newFirstBlockingScaleSet(h.scaleSets)
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				store := &storeWedgedByCancellation{StateStore: h.store, cancelStep: cancel, cancelOn: tc.cancelOn}
-				h.controller.deps.State = store
-
-				if _, err := h.controller.Step(ctx); !errors.Is(err, context.Canceled) {
-					t.Fatalf("Step error = %v, want context.Canceled", err)
-				}
-				if drained := time.Since(store.cancelledAt); drained > StepDetachedPersistDrain {
-					t.Fatalf("Step returned %s after its cancellation, want at most StepDetachedPersistDrain (%s), or the watchdog reports a healthy Step as abandoned; "+
-						"remove the extra detached SaveObserved, or set serialObservedPersistsPerCancelledStep to the number that run in series; "+
-						"a shorter ObservedPersistTimeout or fewer cases here is not a fix", drained, StepDetachedPersistDrain)
-				}
-			})
+			for range tc.runs {
+				synctest.Test(t, func(t *testing.T) {
+					requireCancelledStepWithinDrain(t, tc.mode, tc.cancelOn)
+				})
+			}
 		})
+	}
+}
+
+func requireCancelledStepWithinDrain(t *testing.T, mode model.Mode, cancelOn int) {
+	t.Helper()
+	h := newHarness(t, mode)
+	h.controller.deps.ScaleSets = newFirstBlockingScaleSet(h.scaleSets)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := &storeWedgedByCancellation{StateStore: h.store, cancelStep: cancel, cancelOn: cancelOn}
+	h.controller.deps.State = store
+
+	if _, err := h.controller.Step(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Step error = %v, want context.Canceled", err)
+	}
+	if drained := time.Since(store.cancelledAt); drained > StepDetachedPersistDrain {
+		t.Fatalf("Step returned %s after its cancellation, want at most StepDetachedPersistDrain (%s), or the watchdog reports a healthy Step as abandoned; "+
+			"stop saving once the context is cancelled: return on ctx.Err() before each repeated SaveObserved, and remove any extra detached one; "+
+			"raise serialObservedPersistsPerCancelledStep only for a fixed number of saves that must run in series; "+
+			"raising it for a save in a loop, a shorter ObservedPersistTimeout, or fewer cases or runs here is not a fix", drained, StepDetachedPersistDrain)
 	}
 }
