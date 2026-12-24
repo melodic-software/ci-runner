@@ -1631,33 +1631,6 @@ func availableAfterMemoryReservation(available, reserved uint64) uint64 {
 	return available - reserved
 }
 
-const ObservedPersistTimeout = 5 * time.Second
-
-const StepDetachedPersistDrain = 3 * ObservedPersistTimeout
-
-func (r *Reconciler) persistObserved(ctx context.Context, observed model.ObservedState) error {
-	return r.saveObservation(ctx, observed, true)
-}
-
-func (r *Reconciler) saveObservation(ctx context.Context, observed model.ObservedState, closing bool) error {
-	persistContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), ObservedPersistTimeout)
-	defer cancel()
-	err := r.deps.State.SaveObserved(persistContext, observed)
-	if err != nil {
-		if !closing || persistContext.Err() != nil {
-			return err
-		}
-		if retryErr := r.deps.State.SaveObserved(persistContext, observed); retryErr != nil {
-			return errors.Join(err, retryErr)
-		}
-		r.writeLog(persistContext, LogEvent{
-			At: time.Now().UTC(), Code: "observed-save-recovered", Message: "closing observation saved on retry",
-		})
-	}
-	r.heartbeat.Store(observed.HeartbeatAt.UnixNano())
-	return nil
-}
-
 func (r *Reconciler) persistPollCheckpoint(ctx context.Context, observed model.ObservedState) error {
 	if err := r.saveObservation(ctx, observed, false); err != nil {
 		return err

@@ -115,7 +115,7 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 	writer, err := statefs.DurableWrite{
 		Directory:           s.logDirectory,
 		Target:              path,
-		TemporaryPattern:    ".ci-runner-log-*.tmp",
+		TemporaryPattern:    logTemporaryPattern,
 		Mode:                0o600,
 		HardenBeforeWrite:   s.hardenStage("secure worker log"),
 		HardenBeforeReplace: s.hardenStage("verify temporary worker log"),
@@ -160,7 +160,7 @@ func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata Artifa
 	writer, err := statefs.DurableWrite{
 		Directory:         s.diagnosticDirectory,
 		Target:            finalPath,
-		TemporaryPattern:  ".ci-runner-diag-*.tmp",
+		TemporaryPattern:  diagTemporaryPattern,
 		Mode:              0o600,
 		HardenBeforeWrite: s.hardenStage("secure temporary diagnostic archive"),
 		HardenAfterReplace: func(committedPath string) error {
@@ -233,7 +233,7 @@ func (s *FileArtifactSink) WriteResourceEvidence(_ context.Context, metadata Art
 	if err := (statefs.DurableWrite{
 		Directory:          s.diagnosticDirectory,
 		Target:             finalPath,
-		TemporaryPattern:   ".ci-runner-resources-*.tmp",
+		TemporaryPattern:   resourcesTemporaryPattern,
 		Mode:               0o600,
 		HardenBeforeWrite:  s.hardenStage("secure temporary worker resource evidence"),
 		HardenAfterReplace: s.hardenStage("verify worker resource evidence"),

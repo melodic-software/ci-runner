@@ -13,6 +13,12 @@ import (
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 )
 
+const (
+	logTemporaryPattern       = ".ci-runner-log-*.tmp"
+	diagTemporaryPattern      = ".ci-runner-diag-*.tmp"
+	resourcesTemporaryPattern = ".ci-runner-resources-*.tmp"
+)
+
 var inFlightTempPattern = regexp.MustCompile(`^\.ci-runner-(?:log|diag|resources)-.*\.tmp$`)
 
 type ArtifactFileClass string

@@ -6,11 +6,22 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 )
+
+func TestEveryArtifactTemporaryIsRecognizedAsInFlight(t *testing.T) {
+	t.Parallel()
+	for _, pattern := range []string{logTemporaryPattern, diagTemporaryPattern, resourcesTemporaryPattern} {
+		name := strings.Replace(pattern, "*", "1234", 1)
+		if !isInFlightTemporary(name) {
+			t.Errorf("isInFlightTemporary(%q) = false, so retention can delete the file while it is written", name)
+		}
+	}
+}
 
 func TestAuditClassifiesReferencedPresentMissingAndUnreferencedFiles(t *testing.T) {
 	t.Parallel()
