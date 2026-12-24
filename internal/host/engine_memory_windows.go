@@ -10,8 +10,6 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// NewEngineMemoryProbe reports the Docker engine VM's total memory (the WSL2
-// VM's kernel MemTotal) for the controller's worker-memory-budget cross-check.
 func NewEngineMemoryProbe() DockerEngineInspector {
 	return DockerEngineInspector{}
 }

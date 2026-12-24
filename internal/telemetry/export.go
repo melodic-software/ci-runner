@@ -31,17 +31,12 @@ const (
 )
 
 type Options struct {
-	HostID  string
-	Version string
-	// OnExportNotice receives coalesced OTLP export failures and recovery
-	// signals instead of one callback per export cycle.
+	HostID         string
+	Version        string
 	OnExportNotice func(ExportNotice)
 	Export         *ExportConfig
 }
 
-// ExportConfig is the reviewed host configuration for OTLP export. When it is
-// present, signal enablement, endpoint, protocol, and metric cadence come from
-// the host YAML rather than ambient process environment.
 type ExportConfig struct {
 	Endpoint             string
 	Protocol             string
@@ -51,8 +46,6 @@ type ExportConfig struct {
 	MetricExportTimeout  time.Duration
 }
 
-// Provider owns only the exporters that were explicitly enabled. An empty
-// standard OTEL environment returns a no-op provider without dialing localhost.
 type Provider struct {
 	recorder Recorder
 	shutdown []func(context.Context) error

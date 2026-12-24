@@ -11,20 +11,10 @@ import (
 	"time"
 )
 
-// ReconcileLivenessIntervals is how many reconcile intervals the heartbeat may
-// miss before the reconcile loop counts as stalled.
 const ReconcileLivenessIntervals = 6
 
-// ReconcileLivenessFloor keeps a short reconcile interval from reporting a
-// stall during Step phases that write no heartbeat (Docker Desktop start, JIT
-// config requests, image pulls).
 const ReconcileLivenessFloor = 5 * time.Minute
 
-// ReconcileLivenessLimit bounds heartbeat age for a live controller. Listener
-// polls checkpoint the heartbeat every interval, so a heartbeat older than
-// this means the loop itself has stopped. WatchHeartbeat dumps goroutines and
-// host doctor reports FAIL at this same age. The product saturates at the
-// largest representable time.Duration instead of overflowing.
 func ReconcileLivenessLimit(interval time.Duration) time.Duration {
 	if interval > math.MaxInt64/ReconcileLivenessIntervals {
 		return math.MaxInt64
@@ -89,9 +79,6 @@ func (w *heartbeatWatch) check(ctx context.Context, now time.Time) {
 	_, _ = w.reconciler.writeGoroutineDump(ctx, "heartbeat-stall", now)
 }
 
-// WatchHeartbeat runs until ctx is canceled, writing a goroutine dump under
-// the diagnostics directory when the reconcile heartbeat stalls. It takes no
-// reconciler lock, so it keeps running when the reconcile loop is wedged.
 func (r *Reconciler) WatchHeartbeat(ctx context.Context) {
 	watch := r.newHeartbeatWatch(time.Now())
 	ticker := time.NewTicker(r.config.Controller.ReconcileInterval.Duration)

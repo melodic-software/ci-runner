@@ -9,8 +9,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/model"
 )
 
-// BeginShutdown enables a transient capacity-zero drain. It never overwrites
-// the user's desired.json state.
 func (r *Reconciler) BeginShutdown() {
 	r.stateMu.Lock()
 	r.shuttingDown = true
@@ -29,19 +27,8 @@ func (r *Reconciler) ShuttingDown() bool {
 
 const shutdownDegradedStepBudget = 3
 
-// ErrShutdownDegraded reports that Shutdown terminated through the bounded
-// degraded escape: the drain was never verified as complete because Step kept
-// erroring. Restart handling treats it as completable -- the scheduled task
-// starts a fresh controller either way -- while every other shutdown flavor
-// (disable, stop-for-update, process interrupt) must fail closed rather than
-// report an unverified drain as a safe stop.
 var ErrShutdownDegraded = errors.New("shutdown drain degraded: consecutive reconcile steps failed before the drain was verified")
 
-// Shutdown advertises zero capacity, conditionally removes idle workers, waits
-// for busy work to finish naturally, then closes message sessions and the
-// worker runtime. Cancellation leaves active work intact and never implies a
-// force stop. A Step that succeeds but is not yet drained keeps waiting
-// indefinitely for active work; only persistent Step errors are bounded.
 func (r *Reconciler) Shutdown(ctx context.Context) error {
 	r.BeginShutdown()
 	degradedSteps := 0

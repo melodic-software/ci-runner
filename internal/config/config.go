@@ -1,4 +1,3 @@
-// Package config loads and validates the controller's non-secret host YAML.
 package config
 
 import (
@@ -78,25 +77,21 @@ func (s *ByteSize) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type Config struct {
-	SchemaVersion int           `yaml:"schemaVersion"`
-	Host          Host          `yaml:"host"`
-	Controller    Controller    `yaml:"controller"`
-	Release       Release       `yaml:"release"`
-	GitHub        GitHub        `yaml:"github"`
-	Resources     Resources     `yaml:"resources"`
-	Power         Power         `yaml:"power"`
-	Drain         Drain         `yaml:"drain"`
-	DockerDesktop DockerDesktop `yaml:"dockerDesktop"`
-	WorkerImage   WorkerImage   `yaml:"workerImage"`
-	Logs          Logs          `yaml:"logs"`
-	Telemetry     Telemetry     `yaml:"telemetry"`
-	Paths         Paths         `yaml:"paths"`
-	// LegacyHealthWatchdog accepts the deprecated top-level healthWatchdog
-	// block so a host configuration written for an older release still loads
-	// under strict decoding. Its contents are ignored and Load adds a warning.
-	LegacyHealthWatchdog any `yaml:"healthWatchdog"`
-	// Warnings lists non-fatal problems Load found in the document.
-	Warnings []string `yaml:"-"`
+	SchemaVersion        int           `yaml:"schemaVersion"`
+	Host                 Host          `yaml:"host"`
+	Controller           Controller    `yaml:"controller"`
+	Release              Release       `yaml:"release"`
+	GitHub               GitHub        `yaml:"github"`
+	Resources            Resources     `yaml:"resources"`
+	Power                Power         `yaml:"power"`
+	Drain                Drain         `yaml:"drain"`
+	DockerDesktop        DockerDesktop `yaml:"dockerDesktop"`
+	WorkerImage          WorkerImage   `yaml:"workerImage"`
+	Logs                 Logs          `yaml:"logs"`
+	Telemetry            Telemetry     `yaml:"telemetry"`
+	Paths                Paths         `yaml:"paths"`
+	LegacyHealthWatchdog any           `yaml:"healthWatchdog"`
+	Warnings             []string      `yaml:"-"`
 }
 
 type Telemetry struct {
@@ -120,18 +115,10 @@ type Controller struct {
 	ShutdownPollInterval Duration `yaml:"shutdownPollInterval"`
 	LocalProbeTimeout    Duration `yaml:"localProbeTimeout"`
 	StartupTimeout       Duration `yaml:"startupTimeout"`
-	// DesktopProbeTimeout bounds `docker desktop status` alone. That command has
-	// no timeout flag and costs upwards of 16s while Docker Desktop is stopped,
-	// which is far beyond what the other local probes need; one budget sized for
-	// it would slow every probe. Optional — zero falls back to LocalProbeTimeout.
+	// The status command has no timeout option: https://docs.docker.com/reference/cli/docker/desktop/status/
 	DesktopProbeTimeout Duration `yaml:"desktopProbeTimeout"`
-	// ElevatedProbeTimeout bounds the doctor's elevated BitLocker probe alone.
-	// That probe blocks on an Administrator UAC prompt on the secure desktop, so
-	// its deadline has to span a person noticing and answering it, where every
-	// other local probe is machine-speed. One budget sized for a human would
-	// blind all of them to a hung host, and one sized for a machine makes the
-	// elevated probe unpassable. Optional — zero falls back to the doctor's own
-	// human-scaled default.
+	// A person must answer the elevation prompt:
+	// https://learn.microsoft.com/en-us/windows/security/application-security/application-control/user-account-control/how-it-works
 	ElevatedProbeTimeout Duration `yaml:"elevatedProbeTimeout"`
 }
 
@@ -175,19 +162,13 @@ type Target struct {
 	MaxCapacity    int             `yaml:"maxCapacity"`
 	Priority       int             `yaml:"priority"`
 	Resources      TargetResources `yaml:"resources"`
-	// SeccompProfile names an embedded worker seccomp profile (see package
-	// seccomp). Empty keeps Docker's built-in default profile.
-	SeccompProfile string `yaml:"seccompProfile"`
+	SeccompProfile string          `yaml:"seccompProfile"`
 }
 
 type TargetResources struct {
 	Worker *WorkerOverrides `yaml:"worker"`
 }
 
-// WorkerOverrides overlays only explicitly configured fields on the global
-// worker profile. Pointers preserve omitted fields while explicit scalar values
-// (including invalid zeroes) reach validation; Load rejects null and blank nodes
-// before they can be mistaken for omission.
 type WorkerOverrides struct {
 	CPUs       *float64  `yaml:"cpus"`
 	Memory     *ByteSize `yaml:"memory"`
@@ -198,24 +179,15 @@ type WorkerOverrides struct {
 type Resources struct {
 	MaximumConcurrentWorkers int    `yaml:"maximumConcurrentWorkers"`
 	Worker                   Worker `yaml:"worker"`
-	// WorkerMemoryBudget, when set, re-bases memory-affordable slot math on a
-	// static budget for worker reservations instead of host AvailablePhysical.
-	// Workers run inside the WSL2 VM, whose own host footprint (vmmem) grows
-	// with worker load, so a host-physical basis clamps advertised capacity
-	// under exactly the load it should serve. Zero means unset: the legacy
-	// host-physical basis stays in effect, which keeps an old deployed YAML
-	// valid under a new binary.
-	WorkerMemoryBudget              ByteSize `yaml:"workerMemoryBudget"`
-	MinimumAvailableMemoryPct       float64  `yaml:"minimumAvailableMemoryPercent"`
-	MemoryCapacityIncreaseMarginPct float64  `yaml:"memoryCapacityIncreaseMarginPercent"`
-	CPUBlockPercent                 float64  `yaml:"cpuBlockPercent"`
-	CPUResumePercent                float64  `yaml:"cpuResumePercent"`
-	CPUObservationWindow            Duration `yaml:"cpuObservationWindow"`
-	CPUHysteresisWindow             Duration `yaml:"cpuHysteresisWindow"`
-	// InteractiveMaximumConcurrentWorkers, when positive, replaces
-	// MaximumConcurrentWorkers while keyboard or mouse input on the
-	// controller's session is younger than InteractiveIdleThreshold. Zero
-	// means unset: the host cap never depends on presence.
+	// The WSL2 VM takes memory from the host as it grows:
+	// https://devblogs.microsoft.com/commandline/memory-reclaim-in-the-windows-subsystem-for-linux-2/
+	WorkerMemoryBudget                  ByteSize `yaml:"workerMemoryBudget"`
+	MinimumAvailableMemoryPct           float64  `yaml:"minimumAvailableMemoryPercent"`
+	MemoryCapacityIncreaseMarginPct     float64  `yaml:"memoryCapacityIncreaseMarginPercent"`
+	CPUBlockPercent                     float64  `yaml:"cpuBlockPercent"`
+	CPUResumePercent                    float64  `yaml:"cpuResumePercent"`
+	CPUObservationWindow                Duration `yaml:"cpuObservationWindow"`
+	CPUHysteresisWindow                 Duration `yaml:"cpuHysteresisWindow"`
 	InteractiveMaximumConcurrentWorkers int      `yaml:"interactiveMaximumConcurrentWorkers"`
 	InteractiveIdleThreshold            Duration `yaml:"interactiveIdleThreshold"`
 }
@@ -227,8 +199,6 @@ type Worker struct {
 	PIDs       int64    `yaml:"pids"`
 }
 
-// EffectiveWorker returns the target worker profile after applying optional
-// field-level overrides to the global defaults.
 func (t Target) EffectiveWorker(defaults Worker) Worker {
 	if t.Resources.Worker == nil {
 		return defaults
@@ -249,14 +219,11 @@ func (t Target) EffectiveWorker(defaults Worker) Worker {
 	return defaults
 }
 
-// SeccompProfileForTarget returns the seccomp profile name configured for a
-// target, or empty for Docker's built-in default.
 func (c Config) SeccompProfileForTarget(id string) string {
 	target, _ := c.target(id)
 	return target.SeccompProfile
 }
 
-// WorkerForTarget resolves the exact runtime profile for a configured target.
 func (c Config) WorkerForTarget(id string) (Worker, bool) {
 	target, ok := c.target(id)
 	if !ok {
@@ -296,30 +263,6 @@ type DockerDesktop struct {
 	StopTimeout  Duration `yaml:"stopTimeout"`
 }
 
-// WorkerImage configures the disposable worker's own pinned Docker image, as
-// opposed to DockerDesktop's host application lifecycle. It is deliberately
-// its own struct rather than a field on Resources.Worker: that type also
-// backs controller.StartWorkerRequest.Limits (the per-worker container
-// resource limits passed into every Start call), so adding an unrelated
-// pull-timing concern there would leak into a struct callers reuse for a
-// different purpose. There is exactly one worker image per host (unlike
-// Resources.Worker, it is never overridden per target), so it gets a
-// dedicated, non-overridable home instead.
-//
-// PullTimeout is a deliberate, acknowledged exception to every other Duration
-// field in this file (DockerDesktop.StartTimeout/StopTimeout,
-// Drain.WarningAfter/IdleConfirmationWindow, Power.StableACWindow, and the
-// rest): those are all hard-required-positive with no code-level default,
-// because each encodes a real operator policy choice this schema deliberately
-// forces an explicit YAML value for. PullTimeout is not that kind of field --
-// it is a generic infrastructure timeout with no meaningful behavior/policy
-// tradeoff attached (unlike, say, a memory-margin knob), so requiring
-// explicit opt-in buys nothing and only risks breaking every already-deployed
-// host config.yaml on an ordinary controller upgrade the moment this field is
-// introduced. Load defaults it to defaultWorkerImagePullTimeout when omitted
-// (left at its YAML zero value); see Validate's use of "< 0" rather than
-// "<= 0" for this field specifically, reflecting that only a genuinely
-// negative explicit value is ever rejected.
 type WorkerImage struct {
 	PullTimeout Duration `yaml:"pullTimeout"`
 }
@@ -354,8 +297,6 @@ type Paths struct {
 	Diagnostics string `yaml:"diagnostics"`
 }
 
-// Load reads exactly one YAML document, rejects unknown fields, and validates
-// every field before returning it to policy code.
 func Load(r io.Reader) (Config, error) {
 	data, err := io.ReadAll(r)
 	if err != nil {
@@ -924,9 +865,6 @@ func validateSafeAbsolutePath(name, raw string, directory bool) error {
 	return nil
 }
 
-// CanonicalWindowsLocalPath returns the same case-insensitive, separator-stable
-// representation used by configuration overlap checks. Callers can compare
-// independently supplied roots without reimplementing Windows path parsing.
 func CanonicalWindowsLocalPath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, '\x00') || strings.ContainsAny(raw, `*?"<>|`) {
 		return "", errors.New("must be a nonempty safe local Windows path")

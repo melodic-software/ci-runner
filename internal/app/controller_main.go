@@ -22,9 +22,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/telemetry"
 )
 
-// ControllerRestartExitCode is emitted only after the authenticated restart
-// drain and durable receipt commit both succeed. The CLI requires this exact
-// code in addition to the receipt before it may start the scheduled task.
 const ControllerRestartExitCode uint32 = 75
 
 var ErrControllerRestartRequested = errors.New("controller restart requested after graceful drain")
@@ -33,9 +30,6 @@ type restartReceiptWriter interface {
 	SaveRestartReceipt(context.Context, model.RestartReceipt) error
 }
 
-// RunControllerMain composes the native Windows controller. It returns nil
-// only after a clean transient drain has closed the message sessions and Docker
-// runtime; it never changes the user's persisted desired mode.
 func RunControllerMain(ctx context.Context, args []string, errOut io.Writer) error {
 	configPath, remaining, err := resolveConfigArgument(args)
 	if err != nil {

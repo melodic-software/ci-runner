@@ -51,8 +51,6 @@ type ArtifactPolicy struct {
 	CleanupEvery               time.Duration
 }
 
-// ArtifactSink receives streams copied out of the worker. Implementations must
-// not be exposed to the worker through a bind mount.
 type ArtifactSink interface {
 	OpenLog(context.Context, ArtifactMetadata) (io.WriteCloser, error)
 	WriteDiagnostics(context.Context, ArtifactMetadata, io.Reader) error
@@ -61,10 +59,6 @@ type ArtifactSink interface {
 	AdoptAndCleanup(context.Context, []ArtifactMetadata) error
 }
 
-// FileArtifactSink stores controller-owned worker stdout, compressed _diag
-// archives, and validated terminal resource evidence. One diagnostics policy
-// governs all classes and the durable job catalog is updated atomically as
-// either GitHub events or artifacts arrive.
 type FileArtifactSink struct {
 	logDirectory        string
 	diagnosticDirectory string
@@ -121,7 +115,7 @@ func (s *FileArtifactSink) OpenLog(ctx context.Context, metadata ArtifactMetadat
 	writer, err := statefs.DurableWrite{
 		Directory:           s.logDirectory,
 		Target:              path,
-		TemporaryPattern:    ".ci-runner-log-*.tmp",
+		TemporaryPattern:    logTemporaryPattern,
 		Mode:                0o600,
 		HardenBeforeWrite:   s.hardenStage("secure worker log"),
 		HardenBeforeReplace: s.hardenStage("verify temporary worker log"),
@@ -166,7 +160,7 @@ func (s *FileArtifactSink) WriteDiagnostics(ctx context.Context, metadata Artifa
 	writer, err := statefs.DurableWrite{
 		Directory:         s.diagnosticDirectory,
 		Target:            finalPath,
-		TemporaryPattern:  ".ci-runner-diag-*.tmp",
+		TemporaryPattern:  diagTemporaryPattern,
 		Mode:              0o600,
 		HardenBeforeWrite: s.hardenStage("secure temporary diagnostic archive"),
 		HardenAfterReplace: func(committedPath string) error {
@@ -239,7 +233,7 @@ func (s *FileArtifactSink) WriteResourceEvidence(_ context.Context, metadata Art
 	if err := (statefs.DurableWrite{
 		Directory:          s.diagnosticDirectory,
 		Target:             finalPath,
-		TemporaryPattern:   ".ci-runner-resources-*.tmp",
+		TemporaryPattern:   resourcesTemporaryPattern,
 		Mode:               0o600,
 		HardenBeforeWrite:  s.hardenStage("secure temporary worker resource evidence"),
 		HardenAfterReplace: s.hardenStage("verify worker resource evidence"),
@@ -321,9 +315,6 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 	return err
 }
 
-// CleanupNow is the explicit operator retention escape hatch. Callers must
-// provide a fresh fixed-endpoint Docker inventory; all listed containers are
-// durably marked open and excluded before cleanup begins.
 func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMetadata) error {
 	adoptedIDs, now, err := s.adoptInventory(ctx, adopted)
 	if err != nil {

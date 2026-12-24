@@ -1,5 +1,3 @@
-// Package control defines the local, current-user controller control plane.
-// It carries no credentials or JIT data.
 package control
 
 import (
@@ -75,17 +73,9 @@ type Status struct {
 	ActiveJobCount    int         `json:"activeJobCount"`
 	ActiveWorkerCount int         `json:"activeWorkerCount"`
 	ShuttingDown      bool        `json:"shuttingDown"`
-	// RestartRequestID identifies an accepted authenticated restart. It is also
-	// exposed by status while that exact drain is in progress so a reconnecting
-	// CLI can retain the proof chain. The controller binds the same ID into its
-	// durable completion receipt after all drain and runtime closes succeed.
-	RestartRequestID string `json:"restartRequestId,omitempty"`
+	RestartRequestID  string      `json:"restartRequestId,omitempty"`
 }
 
-// Handler uses a two-phase shutdown contract. Handle may mark shutdown as
-// accepted, but CommitShutdown is invoked only after that response has been
-// written and flushed to the authenticated client. AbortShutdown releases the
-// reservation when the response cannot be flushed.
 type Handler interface {
 	Handle(context.Context, Request) Response
 	CommitShutdown(string)

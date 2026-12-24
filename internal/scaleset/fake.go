@@ -6,7 +6,6 @@ import (
 	"sync"
 )
 
-// Fake is a race-safe programmable client for controller tests.
 type Fake struct {
 	mu sync.Mutex
 

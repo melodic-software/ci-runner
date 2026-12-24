@@ -4,9 +4,6 @@ import "errors"
 
 var ErrPendingRebootUnsupported = errors.New("pending-reboot inspection requires Windows")
 
-// PendingReboot reports the standard Windows servicing signals that remain set
-// while an installed update still needs a restart the host never performs
-// automatically.
 type PendingReboot struct {
 	ComponentServicing   bool
 	FileRenameOperations bool

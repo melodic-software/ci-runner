@@ -28,8 +28,6 @@ type lastInputInfo struct {
 	Time uint32
 }
 
-// WindowsPresenceMonitor reads the last input on the calling process's session. The controller
-// task runs with an interactive token in the user's session, so this is that user's input.
 type WindowsPresenceMonitor struct{}
 
 func (WindowsPresenceMonitor) InputIdle() (time.Duration, error) {
@@ -90,9 +88,6 @@ type filetime struct {
 
 func (f filetime) ticks() uint64 { return uint64(f.HighDateTime)<<32 | uint64(f.LowDateTime) }
 
-// WindowsResourceMonitor computes CPU utilization from GetSystemTimes deltas
-// against the previous reading, falling back to a short sleep only on the
-// initial reading or when counters have not advanced yet.
 type WindowsResourceMonitor struct {
 	mu             sync.Mutex
 	SampleInterval time.Duration

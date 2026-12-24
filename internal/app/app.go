@@ -1,6 +1,3 @@
-// Package app implements the user-facing ci-runner command surface. It changes
-// lifecycle intent only through desired state; the controller remains the sole
-// owner of ordinary Docker and worker transitions.
 package app
 
 import (

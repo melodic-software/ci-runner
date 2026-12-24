@@ -52,12 +52,10 @@ type ResourceEvidenceMemory struct {
 }
 
 type ResourceEvidenceCPU struct {
-	Periods               uint64 `json:"periods"`
-	ThrottledPeriods      uint64 `json:"throttledPeriods"`
-	ThrottledMicroseconds uint64 `json:"throttledMicroseconds"`
-	// UsageMicroseconds is nil only in schema-version-1 records, which never
-	// carried it; omitting it keeps a re-persisted v1 sidecar byte-compatible.
-	UsageMicroseconds *uint64 `json:"usageMicroseconds,omitempty"`
+	Periods               uint64  `json:"periods"`
+	ThrottledPeriods      uint64  `json:"throttledPeriods"`
+	ThrottledMicroseconds uint64  `json:"throttledMicroseconds"`
+	UsageMicroseconds     *uint64 `json:"usageMicroseconds,omitempty"`
 }
 
 type ResourceEvidencePIDs struct {

@@ -334,8 +334,6 @@ func histogramSum[N int64 | float64](t *testing.T, current metricdata.Metrics) N
 	return histogram.DataPoints[0].Sum
 }
 
-// Evidence from a schema-version-1 worker image lists usage as uncaptured; it
-// must not appear as a measured zero next to the throttling it did capture.
 func TestRecorderOmitsUncapturedCPUUsage(t *testing.T) {
 	t.Parallel()
 	recorder, reader, _ := newTestRecorder(t)

@@ -255,8 +255,6 @@ func TestStartReportsImagePullCloseFailure(t *testing.T) {
 	}
 }
 
-// A hung pull under a never-expiring caller context must still end at
-// ImagePullTimeout.
 func TestStartBoundsHungImagePullByConfiguredTimeout(t *testing.T) {
 	t.Parallel()
 	engine := newFakeEngine()

@@ -76,9 +76,6 @@ type structuredLogWriteRequest struct {
 	result chan error
 }
 
-// JSONLogSinkHealth is a lock-free process-lifetime snapshot of diagnostic
-// delivery failures. Callers can inspect it even when the file worker is
-// stalled and therefore cannot emit its own failure diagnostic.
 type JSONLogSinkHealth struct {
 	QueueTimeouts uint64
 	WriteTimeouts uint64
@@ -165,8 +162,6 @@ func (s *JSONLogSink) tryEnqueue(request structuredLogWriteRequest) (accepted bo
 	}
 }
 
-// Health reports diagnostic delivery failures without taking either sink
-// lock. This remains safe to call when a platform file write is hung.
 func (s *JSONLogSink) Health() JSONLogSinkHealth {
 	return JSONLogSinkHealth{
 		QueueTimeouts: s.queueTimeouts.Load(),

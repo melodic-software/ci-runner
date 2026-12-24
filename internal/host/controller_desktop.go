@@ -10,8 +10,6 @@ import (
 	"github.com/melodic-software/ci-runner/internal/model"
 )
 
-// ControllerDesktopAdapter presents Docker Desktop and WSL through the narrow
-// factual interface consumed by the platform-neutral controller.
 type ControllerDesktopAdapter struct {
 	Desktop      DesktopProcess
 	Docker       DockerInspector

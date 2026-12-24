@@ -516,8 +516,6 @@ func TestReconcileFailureStreakResetsOnAnyCleanStep(t *testing.T) {
 	}
 }
 
-// A per-target failure must never feed the escalation streak, or one misconfigured target
-// would spend the scheduled task's bounded restart budget.
 func TestReconcileFailureStreakIgnoresPartialPerTargetFailures(t *testing.T) {
 	t.Parallel()
 	var streak reconcileFailureStreak

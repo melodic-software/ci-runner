@@ -1,6 +1,3 @@
-// Package secret imports and loads GitHub App private keys without exposing
-// their plaintext to worker containers, process arguments, or persistent
-// controller state.
 package secret
 
 import (
@@ -199,9 +196,6 @@ type Store struct {
 	Directory string
 }
 
-// Inspect proves that a configured current-user secret exists, decrypts, and
-// still matches its recorded public-key fingerprint. It returns only safe
-// metadata and clears the parsed private key before returning.
 func (s Store) Inspect(ctx context.Context, secretID string) (ImportResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ImportResult{}, err

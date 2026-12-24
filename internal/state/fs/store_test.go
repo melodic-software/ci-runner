@@ -119,8 +119,6 @@ func TestStoreRoundTripsDesiredAndObserved(t *testing.T) {
 	}
 }
 
-// Operators read observed.json in incidents: quiesceReason must appear under that
-// exact key while draining, and be absent (not empty or "none") otherwise.
 func TestObservedQuiesceReasonIsOnTheWireOnlyWhileDraining(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -167,8 +165,6 @@ func TestObservedQuiesceReasonIsOnTheWireOnlyWhileDraining(t *testing.T) {
 	}
 }
 
-// After a rollback an older release reads a newer observed.json, so unknown keys
-// (top-level and nested) must be ignored rather than quarantine the file.
 func TestObservedToleratesFieldsFromANewerRelease(t *testing.T) {
 	store, directory := newTestStore(t)
 	ctx := context.Background()
@@ -218,8 +214,6 @@ func TestObservedToleratesFieldsFromANewerRelease(t *testing.T) {
 	}
 }
 
-// Tolerance covers unknown keys only: an unsupported schemaVersion is still
-// rejected, and the trailer check still catches concatenated writes.
 func TestObservedStillRejectsIncompatibleFiles(t *testing.T) {
 	tests := []struct {
 		name      string

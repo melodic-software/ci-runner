@@ -7,27 +7,8 @@ import (
 	"time"
 )
 
-// ErrProbeTimedOut is the cause attached to a probe context that exhausts its
-// own budget. Callers use it to tell "the host reported a negative result" from
-// "the probe never finished", which the bare context.DeadlineExceeded sentinel
-// cannot: one sentinel serves every deadline, including the caller's own.
 var ErrProbeTimedOut = errors.New("host probe did not complete within its deadline")
 
-// GamingManager is the one implementation of the host-wide gaming shutdown
-// contract. The controller decides when to invoke it; this type owns only the
-// concrete Docker Desktop and WSL effects and their postcondition checks.
-//
-// ProbeTimeout bounds each probe separately rather than the call as a whole. A
-// shared budget lets the slowest probe starve the rest: `docker desktop status`
-// costs upwards of 16s while Docker Desktop is stopped, which is the state
-// gaming mode exists to create, so one aggregate deadline expires inside it and
-// every later probe then fails on the spent context without ever running.
-//
-// DesktopProbeTimeout is separate because dividing one budget evenly still
-// cannot fit that probe. `docker desktop status` has no timeout flag of its own
-// (its start/stop siblings do), so the budget is the only control, and a probe
-// that always expires reports DesktopStatusUnknown rather than the stopped
-// state it was asked about. Zero falls back to ProbeTimeout.
 type GamingManager struct {
 	Desktop             DesktopProcess
 	Docker              DockerInspector

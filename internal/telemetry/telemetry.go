@@ -1,6 +1,3 @@
-// Package telemetry provides the controller's low-cardinality OpenTelemetry
-// contract. Callers pass only aggregate fleet state; runner names, job IDs,
-// container IDs, credentials, and GitHub request payloads never cross it.
 package telemetry
 
 import (
@@ -23,8 +20,6 @@ const instrumentationName = "github.com/melodic-software/ci-runner/internal/tele
 
 var workerStates = [...]string{"starting", "idle", "busy", "unregistered", "exited"}
 
-// Recorder is deliberately infallible. Telemetry must never participate in
-// worker admission, draining, finalization, or controller shutdown decisions.
 type Recorder interface {
 	BeginReconcile(context.Context) (context.Context, func(ReconcileSnapshot, error))
 	RecordCapacityCheckpoint(context.Context, time.Time, []CapacityCheckpointPool)
@@ -35,8 +30,6 @@ type Recorder interface {
 	ObserveJobCompleted(context.Context, string, string, bool)
 }
 
-// CapacityCheckpointPool carries durable poll-cadence acknowledgement state
-// without requiring a completed reconcile snapshot.
 type CapacityCheckpointPool struct {
 	ID                             string
 	CapacityAcknowledged           bool
@@ -133,9 +126,6 @@ const (
 	WorkerFinalizationUnknown      WorkerFinalizationOutcome = "unknown"
 )
 
-// ClassifyWorkerFinalization uses the container lifecycle, not log text. The
-// one-shot GitHub runner can log TaskCanceledException while shutting down its
-// broker poll after a successful job; a zero container exit remains completed.
 func ClassifyWorkerFinalization(value WorkerFinalization) WorkerFinalizationOutcome {
 	if value.ControllerShutdown {
 		return WorkerFinalizationCanceled
@@ -633,7 +623,6 @@ func boolInt64(value bool) int64 {
 	return 0
 }
 
-// NewManualRecorder returns a Recorder backed by a ManualReader for tests.
 func NewManualRecorder() (Recorder, *sdkmetric.ManualReader, error) {
 	reader := sdkmetric.NewManualReader()
 	meters := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))

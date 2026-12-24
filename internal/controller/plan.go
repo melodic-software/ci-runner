@@ -1,4 +1,3 @@
-// Package controller contains the platform-neutral reconciliation policy.
 package controller
 
 import (
@@ -23,29 +22,18 @@ type PoolSnapshot struct {
 }
 
 type PlanInput struct {
-	Config   config.Config
-	Desired  model.DesiredState
-	Previous model.ObservedState
-	// CapacityHysteresis overrides the last acknowledged capacity only for
-	// memory Schmitt-trigger state. During a long poll, this is the capacity
-	// currently in flight; it must hold inside the dead band without being
-	// misrepresented as acknowledged in the durable observation.
-	CapacityHysteresis map[string]int
-	Pools              []PoolSnapshot
-	Workers            []model.Worker
-	Resources          model.ResourceSnapshot
-	Power              model.PowerSnapshot
-	Desktop            model.DesktopStatus
-	// EngineMemoryTotalBytes is the probed total memory of the VM backing the
-	// Docker engine (WSL2 on Windows), or zero when unknown. It only
-	// cross-checks a configured WorkerMemoryBudget: a budget larger than the
-	// VM promises memory the workers' kernel does not have, so the effective
-	// budget clamps to the probe.
+	Config                 config.Config
+	Desired                model.DesiredState
+	Previous               model.ObservedState
+	CapacityHysteresis     map[string]int
+	Pools                  []PoolSnapshot
+	Workers                []model.Worker
+	Resources              model.ResourceSnapshot
+	Power                  model.PowerSnapshot
+	Desktop                model.DesktopStatus
 	EngineMemoryTotalBytes uint64
-	// InputIdle is the age of the last keyboard or mouse input on the
-	// controller's session, or nil when the host cannot report it.
-	InputIdle *time.Duration
-	Now       time.Time
+	InputIdle              *time.Duration
+	Now                    time.Time
 }
 
 type StartDecision struct {
@@ -54,49 +42,26 @@ type StartDecision struct {
 }
 
 type Plan struct {
-	Phase model.Phase
-	// QuiesceReason is empty unless this plan holds capacity at zero to drain.
-	// It is both the record surfaced to operators and the condition phase
-	// selection reads, so the reported reason can never disagree with the
-	// decision that produced it.
-	QuiesceReason      model.QuiesceReason
-	AdvertisedCapacity map[string]int
-	DesiredWorkers     map[string]int
-	Start              []StartDecision
-	Remove             []model.Worker
-	StartDesktop       bool
-	StopDesktop        bool
-	ShutdownWSL        bool
-	ResourceGate       model.ResourceGateState
-	PowerGate          model.PowerGateState
-	Problems           []model.Problem
-	deferredShrink     map[string]int
-	// MemoryHeadroom is the memory left unspent by this plan under whichever
-	// basis was active (static worker-memory budget, or legacy host physical
-	// headroom). MemoryAffordable is the additional worker count that
-	// remainder funds per pool at its effective worker profile. MemoryClamped
-	// marks pools whose starts or advertised capacity the memory term (or the
-	// host-floor backstop) bound below what host and pool limits allowed --
-	// the previously silent clamp condition.
-	MemoryHeadroom   uint64
-	MemoryAffordable map[string]int
-	MemoryClamped    map[string]bool
-	// GamingDeferredAssignments marks pools holding an assigned job no existing worker covers,
-	// which gaming mode leaves queued on GitHub because it starts no worker. It is logged, not a
-	// problem: a correctly gamed host is healthy.
+	Phase                     model.Phase
+	QuiesceReason             model.QuiesceReason
+	AdvertisedCapacity        map[string]int
+	DesiredWorkers            map[string]int
+	Start                     []StartDecision
+	Remove                    []model.Worker
+	StartDesktop              bool
+	StopDesktop               bool
+	ShutdownWSL               bool
+	ResourceGate              model.ResourceGateState
+	PowerGate                 model.PowerGateState
+	Problems                  []model.Problem
+	deferredShrink            map[string]int
+	MemoryHeadroom            uint64
+	MemoryAffordable          map[string]int
+	MemoryClamped             map[string]bool
 	GamingDeferredAssignments map[string]bool
 	Presence                  model.Presence
 }
 
-// EffectiveMaximumConcurrentWorkers resolves the host-wide worker cap
-// BuildPlan enforces for a reconcile: the desired state's
-// TemporaryCapacityOverride when an operator has set one, otherwise the
-// static configured Resources.MaximumConcurrentWorkers. Exported so callers
-// outside this package (internal/app's reconcile-step watchdog) can size a
-// budget against the same effective limit BuildPlan actually applies to
-// worker starts, instead of just the static cap -- a legitimate temporary
-// scale-up (override greater than the static cap) must not trip the watchdog
-// on a policy-compliant burst reconcile it correctly authorized.
 func EffectiveMaximumConcurrentWorkers(resources config.Resources, desired model.DesiredState) int {
 	if desired.TemporaryCapacityOverride != nil {
 		return *desired.TemporaryCapacityOverride
@@ -123,8 +88,6 @@ func (p *Plan) quiesce(reason model.QuiesceReason) {
 	}
 }
 
-// BuildPlan is pure: it computes a complete desired transition without
-// invoking an adapter. Lower target priority values are allocated first.
 func BuildPlan(input PlanInput) Plan {
 	plan := Plan{
 		Phase:              model.PhaseStarting,

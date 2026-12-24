@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// ShutdownReboot restarts the machine through the trusted System32
-// shutdown.exe, matching the schtasks.exe child-process host-adapter pattern.
 type ShutdownReboot struct {
 	Runner         CommandRunner
 	executablePath string

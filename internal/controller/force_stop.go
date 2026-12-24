@@ -13,21 +13,13 @@ import (
 
 var ErrForceStopStateChanged = errors.New("managed worker state changed after force-stop preview")
 
-// ForceStopRuntime is intentionally separate from WorkerRuntime. The normal
-// reconciliation state machine cannot terminate busy work; only the explicit,
-// confirmed command path receives this capability.
 type ForceStopRuntime interface {
 	WorkerRuntime
 	ForceStop(context.Context, string) error
 }
 
-// ForceStopTarget is the control protocol's own type, so targets cross the
-// control plane without conversion.
 type ForceStopTarget = control.ForceStopTarget
 
-// ForceStopPreview returns the exact set that must be shown before typed
-// confirmation. Callers must first request disabled mode and observe every
-// listener advertising zero capacity.
 func ForceStopPreview(ctx context.Context, runtime WorkerRuntime) ([]ForceStopTarget, error) {
 	workers, err := runtime.List(ctx)
 	if err != nil {
@@ -36,8 +28,6 @@ func ForceStopPreview(ctx context.Context, runtime WorkerRuntime) ([]ForceStopTa
 	return forceStopTargets(workers), nil
 }
 
-// ExecuteForceStop re-inventories and requires an exact match with the preview;
-// a newly acquired job or any other lifecycle change invalidates confirmation.
 func ExecuteForceStop(ctx context.Context, runtime ForceStopRuntime, expected []ForceStopTarget) ([]ForceStopTarget, error) {
 	workers, err := runtime.List(ctx)
 	if err != nil {

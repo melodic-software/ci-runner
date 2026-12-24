@@ -328,8 +328,6 @@ func TestActiveJobIgnoresATombstonedRecordRatherThanFailing(t *testing.T) {
 	}
 }
 
-// A tombstoned record can still look active (FinalizedAt and CompletedAt have
-// independent producers); returning it aborted every enrichment pass for the key.
 func TestActiveJobIgnoresATombstonedRecordWhoseCompletionNeverArrived(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(360, 0).UTC()
@@ -339,8 +337,6 @@ func TestActiveJobIgnoresATombstonedRecordWhoseCompletionNeverArrived(t *testing
 	}
 }
 
-// The tombstone skip must not swallow a live record that shares nothing but the
-// pool, or a genuinely active job would read as idle.
 func TestActiveJobStillReportsALiveRecordAlongsideATombstonedSibling(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(360, 0).UTC()

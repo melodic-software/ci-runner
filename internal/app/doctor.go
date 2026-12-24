@@ -17,12 +17,9 @@ import (
 )
 
 type DoctorCheck struct {
-	Name    string `json:"name"`
-	Healthy bool   `json:"healthy"`
-	Skipped bool   `json:"skipped,omitempty"`
-	// Advisory marks a check whose unhealthy result is expected operational
-	// state to surface, not a fault: it renders as WARN and never degrades the
-	// doctor exit code.
+	Name     string `json:"name"`
+	Healthy  bool   `json:"healthy"`
+	Skipped  bool   `json:"skipped,omitempty"`
 	Advisory bool   `json:"advisory,omitempty"`
 	Detail   string `json:"detail"`
 }

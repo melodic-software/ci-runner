@@ -296,8 +296,6 @@ func (c *Client) ForceStopExecute(ctx context.Context, expected []ForceStopTarge
 	return append([]ForceStopTarget(nil), response.ForceStopTargets...), nil
 }
 
-// GoroutineDump asks the controller to write its goroutine stacks under its
-// diagnostics directory and returns the written path.
 func (c *Client) GoroutineDump(ctx context.Context) (string, error) {
 	response, err := c.call(ctx, Request{Operation: OperationGoroutineDump})
 	if err != nil {
