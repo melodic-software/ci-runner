@@ -16,7 +16,6 @@ const ownedCallers = {
   "pr-require-checks.yml": [
     ".github/actions/detect-changes",
     ".github/actions/pr-require-checks/report-ci-status",
-    ".github/workflows/pr-audit-workflows.yml",
     ".github/workflows/pr-run-checks-go.yml",
     ".github/workflows/run-checks.yml",
   ],

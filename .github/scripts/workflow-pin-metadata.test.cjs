@@ -113,7 +113,6 @@ test("ci-status is the stable gateway for every Go lane", () => {
   const jobs = [
     "detect-changes",
     "run-checks",
-    "pr-audit-workflows",
     "test-policy-contracts",
     "pr-run-checks-go",
     "build-go-windows",

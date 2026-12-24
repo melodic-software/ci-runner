@@ -59,15 +59,7 @@ jobs:
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
       options-json: '{"managed-files-guard":true}'
-
-  pr-audit-workflows:
-    name: Zizmor
-    permissions:
-      contents: read
-    uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
-    with:
-      paths: .
-      fail-on-severity: low
+      run-zizmor: true
 
   test-policy-contracts:
     name: Test Policy Contracts
@@ -178,7 +170,6 @@ jobs:
     needs:
       - detect-changes
       - run-checks
-      - pr-audit-workflows
       - test-policy-contracts
       - pr-run-checks-go
       - build-go-windows
