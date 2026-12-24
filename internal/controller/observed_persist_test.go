@@ -35,15 +35,17 @@ func TestCancelledStepReturnsWithinDetachedPersistDrain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
+		mode     model.Mode
 		cancelOn int
 	}{
-		{"cancelled in pre-poll checkpoint", 1},
-		{"cancelled in cadence checkpoint", 2},
+		{"cancelled in pre-poll checkpoint", model.ModeEnabled, 1},
+		{"cancelled in cadence checkpoint", model.ModeEnabled, 2},
+		{"cancelled in cadence checkpoint while disabled", model.ModeDisabled, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				h := newHarness(t, model.ModeEnabled)
+				h := newHarness(t, tc.mode)
 				h.controller.deps.ScaleSets = newFirstBlockingScaleSet(h.scaleSets)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
