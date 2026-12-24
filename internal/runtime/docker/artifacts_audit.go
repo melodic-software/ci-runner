@@ -7,7 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/jobindex"
@@ -19,7 +19,7 @@ const (
 	resourcesTemporaryPattern = ".ci-runner-resources-*.tmp"
 )
 
-var inFlightTempPattern = regexp.MustCompile(`^\.ci-runner-(?:log|diag|resources)-.*\.tmp$`)
+var artifactTemporaryPatterns = []string{logTemporaryPattern, diagTemporaryPattern, resourcesTemporaryPattern}
 
 type ArtifactFileClass string
 
@@ -75,7 +75,10 @@ type ArtifactPurgeResult struct {
 }
 
 func isInFlightTemporary(name string) bool {
-	return inFlightTempPattern.MatchString(name)
+	return slices.ContainsFunc(artifactTemporaryPatterns, func(pattern string) bool {
+		matched, err := filepath.Match(pattern, name)
+		return err == nil && matched
+	})
 }
 
 func (s *FileArtifactSink) Audit(ctx context.Context, adopted []ArtifactMetadata, inventoryAvailable bool, inventoryError string) (ArtifactAuditReport, error) {

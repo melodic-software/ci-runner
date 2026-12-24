@@ -6,20 +6,48 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/melodic-software/ci-runner/internal/jobindex"
 )
 
-func TestEveryArtifactTemporaryIsRecognizedAsInFlight(t *testing.T) {
+type pathRecordingACL struct{ hardened []string }
+
+func (a *pathRecordingACL) Harden(path string) error {
+	a.hardened = append(a.hardened, path)
+	return nil
+}
+
+func (*pathRecordingACL) Verify(string) error { return nil }
+
+func TestEveryArtifactWriterUsesATemporaryThatRetentionKeeps(t *testing.T) {
 	t.Parallel()
-	for _, pattern := range []string{logTemporaryPattern, diagTemporaryPattern, resourcesTemporaryPattern} {
-		name := strings.Replace(pattern, "*", "1234", 1)
-		if !isInFlightTemporary(name) {
-			t.Errorf("isInFlightTemporary(%q) = false, so retention can delete the file while it is written", name)
-		}
+	for name, write := range map[string]func(*FileArtifactSink, ArtifactMetadata) error{
+		"log": writeLogArtifact, "diagnostics": writeDiagnosticArtifact, "resources": writeResourceArtifact,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			acl := &pathRecordingACL{}
+			sink, err := NewFileArtifactSink(filepath.Join(root, "logs"), filepath.Join(root, "diag"), newTestJobStore(t, filepath.Join(root, "state")), acl, defaultArtifactPolicy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			acl.hardened = nil
+			if err := write(sink, testArtifactMetadata("container-1", "runner-1")); err != nil {
+				t.Fatal(err)
+			}
+			if len(acl.hardened) == 0 {
+				t.Fatal("the writer secured no temporary file")
+			}
+			temporary := filepath.Base(acl.hardened[0])
+			if !isInFlightTemporary(temporary) {
+				t.Fatalf("retention can delete temporary %q while it is written; "+
+					"give the writer a TemporaryPattern that is listed in artifactTemporaryPatterns; "+
+					"dropping the writer from this test is not a fix", temporary)
+			}
+		})
 	}
 }
 
