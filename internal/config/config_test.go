@@ -48,11 +48,8 @@ func TestResourcesSchemaVersionClassificationCoversAllFields(t *testing.T) {
 
 func TestLoadRejectsExplicitNullOnAnyResourcesField(t *testing.T) {
 	t.Parallel()
-	for _, key := range []string{"interactiveMaximumConcurrentWorkers", "interactiveIdleThreshold", "workerMemoryBudget", "memoryCapacityIncreaseMarginPercent"} {
-		input := strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  "+key+": null\n", 1)
-		if key == "memoryCapacityIncreaseMarginPercent" {
-			input = strings.Replace(validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: null", 1)
-		}
+	for _, key := range []string{"interactiveMaximumConcurrentWorkers", "interactiveIdleThreshold", "workerMemoryBudget"} {
+		input := replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  "+key+": null\n")
 		if _, err := Load(strings.NewReader(input)); err == nil {
 			t.Errorf("explicit null for resources.%s was accepted", key)
 		}
@@ -149,6 +146,20 @@ func mustLoad(t *testing.T, input string) Config {
 	return cfg
 }
 
+func replaceYAML(t *testing.T, input, old, replacement string) string {
+	t.Helper()
+	if !strings.Contains(input, old) {
+		t.Fatalf("test fixture does not contain %q", old)
+	}
+	return strings.Replace(input, old, replacement, 1)
+}
+
+func legacyYAML(t *testing.T) string {
+	t.Helper()
+	input := replaceYAML(t, validYAML, "schemaVersion: 2", "schemaVersion: 1")
+	return replaceYAML(t, input, "  memoryCapacityIncreaseMarginPercent: 25\n", "")
+}
+
 func TestLoadValidConfiguration(t *testing.T) {
 	t.Parallel()
 	cfg := mustLoad(t, validYAML)
@@ -188,10 +199,7 @@ func TestLoadIgnoresLegacyHealthWatchdog(t *testing.T) {
 
 func TestLoadDefaultsOmittedWorkerImagePullTimeout(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "workerImage:\n  pullTimeout: 20m\n", "", 1)
-	if input == validYAML {
-		t.Fatal("test fixture did not contain the expected workerImage block")
-	}
+	input := replaceYAML(t, validYAML, "workerImage:\n  pullTimeout: 20m\n", "")
 	cfg := mustLoad(t, input)
 	if cfg.WorkerImage.PullTimeout.Duration != defaultWorkerImagePullTimeout {
 		t.Fatalf("workerImage.pullTimeout (omitted) = %s, want the default %s", cfg.WorkerImage.PullTimeout.Duration, defaultWorkerImagePullTimeout)
@@ -210,10 +218,7 @@ func TestValidateRejectsNegativeWorkerImagePullTimeout(t *testing.T) {
 
 func TestLoadOptionalElevatedProbeTimeout(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "  localProbeTimeout: 15s\n", "  localProbeTimeout: 15s\n  elevatedProbeTimeout: 3m\n", 1)
-	if input == validYAML {
-		t.Fatal("test fixture did not contain the expected controller block")
-	}
+	input := replaceYAML(t, validYAML, "  localProbeTimeout: 15s\n", "  localProbeTimeout: 15s\n  elevatedProbeTimeout: 3m\n")
 	cfg := mustLoad(t, input)
 	if cfg.Controller.ElevatedProbeTimeout.Duration != 3*time.Minute {
 		t.Fatalf("controller.elevatedProbeTimeout = %s, want 3m", cfg.Controller.ElevatedProbeTimeout.Duration)
@@ -236,9 +241,7 @@ func TestValidateRejectsNegativeElevatedProbeTimeout(t *testing.T) {
 
 func TestLoadLegacySchemaVersionOneDefaultsMemoryCapacityIncreaseMarginToZero(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1)
-	input = strings.Replace(input, "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1)
-	cfg := mustLoad(t, input)
+	cfg := mustLoad(t, legacyYAML(t))
 	if cfg.SchemaVersion != LegacySchemaVersion || cfg.Resources.MemoryCapacityIncreaseMarginPct != 0 {
 		t.Fatalf("legacy config = schema %d, margin %g", cfg.SchemaVersion, cfg.Resources.MemoryCapacityIncreaseMarginPct)
 	}
@@ -246,10 +249,7 @@ func TestLoadLegacySchemaVersionOneDefaultsMemoryCapacityIncreaseMarginToZero(t 
 
 func TestLoadWorkerMemoryBudget(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 36GiB\n  minimumAvailableMemoryPercent: 25\n", 1)
-	if input == validYAML {
-		t.Fatal("test fixture did not contain the expected resources block")
-	}
+	input := replaceYAML(t, validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 36GiB\n  minimumAvailableMemoryPercent: 25\n")
 	cfg := mustLoad(t, input)
 	if cfg.Resources.WorkerMemoryBudget != ByteSize(36<<30) {
 		t.Fatalf("workerMemoryBudget = %d, want 36GiB", cfg.Resources.WorkerMemoryBudget)
@@ -266,7 +266,7 @@ func TestLoadOmittedWorkerMemoryBudgetStaysZero(t *testing.T) {
 
 func TestLoadInteractiveCap(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 5m\n", 1)
+	input := replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 5m\n")
 	cfg := mustLoad(t, input)
 	if cfg.Resources.InteractiveMaximumConcurrentWorkers != 2 || cfg.Resources.InteractiveIdleThreshold.Duration != 5*time.Minute {
 		t.Fatalf("interactive cap = %d after %s, want 2 after 5m", cfg.Resources.InteractiveMaximumConcurrentWorkers, cfg.Resources.InteractiveIdleThreshold.Duration)
@@ -275,7 +275,7 @@ func TestLoadInteractiveCap(t *testing.T) {
 
 func TestLoadConfiguredTelemetry(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "paths:\n", `telemetry:
+	input := replaceYAML(t, validYAML, "paths:\n", `telemetry:
   endpoint: http://127.0.0.1:4317
   protocol: grpc
   traces: true
@@ -283,7 +283,7 @@ func TestLoadConfiguredTelemetry(t *testing.T) {
   metricExportInterval: 15s
   metricExportTimeout: 10s
 paths:
-`, 1)
+`)
 	cfg := mustLoad(t, input)
 	if !cfg.Telemetry.Enabled() || cfg.Telemetry.Protocol != "grpc" || cfg.Telemetry.MetricExportInterval.Duration != 15*time.Second {
 		t.Fatalf("telemetry = %#v", cfg.Telemetry)
@@ -320,7 +320,7 @@ func TestValidateRejectsInvalidTelemetry(t *testing.T) {
 	for name, block := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			input := strings.Replace(validYAML, "paths:\n", block+"paths:\n", 1)
+			input := replaceYAML(t, validYAML, "paths:\n", block+"paths:\n")
 			if _, err := Load(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "telemetry") {
 				t.Fatalf("error = %v, want telemetry validation failure", err)
 			}
@@ -330,12 +330,12 @@ func TestValidateRejectsInvalidTelemetry(t *testing.T) {
 
 func TestTargetWorkerOverridesInheritUnspecifiedGlobalValues(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "      warmIdle: 1", `      resources:
+	input := replaceYAML(t, validYAML, "      warmIdle: 1", `      resources:
         worker:
           cpus: 4
           memory: 24GiB
           memorySwap: 24GiB
-      warmIdle: 1`, 1)
+      warmIdle: 1`)
 	cfg := mustLoad(t, input)
 	worker, ok := cfg.WorkerForTarget("melodic-org")
 	if !ok {
@@ -353,7 +353,7 @@ func TestTargetSeccompProfileAcceptsTheEmbeddedName(t *testing.T) {
 	if got := cfg.SeccompProfileForTarget("melodic-org"); got != "" {
 		t.Fatalf("omitted seccompProfile = %q, want empty (Docker default)", got)
 	}
-	input := strings.Replace(validYAML, "      warmIdle: 1", "      seccompProfile: userns\n      warmIdle: 1", 1)
+	input := replaceYAML(t, validYAML, "      warmIdle: 1", "      seccompProfile: userns\n      warmIdle: 1")
 	cfg = mustLoad(t, input)
 	if got := cfg.SeccompProfileForTarget("melodic-org"); got != "userns" {
 		t.Fatalf("seccompProfile = %q, want userns", got)
@@ -373,7 +373,7 @@ func TestTargetSeccompProfileRejectsUnknownNullAndBlankValues(t *testing.T) {
 	for name, fragment := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			input := strings.Replace(validYAML, "      warmIdle: 1", fragment+"\n      warmIdle: 1", 1)
+			input := replaceYAML(t, validYAML, "      warmIdle: 1", fragment+"\n      warmIdle: 1")
 			if _, err := Load(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "seccompProfile") {
 				t.Fatalf("error = %v, want seccompProfile rejection", err)
 			}
@@ -419,7 +419,7 @@ func TestTargetWorkerOverridesUseGlobalValidationContract(t *testing.T) {
 
 func TestLoadRejectsUnknownProperty(t *testing.T) {
 	t.Parallel()
-	_, err := Load(strings.NewReader(strings.Replace(validYAML, "  id: melo-desk-001", "  id: melo-desk-001\n  mystery: true", 1)))
+	_, err := Load(strings.NewReader(replaceYAML(t, validYAML, "  id: melo-desk-001", "  id: melo-desk-001\n  mystery: true")))
 	if err == nil || !strings.Contains(err.Error(), "mystery") {
 		t.Fatalf("error = %v, want unknown property", err)
 	}
@@ -449,7 +449,7 @@ func TestLoadRejectsNullBlankAndUnknownTargetWorkerOverrides(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			input := strings.Replace(validYAML, "      warmIdle: 1", test.fragment+"\n      warmIdle: 1", 1)
+			input := replaceYAML(t, validYAML, "      warmIdle: 1", test.fragment+"\n      warmIdle: 1")
 			_, err := Load(strings.NewReader(input))
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("error = %v, want rejection containing %q", err, test.want)
@@ -461,9 +461,9 @@ func TestLoadRejectsNullBlankAndUnknownTargetWorkerOverrides(t *testing.T) {
 func TestLoadRejectsYAMLMergeKeys(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
-		"target resources merge": strings.Replace(validYAML, "      warmIdle: 1", "      resources: {<<: {worker: null}}\n      warmIdle: 1", 1),
-		"worker fields merge":    strings.Replace(validYAML, "      warmIdle: 1", "      resources:\n        worker: {<<: {memory: null}}\n      warmIdle: 1", 1),
-		"merge elsewhere":        strings.Replace(validYAML, "host:\n", "host:\n  <<: {id: inherited}\n", 1),
+		"target resources merge": replaceYAML(t, validYAML, "      warmIdle: 1", "      resources: {<<: {worker: null}}\n      warmIdle: 1"),
+		"worker fields merge":    replaceYAML(t, validYAML, "      warmIdle: 1", "      resources:\n        worker: {<<: {memory: null}}\n      warmIdle: 1"),
+		"merge elsewhere":        replaceYAML(t, validYAML, "host:\n", "host:\n  <<: {id: inherited}\n"),
 	}
 	for name, input := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -489,7 +489,7 @@ func TestLoadRejectsInvalidUnits(t *testing.T) {
 	for replacement, valid := range map[string]string{"memory: 8GB": "memory: 8GiB", "cpuObservationWindow: 60": "cpuObservationWindow: 60s"} {
 		t.Run(replacement, func(t *testing.T) {
 			t.Parallel()
-			input := strings.Replace(validYAML, valid, replacement, 1)
+			input := replaceYAML(t, validYAML, valid, replacement)
 			if _, err := Load(strings.NewReader(input)); err == nil {
 				t.Fatal("expected invalid unit to fail")
 			}
@@ -501,7 +501,7 @@ func TestValidateRejectsUnsafePathsDuplicatePoolsAndThresholds(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
 		"relative path": strings.Replace(validYAML, "'C:\\Users\\runner\\AppData\\Local\\ci-runner\\state'", "'..\\state'", 1),
-		"duplicate ID": strings.Replace(validYAML, "      priority: 0", `      priority: 0
+		"duplicate ID": replaceYAML(t, validYAML, "      priority: 0", `      priority: 0
     - id: melodic-org
       url: https://github.com/melodic-software/standards
       scope: repository
@@ -513,29 +513,26 @@ func TestValidateRejectsUnsafePathsDuplicatePoolsAndThresholds(t *testing.T) {
       labels: []
       warmIdle: 0
       maxCapacity: 1
-      priority: 1`, 1),
-		"threshold inversion":         strings.Replace(validYAML, "cpuResumePercent: 60", "cpuResumePercent: 80", 1),
-		"v1 field extension":          strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1),
-		"v2 missing margin":           strings.Replace(validYAML, "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1),
-		"v2 null margin":              strings.Replace(validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: null", 1),
-		"zero memory increase margin": strings.Replace(validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: 0", 1),
-		"v1 worker memory budget": strings.Replace(
-			strings.Replace(strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1), "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1),
-			"  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 36GiB\n  minimumAvailableMemoryPercent: 25\n", 1),
-		"null worker memory budget":         strings.Replace(validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: null\n  minimumAvailableMemoryPercent: 25\n", 1),
-		"zero worker memory budget":         strings.Replace(validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 0GiB\n  minimumAvailableMemoryPercent: 25\n", 1),
-		"interactive cap above host cap":    strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 4\n  interactiveIdleThreshold: 5m\n", 1),
-		"negative interactive cap":          strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: -1\n", 1),
-		"interactive cap without threshold": strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n", 1),
-		"zero interactive threshold":        strings.Replace(validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 0s\n", 1),
-		"v1 interactive cap": strings.Replace(
-			strings.Replace(strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1), "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1),
-			"  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 5m\n", 1),
-		"v1 zero interactive cap": strings.Replace(
-			strings.Replace(strings.Replace(validYAML, "schemaVersion: 2", "schemaVersion: 1", 1), "  memoryCapacityIncreaseMarginPercent: 25\n", "", 1),
-			"  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 0\n", 1),
-		"malformed URL":              strings.Replace(validYAML, "https://github.com/melodic-software", "https://example.com/melodic-software", 1),
-		"raw diagnostics bound":      strings.Replace(validYAML, "rawDiagnosticMaxInput: 512MiB", "rawDiagnosticMaxInput: 50MiB", 1),
+      priority: 1`),
+		"threshold inversion":         replaceYAML(t, validYAML, "cpuResumePercent: 60", "cpuResumePercent: 80"),
+		"v1 field extension":          replaceYAML(t, validYAML, "schemaVersion: 2", "schemaVersion: 1"),
+		"v2 missing margin":           replaceYAML(t, validYAML, "  memoryCapacityIncreaseMarginPercent: 25\n", ""),
+		"v2 null margin":              replaceYAML(t, validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: null"),
+		"zero memory increase margin": replaceYAML(t, validYAML, "memoryCapacityIncreaseMarginPercent: 25", "memoryCapacityIncreaseMarginPercent: 0"),
+		"v1 worker memory budget": replaceYAML(t, legacyYAML(t),
+			"  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 36GiB\n  minimumAvailableMemoryPercent: 25\n"),
+		"null worker memory budget":         replaceYAML(t, validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: null\n  minimumAvailableMemoryPercent: 25\n"),
+		"zero worker memory budget":         replaceYAML(t, validYAML, "  minimumAvailableMemoryPercent: 25\n", "  workerMemoryBudget: 0GiB\n  minimumAvailableMemoryPercent: 25\n"),
+		"interactive cap above host cap":    replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 4\n  interactiveIdleThreshold: 5m\n"),
+		"negative interactive cap":          replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: -1\n"),
+		"interactive cap without threshold": replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n"),
+		"zero interactive threshold":        replaceYAML(t, validYAML, "  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 0s\n"),
+		"v1 interactive cap": replaceYAML(t, legacyYAML(t),
+			"  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 2\n  interactiveIdleThreshold: 5m\n"),
+		"v1 zero interactive cap": replaceYAML(t, legacyYAML(t),
+			"  maximumConcurrentWorkers: 3\n", "  maximumConcurrentWorkers: 3\n  interactiveMaximumConcurrentWorkers: 0\n"),
+		"malformed URL":              replaceYAML(t, validYAML, "https://github.com/melodic-software", "https://example.com/melodic-software"),
+		"raw diagnostics bound":      replaceYAML(t, validYAML, "rawDiagnosticMaxInput: 512MiB", "rawDiagnosticMaxInput: 50MiB"),
 		"UNC path":                   strings.Replace(validYAML, `'C:\Users\runner\AppData\Local\ci-runner\state'`, `'\\server\share\state'`, 1),
 		"device namespace":           strings.Replace(validYAML, `'C:\Users\runner\AppData\Local\ci-runner\state'`, `'\\?\C:\ci-runner\state'`, 1),
 		"alternate data stream":      strings.Replace(validYAML, `'C:\Users\runner\AppData\Local\ci-runner\state'`, `'C:\ci-runner\state:evil'`, 1),
@@ -555,9 +552,9 @@ func TestValidateRejectsUnsafePathsDuplicatePoolsAndThresholds(t *testing.T) {
 
 func TestRepositoryTargetMayOmitRunnerGroup(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "url: https://github.com/melodic-software", "url: https://github.com/kyle-sexton/dotfiles", 1)
-	input = strings.Replace(input, "scope: organization", "scope: repository", 1)
-	input = strings.Replace(input, "runnerGroup: ci-local-melo-desk-001", "runnerGroup: ''", 1)
+	input := replaceYAML(t, validYAML, "url: https://github.com/melodic-software", "url: https://github.com/kyle-sexton/dotfiles")
+	input = replaceYAML(t, input, "scope: organization", "scope: repository")
+	input = replaceYAML(t, input, "runnerGroup: ci-local-melo-desk-001", "runnerGroup: ''")
 	if _, err := Load(strings.NewReader(input)); err != nil {
 		t.Fatal(err)
 	}
@@ -589,8 +586,8 @@ func TestEnterpriseTargetLoadsWithRunnerGroup(t *testing.T) {
 	for name, targetURL := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			input := strings.Replace(validYAML, "url: https://github.com/melodic-software", "url: "+targetURL, 1)
-			input = strings.Replace(input, "scope: organization", "scope: enterprise", 1)
+			input := replaceYAML(t, validYAML, "url: https://github.com/melodic-software", "url: "+targetURL)
+			input = replaceYAML(t, input, "scope: organization", "scope: enterprise")
 			cfg, err := Load(strings.NewReader(input))
 			if err != nil {
 				t.Fatalf("Load(%s): %v", targetURL, err)
@@ -605,9 +602,9 @@ func TestEnterpriseTargetLoadsWithRunnerGroup(t *testing.T) {
 
 func TestEnterpriseTargetRequiresRunnerGroup(t *testing.T) {
 	t.Parallel()
-	input := strings.Replace(validYAML, "url: https://github.com/melodic-software", "url: https://github.com/enterprises/acme-corp", 1)
-	input = strings.Replace(input, "scope: organization", "scope: enterprise", 1)
-	input = strings.Replace(input, "runnerGroup: ci-local-melo-desk-001", "runnerGroup: ''", 1)
+	input := replaceYAML(t, validYAML, "url: https://github.com/melodic-software", "url: https://github.com/enterprises/acme-corp")
+	input = replaceYAML(t, input, "scope: organization", "scope: enterprise")
+	input = replaceYAML(t, input, "runnerGroup: ci-local-melo-desk-001", "runnerGroup: ''")
 	if _, err := Load(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "runnerGroup") {
 		t.Fatalf("error = %v, want runnerGroup rejection for enterprise target", err)
 	}

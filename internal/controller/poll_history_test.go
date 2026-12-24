@@ -124,9 +124,7 @@ func TestPollHistoryDiscardsObsoleteAssignmentAfterLostSave(t *testing.T) {
 			h.controller.deps.State, h.controller.deps.ScaleSets = h.store, h.scaleSets
 			delete(h.scaleSets.Errors, "statistics:1")
 			h.runtime.workers = nil
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 			next, err := h.controller.Step(ctx)
 			if err != nil || h.runtime.startCount() != 0 || next.Observed.Pools[0].ZeroCapacityConfirmations != 1 {
 				t.Fatalf("err=%v starts=%d pools=%+v", err, h.runtime.startCount(), next.Observed.Pools)

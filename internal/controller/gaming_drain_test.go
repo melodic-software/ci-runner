@@ -108,15 +108,13 @@ func TestGamingDrainNeverRestartsDesktopForAssignedJobs(t *testing.T) {
 	harness.controller.deps.Logs = logs
 	harness.desktop.status = model.DesktopStatus{}
 	harness.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDraining,
 		Pools: []model.PoolObservation{{
 			ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 2, DrainServiceCapacity: 3,
 			CapacityAcknowledged: true,
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	result, err := harness.controller.Step(context.Background())
 	if err != nil {

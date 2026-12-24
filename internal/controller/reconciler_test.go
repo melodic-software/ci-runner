@@ -182,12 +182,10 @@ func TestReconcilerSeedsResourceGateLogFromCheckpoint(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Resources.CPUHysteresisWindow.Duration = 0
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseResourceConstrained, HeartbeatAt: harness.now,
 		ResourceGate: model.ResourceGateState{Blocked: true, Reason: model.ResourceGateReasonCPU},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	resources := &mutableResources{snapshot: model.ResourceSnapshot{TotalMemoryBytes: 64 << 30, AvailableMemoryBytes: 32 << 30, CPUUtilizationPercent: 90}}
 	harness.controller.deps.Resources = resources
 	logs := &testLogSink{}
@@ -273,9 +271,7 @@ func TestReconcilerOmitsCheckpointAgeWithoutValidPriorCheckpoint(t *testing.T) {
 		{name: "missing"},
 		{name: "future", configure: func(t *testing.T, h *harness) {
 			future := h.now.Add(time.Minute)
-			if err := h.store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, HeartbeatAt: future}); err != nil {
-				t.Fatal(err)
-			}
+			h.seedObserved(t, context.Background(), model.ObservedState{SchemaVersion: 1, HeartbeatAt: future})
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -431,11 +427,9 @@ func TestCanceledStartupInventoryPersistsDegradedAndBlocksNewWork(t *testing.T) 
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	priorHeartbeat := time.Date(2026, 8, 16, 18, 44, 0, 0, time.UTC)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDisabled, HeartbeatAt: priorHeartbeat, Version: "previous-process",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	harness.runtime.listAfter = cancel
@@ -470,14 +464,12 @@ func TestCanceledReadyPollPersistsDegradedCheckpoint(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
 	now := harness.now
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseReady, HeartbeatAt: now, Version: "test-version",
 		Pools: []model.PoolObservation{{
 			ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, CapacityAcknowledged: true,
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
 	harness.controller.deps.ScaleSets = blocking
 	ctx, cancel := context.WithCancel(context.Background())
@@ -738,9 +730,7 @@ func TestReconcilerEffectiveMaximumConcurrentWorkersReflectsDesiredOverride(t *t
 	}
 
 	override := 10
-	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &override, UpdatedAt: harness.now}); err != nil {
-		t.Fatal(err)
-	}
+	harness.setDesired(t, context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &override, UpdatedAt: harness.now})
 	if got := harness.controller.EffectiveMaximumConcurrentWorkers(context.Background()); got != 10 {
 		t.Fatalf("override=10 > static cap=1: EffectiveMaximumConcurrentWorkers = %d, want the override 10", got)
 	}
@@ -870,11 +860,9 @@ func TestAssignedExcessRetiresBeforeStartingWaitingSibling(t *testing.T) {
 			cfg.GitHub.Targets = append(cfg.GitHub.Targets, review)
 			h.runtime.workers = idleWorkers("org", 4)
 			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
-			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "review", ScaleSetID: 2, ListenerID: "listener-review", TotalAssignedJobs: 1, MaxCapacity: 1, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			type observation struct{ zeros, workers, starts int }
 			steps := []observation{{1, 4, 0}, {2, 3, 0}, {0, 4, 1}}
 			switch tc.reviewGiB {
@@ -1048,18 +1036,14 @@ func TestDrainLimitAfterFailedSave(t *testing.T) {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			h := newHarness(t, model.ModeEnabled)
 			ctx := t.Context()
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, DrainServiceCapacity: 3,
 				CapacityAcknowledged: true, TotalAssignedJobs: 2 * limit,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			if limit == 1 {
 				h.runtime.workers = []model.Worker{{ID: "active", PoolID: "org", State: model.WorkerBusy}}
 			}
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &limit}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &limit})
 			fault := errors.New("observed state write failed")
 			h.controller.deps.State = &interruptedObservation{StateStore: h.store, closing: true, permanent: true, fault: fault}
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2 * limit}
@@ -1068,9 +1052,7 @@ func TestDrainLimitAfterFailedSave(t *testing.T) {
 				t.Fatalf("injected failure: %v pools=%+v", err, first.Observed.Pools)
 			}
 			h.controller.deps.State = h.store
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1 + limit}
 			next := h.mustStep(t, ctx)
 			pool := next.Observed.Pools[0]
@@ -1087,15 +1069,11 @@ func TestDrainLimitAfterSupersededPoll(t *testing.T) {
 	h := newHarness(t, model.ModeEnabled)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+	h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 		ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 3, DrainServiceCapacity: 3, CapacityAcknowledged: true,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	}}})
 	one := 1
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &one}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &one})
 	h.controller.config.GitHub.Targets[0].WarmIdle = 0
 	if err := h.controller.setWatchIntervalForTest(time.Millisecond); err != nil {
 		t.Fatal(err)
@@ -1108,9 +1086,7 @@ func TestDrainLimitAfterSupersededPoll(t *testing.T) {
 		done <- err
 	}()
 	waitForSignal(t, listener.entered, "listener did not open")
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
@@ -1127,9 +1103,7 @@ func fundOnePerPool(t *testing.T, h *harness) {
 		target := &h.controller.config.GitHub.Targets[i]
 		target.MaxCapacity, target.WarmIdle = 1, 0
 	}
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 	step, err := h.controller.Step(ctx)
 	if err != nil || h.runtime.startCount() != 0 || len(step.Observed.Pools) != len(h.controller.config.GitHub.Targets) {
 		t.Fatalf("funding: %v pools=%+v", err, step.Observed.Pools)
@@ -1139,9 +1113,7 @@ func fundOnePerPool(t *testing.T, h *harness) {
 			t.Fatalf("missing live grant: %+v", p)
 		}
 	}
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 }
 
 func TestDrainLimitAfterEnsureFailure(t *testing.T) {
@@ -1161,11 +1133,9 @@ func TestDrainLimitAfterEnsureFailure(t *testing.T) {
 			}
 			h.desktop.status = model.DesktopStatus{}
 			ctx := t.Context()
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 1, DrainServiceCapacity: tc.drain, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
 			h.scaleSets.Errors["ensure:org"] = fault
 			failed, err := h.controller.Step(ctx)
@@ -1208,12 +1178,10 @@ func TestDrainLimitBelongsToScaleSet(t *testing.T) {
 				fundOnePerPool(t, h)
 				delete(h.scaleSets.Identities, "org")
 			}
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 7, ListenerID: "before", MaxCapacity: tc.maximum,
 				DrainServiceCapacity: tc.drain, CapacityAcknowledged: tc.acknowledged,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			if tc.replacement == "retry" {
 				fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
 				h.scaleSets.Errors["ensure:org"] = fault
@@ -1246,11 +1214,9 @@ func TestDrainLimitRestartsZeroConfirmationsOnScaleSetReplacement(t *testing.T) 
 	t.Parallel()
 	h := newHarness(t, model.ModeDisabled)
 	ctx := t.Context()
-	if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+	h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 		ID: "org", ScaleSetID: 7, ListenerID: "before", CapacityAcknowledged: true, ZeroCapacityConfirmations: 1,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
+	}}})
 	h.runtime.workers = []model.Worker{{ID: "idle", Name: "runner", PoolID: "org", RunnerID: 44, State: model.WorkerIdle}}
 	h.scaleSets.Identities["org"] = scaleset.Identity{ScaleSetID: 1, ListenerID: "after"}
 	first, err := h.controller.Step(ctx)
@@ -1278,12 +1244,10 @@ func TestDrainLimitReservesPriorityUntilListenerRefresh(t *testing.T) {
 			ctx := t.Context()
 			fundOnePerPool(t, h)
 			h.controller.config.Resources.MaximumConcurrentWorkers = 1
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
 				{ID: "org", ScaleSetID: 1, ListenerID: "regular", TotalAssignedJobs: 1, DrainServiceCapacity: 1, CapacityAcknowledged: true},
 				{ID: "review", ScaleSetID: 2, ListenerID: "before", TotalAssignedJobs: 1, DrainServiceCapacity: 1, CapacityAcknowledged: true},
-			}}); err != nil {
-				t.Fatal(err)
-			}
+			}})
 			h.scaleSets.Identities["review"] = scaleset.Identity{ScaleSetID: 2, ListenerID: "after"}
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 1}
 			h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: tc.review}
@@ -1303,11 +1267,9 @@ func TestUnconfirmedAssignmentCannotStartAfterEnsureFailure(t *testing.T) {
 			if mode == model.ModeEnabled {
 				h.controller.config.GitHub.Targets[0].WarmIdle = 0
 			}
-			if err := h.store.SaveObserved(t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, t.Context(), model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 1, MaxCapacity: 1, CapacityAcknowledged: true,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			fault := &scaleset.Error{Kind: scaleset.ErrorForbidden, StatusCode: 403}
 			h.scaleSets.Errors["ensure:org"] = fault
 			result, err := h.controller.Step(t.Context())
@@ -1629,12 +1591,10 @@ func TestDrainWarningNeverTerminatesBusyWork(t *testing.T) {
 	harness := newHarness(t, model.ModeDisabled)
 	harness.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy, JobID: "job-1"}}
 	started := harness.now.Add(-21 * time.Minute)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Phase: model.PhaseDraining, DrainStartedAt: &started,
 		Pools: []model.PoolObservation{{ID: "org", ScaleSetID: 1, ListenerID: "listener-org"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	result := harness.mustStep(t, context.Background())
 	assertProblemCode(t, result.Observed.Problems, "drain-warning")
 	if !harness.runtime.hasWorker("busy") {
@@ -1777,9 +1737,7 @@ func TestDesiredChangeCancelsLongPollAndImmediatelyAdvertisesZero(t *testing.T) 
 	}
 	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "listener poll did not begin")
-	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
-		t.Fatal(err)
-	}
+	harness.setDesired(t, context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now})
 	result := awaitResult(t, done, "desired-state change did not interrupt and replace the long poll")
 	if len(result.Observed.Pools) != 1 || !result.Observed.Pools[0].CapacityAcknowledged || result.Observed.Pools[0].MaxCapacity != 0 {
 		t.Fatalf("observed pools = %#v", result.Observed.Pools)
@@ -1799,9 +1757,7 @@ func TestDesiredChangeCancelsEnsureRetryBeforeAnyCapacityPoll(t *testing.T) {
 	}
 	done := harness.startStep(context.Background())
 	waitForSignal(t, blocking.entered, "scale-set ensure did not begin")
-	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
-		t.Fatal(err)
-	}
+	harness.setDesired(t, context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now})
 	result := awaitResult(t, done, "desired change did not cancel Ensure promptly")
 	if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
 		t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
@@ -1818,9 +1774,7 @@ func TestDesiredChangeCancelsDockerDesktopStart(t *testing.T) {
 	}
 	done := harness.startStep(context.Background())
 	waitForSignal(t, desktop.entered, "Docker Desktop start did not begin")
-	if err := harness.store.SaveDesired(context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now}); err != nil {
-		t.Fatal(err)
-	}
+	harness.setDesired(t, context.Background(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled, UpdatedAt: harness.now})
 	result := awaitResult(t, done, "desired change did not cancel Docker Desktop start promptly")
 	if len(result.Observed.Pools) != 1 || result.Observed.Pools[0].MaxCapacity != 0 || !result.Observed.Pools[0].CapacityAcknowledged {
 		t.Fatalf("replacement step did not advertise zero: %#v", result.Observed.Pools)
@@ -1832,9 +1786,7 @@ func TestPowerChangeCancelsLongPollAndImmediatelyAdvertisesZero(t *testing.T) {
 	harness := newHarness(t, model.ModeEnabled)
 	harness.controller.config.Power.Policy = config.PowerACOnly
 	acSince := harness.now.Add(-time.Minute)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{SchemaVersion: 1, PowerGate: model.PowerGateState{ACSince: &acSince}}); err != nil {
-		t.Fatal(err)
-	}
+	harness.seedObserved(t, context.Background(), model.ObservedState{SchemaVersion: 1, PowerGate: model.PowerGateState{ACSince: &acSince}})
 	power := &mutablePower{snapshot: model.PowerSnapshot{ACConnected: true, ObservedAt: harness.now}}
 	harness.controller.deps.Power = power
 	blocking := newFirstBlockingScaleSet(harness.scaleSets)
@@ -2045,13 +1997,11 @@ func TestPollFailurePreservesIdleWorkerUntilCapacityAcknowledged(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeDisabled)
 	harness.runtime.workers = []model.Worker{{ID: "idle", PoolID: "org", State: model.WorkerIdle}}
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Pools: []model.PoolObservation{{
 			ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 1, CapacityAcknowledged: true,
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	pollErr := &scaleset.Error{Kind: scaleset.ErrorServer, Operation: "poll", StatusCode: 503}
 	harness.scaleSets.Errors["statistics:1"] = pollErr
 	if err := harness.controller.SetBackoffForTest(BackoffPolicy{Initial: time.Millisecond, Maximum: time.Millisecond, Multiplier: 1, MaxAttempts: 1}); err != nil {
@@ -2073,13 +2023,11 @@ func TestPollFailurePreservesDockerAndWSLDuringGamingDrain(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeGaming)
 	harness.desktop.status.RunningWSLCount = 1
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1, Pools: []model.PoolObservation{{
 			ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: 1, CapacityAcknowledged: true,
 		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	pollErr := &scaleset.Error{Kind: scaleset.ErrorServer, Operation: "poll", StatusCode: 503}
 	harness.scaleSets.Errors["statistics:1"] = pollErr
 	if err := harness.controller.SetBackoffForTest(BackoffPolicy{Initial: time.Millisecond, Maximum: time.Millisecond, Multiplier: 1, MaxAttempts: 1}); err != nil {
@@ -2096,12 +2044,10 @@ func TestPollFailurePreservesDockerAndWSLDuringGamingDrain(t *testing.T) {
 func TestDeletedScaleSetIdentityIsRecreated(t *testing.T) {
 	t.Parallel()
 	harness := newHarness(t, model.ModeEnabled)
-	if err := harness.store.SaveObserved(context.Background(), model.ObservedState{
+	harness.seedObserved(t, context.Background(), model.ObservedState{
 		SchemaVersion: 1,
 		Pools:         []model.PoolObservation{{ID: "org", ScaleSetID: 99, ListenerID: "deleted-listener"}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	harness.scaleSets.Errors["statistics:99"] = &scaleset.Error{Kind: scaleset.ErrorNotFound, StatusCode: 404, Operation: "statistics"}
 	result := harness.mustStep(t, context.Background())
 	if got := result.Observed.Pools[0].ScaleSetID; got == 99 || got == 0 {
@@ -2433,6 +2379,20 @@ func (h *harness) mustStep(t *testing.T, ctx context.Context) ReconcileResult {
 		t.Fatal(err)
 	}
 	return result
+}
+
+func (h *harness) seedObserved(t *testing.T, ctx context.Context, state model.ObservedState) {
+	t.Helper()
+	if err := h.store.SaveObserved(ctx, state); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *harness) setDesired(t *testing.T, ctx context.Context, state model.DesiredState) {
+	t.Helper()
+	if err := h.store.SaveDesired(ctx, state); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *harness) startStep(ctx context.Context) <-chan ReconcileResult {

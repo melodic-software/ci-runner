@@ -21,9 +21,7 @@ func TestLostWritesWithPriorDemand(t *testing.T) {
 					t.Fatal(err)
 				}
 				old.Pools[0].TotalAssignedJobs = saved
-				if err := h.store.SaveObserved(ctx, old); err != nil {
-					t.Fatal(err)
-				}
+				h.seedObserved(t, ctx, old)
 				fault := errors.New("observation store unavailable")
 				outage := &interruptedObservation{StateStore: h.store, permanent: true, fault: fault}
 				h.controller.deps.State = outage
@@ -37,9 +35,7 @@ func TestLostWritesWithPriorDemand(t *testing.T) {
 					t.Fatal("saved snapshot changed")
 				}
 				control := newHarness(t, model.ModeDisabled)
-				if err := control.store.SaveObserved(ctx, old); err != nil {
-					t.Fatal(err)
-				}
+				control.seedObserved(t, ctx, old)
 				pending := offer + 1
 				unchanged, normal, normalHeld := restartDraining(t, control, pending)
 				pool, starts, held := restartDraining(t, h, pending)
@@ -85,9 +81,7 @@ func TestPartialCapacityAfterRestart(t *testing.T) {
 					t.Fatalf("unfunded: %v starts=%d", err, h.runtime.startCount())
 				}
 				one := 1
-				if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &one}); err != nil {
-					t.Fatal(err)
-				}
+				h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &one})
 			}
 			probe := &launchObserver{Client: h.scaleSets, h: h}
 			h.controller.deps.ScaleSets = probe
@@ -97,9 +91,7 @@ func TestPartialCapacityAfterRestart(t *testing.T) {
 				t.Fatalf("failed offer: %v offer=%d starts=%d", err, probe.offer, h.runtime.startCount())
 			}
 			delete(h.scaleSets.Errors, "statistics:1")
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 			for _, want := range []int{1, 2, 2} {
 				step, err := h.controller.Step(ctx)
 				pool := step.Observed.Pools[0]
@@ -153,11 +145,9 @@ func TestUntrustedStartupThenReenable(t *testing.T) {
 				h.runtime.workers = busyWorker()
 				existing = 1
 			}
-			if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+			h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 				ID: "org", ScaleSetID: 1, ListenerID: "listener-org", TotalAssignedJobs: 2,
-			}}}); err != nil {
-				t.Fatal(err)
-			}
+			}}})
 			h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
 			for range 3 {
 				step, err := h.controller.Step(ctx)
@@ -165,9 +155,7 @@ func TestUntrustedStartupThenReenable(t *testing.T) {
 					t.Fatalf("drain: err=%v starts=%d problems=%+v", err, h.runtime.startCount(), step.Observed.Problems)
 				}
 			}
-			if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-				t.Fatal(err)
-			}
+			h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 			probe := &launchObserver{Client: h.scaleSets, h: h}
 			h.controller.deps.ScaleSets = probe
 			fault := lostPoll()

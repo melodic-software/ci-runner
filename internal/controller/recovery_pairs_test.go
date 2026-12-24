@@ -105,8 +105,6 @@ func TestCheckpointBeforeRejectedShrink(t *testing.T) {
 		t.Fatalf("rejected reduction: before=%+v after=%+v", before.Pools, after.Pools)
 	}
 	requireColdHold(t, h, 2)
-	if err := h.store.SaveObserved(ctx, before); err != nil {
-		t.Fatal(err)
-	}
+	h.seedObserved(t, ctx, before)
 	requireColdHold(t, h, 2)
 }

@@ -75,9 +75,7 @@ func TestColdDemandPreservesConfirmedPrePollStarts(t *testing.T) {
 		t.Fatalf("first poll: %v starts=%d", err, h.runtime.startCount())
 	}
 	h.runtime.workers = nil
-	if err := h.store.SaveDesired(t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 	probe := &launchObserver{Client: h.scaleSets, h: h}
 	h.controller.deps.ScaleSets = probe
 	if _, err := h.controller.Step(t.Context()); err != nil || probe.offer != 0 || probe.polls != 1 || probe.starts != 4 || h.runtime.startCount() != 4 {

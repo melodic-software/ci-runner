@@ -19,9 +19,7 @@ func TestLiveCeilingFundsGrowthFromLastPoll(t *testing.T) {
 			t.Fatalf("initial offer=%d err=%v pools=%+v", held, err, first.Observed.Pools)
 		}
 		h.controller.deps.Resources = &mutableResources{snapshot: healthyResources(25)}
-		if err := h.store.SaveDesired(t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-			t.Fatal(err)
-		}
+		h.setDesired(t, t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 		step, err := h.controller.Step(t.Context())
 		if !errors.Is(err, fault) || !step.Observed.Pools[0].CapacityAcknowledged || step.Observed.Pools[0].MaxCapacity != held {
 			t.Fatalf("held=%d err=%v pools=%+v", held, err, step.Observed.Pools)
@@ -56,9 +54,7 @@ func TestLiveCeilingFailedEnsureAfterZeroAllowsHealthyPeer(t *testing.T) {
 	t.Parallel()
 	h := competingPools(t)
 	ctx := t.Context()
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 	initial, err := h.controller.Step(ctx)
 	if err != nil || len(initial.Observed.Pools) != 2 {
 		t.Fatalf("initial poll: %v pools=%+v", err, initial.Observed.Pools)
@@ -73,9 +69,7 @@ func TestLiveCeilingFailedEnsureAfterZeroAllowsHealthyPeer(t *testing.T) {
 	if _, err := h.controller.Step(ctx); !errors.Is(err, fault) {
 		t.Fatalf("failed ensure while disabled: %v", err)
 	}
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled})
 	step, err := h.controller.Step(ctx)
 	if !errors.Is(err, fault) || len(step.Observed.Pools) != 2 {
 		t.Fatalf("reenable: %v pools=%+v", err, step.Observed.Pools)

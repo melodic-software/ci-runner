@@ -110,15 +110,11 @@ func prepareDrainOffer(t *testing.T, prior, drain, offered int, acknowledged boo
 	h := newHarness(t, model.ModeEnabled)
 	ctx := t.Context()
 	h.controller.config.GitHub.Targets[0].WarmIdle = 0
-	if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
+	h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{{
 		ID: "org", ScaleSetID: 1, ListenerID: "listener-org", MaxCapacity: prior,
 		DrainServiceCapacity: drain, CapacityAcknowledged: acknowledged,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &offered}); err != nil {
-		t.Fatal(err)
-	}
+	}}})
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &offered})
 	return h
 }
 
@@ -131,9 +127,7 @@ func liveDrainOffer(t *testing.T, prior, offer int) *harness {
 		t.Fatalf("initial offer: %v pools=%+v", err, step.Observed.Pools)
 	}
 	h.scaleSets.Calls = nil
-	if err := h.store.SaveDesired(ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &offer}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, ctx, model.DesiredState{SchemaVersion: 1, Mode: model.ModeEnabled, TemporaryCapacityOverride: &offer})
 	return h
 }
 
@@ -149,9 +143,7 @@ func restartDraining(t *testing.T, h *harness, pending int) (model.PoolObservati
 	t.Helper()
 	fresh := newHarness(t, model.ModeDisabled)
 	fresh.controller.deps.State = h.store
-	if err := h.store.SaveDesired(t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled}); err != nil {
-		t.Fatal(err)
-	}
+	h.setDesired(t, t.Context(), model.DesiredState{SchemaVersion: 1, Mode: model.ModeDisabled})
 	fresh.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: pending}
 	next, err := fresh.controller.Step(t.Context())
 	if err != nil || len(next.Observed.Pools) != 1 || !next.Observed.Pools[0].CapacityAcknowledged || next.Observed.Pools[0].MaxCapacity != 0 {
@@ -203,12 +195,10 @@ func TestDrainLimitCheckpointErrorWithSpareSlot(t *testing.T) {
 				h.controller.config.GitHub.Targets[0].WarmIdle = 0
 				h.controller.config.GitHub.Targets[0].MaxCapacity = 3
 				h.controller.config.GitHub.Targets[1].MaxCapacity = 1
-				if err := h.store.SaveObserved(ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
+				h.seedObserved(t, ctx, model.ObservedState{SchemaVersion: 1, Pools: []model.PoolObservation{
 					{ID: "org", ScaleSetID: 1, ListenerID: "regular", TotalAssignedJobs: 1, MaxCapacity: 3, DrainServiceCapacity: 3, CapacityAcknowledged: true},
 					{ID: "review", ScaleSetID: 2, ListenerID: "review", MaxCapacity: 1, DrainServiceCapacity: 1, CapacityAcknowledged: true},
-				}}); err != nil {
-					t.Fatal(err)
-				}
+				}})
 				h.runtime.workers = []model.Worker{{ID: "busy", PoolID: "org", State: model.WorkerBusy}}
 				h.scaleSets.Stats["statistics:1"] = scaleset.Statistics{TotalAssignedJobs: 2}
 				h.scaleSets.Stats["statistics:2"] = scaleset.Statistics{TotalAssignedJobs: 1}
