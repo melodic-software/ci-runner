@@ -1,6 +1,12 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "extends": ["./.github/standards/biome/biome.json"],
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
   "files": {
-    "includes": ["**", "!internal/seccomp/moby-default.json"]
+    "includes": ["**/*", "!internal/seccomp/moby-default.json"]
   }
 }
