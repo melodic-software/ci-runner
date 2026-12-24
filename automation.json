@@ -7,7 +7,7 @@
     "tokenBrokerRunner": "ubuntu-slim"
   },
   "checks": {
-    "languages": ["go", "shell", "markdown", "yaml", "javascript"],
+    "languages": ["go", "powershell", "shell", "markdown", "yaml", "javascript"],
     "staticAnalysis": {
       "mode": "enforcing",
       "tools": {
