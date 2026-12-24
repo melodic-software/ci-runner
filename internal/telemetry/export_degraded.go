@@ -16,7 +16,6 @@ import (
 
 const defaultExportDegradedSummaryInterval = 5 * time.Minute
 
-// ExportNoticeKind classifies OTLP export logging events for graceful degradation.
 type ExportNoticeKind int
 
 const (
@@ -26,8 +25,6 @@ const (
 	ExportNoticeOther
 )
 
-// ExportNotice is emitted instead of forwarding every export-cycle failure to the
-// controller log.
 type ExportNotice struct {
 	Kind       ExportNoticeKind
 	Err        error

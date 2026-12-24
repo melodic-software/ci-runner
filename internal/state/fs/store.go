@@ -1,5 +1,3 @@
-// Package statefs provides the durable filesystem implementation of the
-// controller state.Store contract.
 package statefs
 
 import (
@@ -137,10 +135,6 @@ func (s *Store) SaveRestartReceipt(ctx context.Context, value model.RestartRecei
 	return s.save(ctx, restartFilename, value)
 }
 
-// QuarantineObserved preserves the exact corrupt observed.json bytes as a
-// same-volume hard link while leaving the source in place. Leaving the corrupt
-// source until a later successful atomic SaveObserved means a crash can never
-// turn recovery into an unsafe "state missing" startup.
 func (s *Store) QuarantineObserved(ctx context.Context) error {
 	return s.withLock(ctx, s.quarantineObservedLocked)
 }

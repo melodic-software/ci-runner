@@ -15,7 +15,6 @@ import (
 
 var inFlightTempPattern = regexp.MustCompile(`^\.ci-runner-(?:log|diag|resources)-.*\.tmp$`)
 
-// ArtifactFileClass is the disk-vs-catalog classification for one artifact path.
 type ArtifactFileClass string
 
 const (
@@ -25,7 +24,6 @@ const (
 	ArtifactUnreferencedWithinCutoff ArtifactFileClass = "unreferenced-and-within-cutoff"
 )
 
-// ArtifactAuditFile reports one catalog path or on-disk artifact entry.
 type ArtifactAuditFile struct {
 	Path              string            `json:"path"`
 	SizeBytes         uint64            `json:"sizeBytes"`
@@ -34,7 +32,6 @@ type ArtifactAuditFile struct {
 	ModifiedAt        time.Time         `json:"modifiedAt,omitempty"`
 }
 
-// ArtifactAuditDirectory summarizes one configured artifact root.
 type ArtifactAuditDirectory struct {
 	Directory    string                       `json:"directory"`
 	TotalBytes   uint64                       `json:"totalBytes"`
@@ -43,15 +40,12 @@ type ArtifactAuditDirectory struct {
 	Files        []ArtifactAuditFile          `json:"files"`
 }
 
-// TombstonedAdoptedContainer reports a live inventory entry whose pool/runner
-// key is frozen in the catalog.
 type TombstonedAdoptedContainer struct {
 	ContainerID string `json:"containerId"`
 	PoolID      string `json:"poolId"`
 	RunnerName  string `json:"runnerName"`
 }
 
-// ArtifactAuditReport is the read-only disk-vs-catalog audit result.
 type ArtifactAuditReport struct {
 	RetentionCutoff      time.Time                    `json:"retentionCutoff"`
 	CatalogAvailable     bool                         `json:"catalogAvailable"`
@@ -66,7 +60,6 @@ type ArtifactAuditReport struct {
 	TombstonedAdopted    []TombstonedAdoptedContainer `json:"tombstonedAdopted,omitempty"`
 }
 
-// ArtifactPurgeResult reports reference-based purge actions.
 type ArtifactPurgeResult struct {
 	DryRun      bool                `json:"dryRun"`
 	Deleted     []ArtifactAuditFile `json:"deleted"`

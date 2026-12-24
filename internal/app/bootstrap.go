@@ -21,8 +21,6 @@ import (
 	statefs "github.com/melodic-software/ci-runner/internal/state/fs"
 )
 
-// RunMain loads the one canonical host configuration and builds the concrete
-// local adapters used by the interactive and automation command surfaces.
 func RunMain(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) > 0 && args[0] == "release" {
 		return runReleaseCommand(args[1:], out, errOut)

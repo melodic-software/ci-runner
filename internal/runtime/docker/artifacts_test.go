@@ -406,8 +406,6 @@ func TestCleanupDerivesAndRemovesResourceSidecarWithoutIndexField(t *testing.T) 
 	}
 }
 
-// An absent catalog is the state that strands the most orphans, so it is the
-// worst state in which to skip the only lane that can reclaim them.
 func TestCleanupSweepsOrphansWhenTheCatalogIsAbsent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -426,8 +424,6 @@ func TestCleanupSweepsOrphansWhenTheCatalogIsAbsent(t *testing.T) {
 	}
 }
 
-// The mtime floor is the only thing protecting a live worker's in-flight bytes
-// in the orphan lane, and it must still apply when no catalog is present.
 func TestCleanupWithoutACatalogStillHonorsTheRetentionFloor(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -447,8 +443,6 @@ func TestCleanupWithoutACatalogStillHonorsTheRetentionFloor(t *testing.T) {
 	}
 }
 
-// A load that failed for any reason other than absence proves nothing about
-// what is referenced, so no deletion is safe.
 func TestCleanupDeletesNothingWhenTheCatalogCannotBeRead(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

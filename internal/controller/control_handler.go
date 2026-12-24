@@ -19,9 +19,6 @@ type ShutdownSignal struct {
 	Restart   bool
 }
 
-// ControlHandler bridges the authenticated local transport to the reconciler.
-// Shutdown is two-phase: Handle reserves the transition; CommitShutdown starts
-// it only after the server has flushed the acceptance response.
 type ControlHandler struct {
 	reconciler *Reconciler
 	processID  uint32
@@ -166,9 +163,6 @@ func (h *ControlHandler) CommitShutdown(requestID string) {
 	h.shutdown <- signal
 }
 
-// AbortShutdown releases only an uncommitted reservation for the exact
-// request whose acceptance response could not be flushed. A committed drain is
-// irreversible through this path.
 func (h *ControlHandler) AbortShutdown(requestID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

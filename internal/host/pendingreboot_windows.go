@@ -9,11 +9,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// ProbePendingReboot reads the three pending-reboot signals without elevation:
-// the Component Based Servicing RebootPending key, the Session Manager pending
-// file-rename operations, and the Windows Update Auto Update RebootRequired
-// key. Signals that fired are reported even when another signal's read failed,
-// so a partial registry problem cannot hide a pending reboot.
 func ProbePendingReboot() (PendingReboot, error) {
 	var result PendingReboot
 	var problems []error

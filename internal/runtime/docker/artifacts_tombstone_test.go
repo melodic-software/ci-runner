@@ -244,7 +244,6 @@ type savesACL struct {
 	saves          int
 }
 
-// Harden counts index saves: the store secures the state directory once per save.
 func (a *savesACL) Harden(path string) error {
 	if path == a.stateDirectory {
 		a.saves++

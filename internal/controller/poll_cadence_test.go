@@ -894,8 +894,6 @@ func (r *checkpointParkingRecorder) release() {
 	r.releases.Do(func() { close(r.released) })
 }
 
-// The long-poll checkpoint is the second observed-state writer, so the reason has to survive
-// it as well as a full reconcile.
 func TestPollCheckpointCarriesTheQuiesceReason(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -17,10 +17,6 @@ const (
 	assignTimesSchemaVersion = 1
 )
 
-// AssignTimesCatalog stores GitHub runner-assignment timestamps beside
-// jobs.json. Schema-version-1 job records stay rollback-readable by older
-// controllers that decode with DisallowUnknownFields; this sidecar is ignored
-// by those releases and hydrated only by readers that know it.
 type AssignTimesCatalog struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	Entries       []AssignTimeEntry `json:"entries"`

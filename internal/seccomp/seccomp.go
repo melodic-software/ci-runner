@@ -1,5 +1,3 @@
-// Package seccomp holds the named seccomp profiles a target may select for its
-// workers. Only these embedded profiles exist; a host config cannot name a path.
 package seccomp
 
 import (
@@ -9,15 +7,9 @@ import (
 	"slices"
 )
 
-// UserNS is the moby default profile plus rules that let a process without
-// CAP_SYS_ADMIN call clone and unshare when the flags include CLONE_NEWUSER,
-// unshare when they include CLONE_NEWPID|CLONE_NEWNS, and call mount, umount2
-// and pivot_root, which bubblewrap and sandbox-runtime's apply-seccomp need.
 const UserNS = "userns"
 
-// MobyDefaultBlobSHA is the git blob SHA of moby-default.json, which is
-// github.com/moby/profiles seccomp/default.json at tag seccomp/v0.2.3, the
-// version Docker Engine v29.8.2 vendors as its built-in profile.
+// https://github.com/moby/profiles/blob/seccomp/v0.2.3/seccomp/default.json
 const MobyDefaultBlobSHA = "ea5a494afb8d64898fa0f4f47ae0c4f5ba9cbbc9"
 
 //go:embed moby-default.json
@@ -62,13 +54,10 @@ var userNSRules = []map[string]any{
 	},
 }
 
-// Names lists every profile a target may select.
 func Names() []string { return []string{UserNS} }
 
-// Valid reports whether name is a known profile.
 func Valid(name string) bool { return slices.Contains(Names(), name) }
 
-// Profile returns the compact JSON for a named profile.
 func Profile(name string) ([]byte, error) {
 	if name != UserNS {
 		return nil, fmt.Errorf("unknown seccomp profile %q", name)

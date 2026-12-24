@@ -1,5 +1,3 @@
-// Package docker is the sole worker-container lifecycle implementation. It
-// uses the official Moby Docker Engine client and exposes controller ports only.
 package docker
 
 import (
@@ -52,8 +50,6 @@ var errWorkerStateUnavailable = errors.New("worker state unavailable")
 
 var digestPinnedImage = regexp.MustCompile(`^[^\s@]+(?::[^\s@]+)?@sha256:[0-9a-f]{64}$`)
 
-// Engine is a narrow seam over the official Moby client for deterministic
-// tests. *client.Client structurally implements it.
 type Engine interface {
 	ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	ImagePull(context.Context, string, client.ImagePullOptions) (client.ImagePullResponse, error)
@@ -173,9 +169,6 @@ func New(engine Engine, options Options) (*Runtime, error) {
 	}, nil
 }
 
-// NewLocal creates a client for the platform's fixed local Docker Engine
-// endpoint. Environment overrides are intentionally ignored: forwarding a JIT
-// configuration to an arbitrary DOCKER_HOST would cross the host boundary.
 func NewLocal(options Options) (*Runtime, error) {
 	apiClient, err := newLocalClient(options.ControllerVersion)
 	if err != nil {
@@ -190,9 +183,6 @@ func NewLocal(options Options) (*Runtime, error) {
 	return runtime, nil
 }
 
-// ProbeLocal inspects only Docker Desktop's fixed local Engine endpoint. It
-// intentionally ignores DOCKER_HOST and related environment overrides so a
-// health check cannot silently validate a remote daemon.
 func ProbeLocal(ctx context.Context, controllerVersion string) (string, string, error) {
 	apiClient, err := newLocalClient(controllerVersion)
 	if err != nil {
@@ -209,9 +199,6 @@ func ProbeLocal(ctx context.Context, controllerVersion string) (string, string, 
 	return result.Info.OSType, result.Info.Architecture, validateEngineInfo(result.Info.OSType, result.Info.Architecture)
 }
 
-// InventoryLocalArtifacts returns only managed containers belonging to this
-// host from Docker Desktop's fixed local endpoint. It is used by the explicit
-// retention command so live and exited retry sources are never deleted.
 func InventoryLocalArtifacts(ctx context.Context, controllerVersion, hostID string) ([]ArtifactMetadata, error) {
 	if strings.TrimSpace(hostID) == "" {
 		return nil, errors.New("host ID is required for local Docker inventory")

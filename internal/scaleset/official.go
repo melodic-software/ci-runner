@@ -45,14 +45,9 @@ type JobEventBatch struct {
 
 type JobEventSink interface {
 	JobStarted(context.Context, string, string, string, time.Time) error
-	// JobCompleted receives only completions with an exact runner identity.
-	// Valid canceled-before-assignment events are not runner-indexable and are
-	// acknowledged without calling this method.
 	JobCompleted(context.Context, JobCompletion) error
 }
 
-// BatchJobEventSink is an optional extension of JobEventSink that persists all
-// lifecycle events from one message under a single store transaction.
 type BatchJobEventSink interface {
 	RecordBatch(context.Context, JobEventBatch) error
 }
@@ -67,9 +62,6 @@ func (DiscardJobEventSink) JobCompleted(context.Context, JobCompletion) error {
 }
 
 type JobEventObserver interface {
-	// Observations are best-effort telemetry after lifecycle validation,
-	// durable persistence, and successful message acknowledgement. They must
-	// not influence job acquisition.
 	ObserveJobStarted(context.Context, string, time.Duration)
 	ObserveJobCompleted(context.Context, string, string, bool)
 }
@@ -79,8 +71,6 @@ type DiscardJobEventObserver struct{}
 func (DiscardJobEventObserver) ObserveJobStarted(context.Context, string, time.Duration)  {}
 func (DiscardJobEventObserver) ObserveJobCompleted(context.Context, string, string, bool) {}
 
-// OfficialOptions contains only controller identity and transport policy.
-// Credentials are fetched by SecretID from SecretStore and remain in memory.
 type OfficialOptions struct {
 	HostID         string
 	Version        string
@@ -483,8 +473,6 @@ func (c *OfficialClient) ActiveJob(poolID, runnerName string) (string, bool) {
 	return jobID, ok
 }
 
-// Close deletes message sessions only. It deliberately preserves scale sets;
-// permanent uninstall must call DeleteScaleSet explicitly.
 func (c *OfficialClient) Close(ctx context.Context) error {
 	c.mu.RLock()
 	targets := slices.Collect(maps.Values(c.targets))
@@ -757,7 +745,6 @@ type requestTimeoutClient struct{ *http.Client }
 
 type officialAPIWrapper struct{ *actionsscale.Client }
 
-// MessageSession inherits the parent client's HTTP client and disabled retries.
 func (c *officialAPIWrapper) MessageSession(ctx context.Context, scaleSetID int, owner string) (officialSession, error) {
 	return c.MessageSessionClient(ctx, scaleSetID, owner)
 }

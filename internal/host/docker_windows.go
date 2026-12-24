@@ -80,14 +80,7 @@ func newLocalEngineClient() (engineClient, error) {
 	return client.New(client.WithHost(localDockerEngineHost), client.WithUserAgent("ci-runner-host"))
 }
 
-// DockerEngineInspector answers factual questions about the local Docker
-// Engine API via the official Moby SDK client, opened per call and closed
-// before returning -- the same lifecycle internal/runtime/docker's
-// newLocalClient callers use.
 type DockerEngineInspector struct {
-	// NewClient constructs an engine client for a single call. Tests
-	// substitute a fake; nil uses the real local Moby client pinned to
-	// localDockerEngineHost.
 	NewClient func() (engineClient, error)
 }
 

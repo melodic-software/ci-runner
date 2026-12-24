@@ -33,9 +33,6 @@ type AccessController interface {
 	Verify(string) error
 }
 
-// LockScope returns the platform-locker scope dedicated to the durable job
-// index inside stateDirectory so jobs.json writes do not serialize against
-// observed.json and desired.json checkpoints in the same directory.
 func LockScope(stateDirectory string) string {
 	return filepath.Join(filepath.Clean(stateDirectory), jobsFilename)
 }
@@ -142,8 +139,6 @@ func (s *FileStore) ActiveJob(ctx context.Context, poolID, runnerName string) (s
 	return jobID, active, nil
 }
 
-// ActiveJob reports the job a runner's live record holds and whether that
-// job is still running.
 func (c Catalog) ActiveJob(poolID, runnerName string) (string, bool) {
 	if poolID == "" || runnerName == "" {
 		return "", false
@@ -165,9 +160,6 @@ func (s *FileStore) Upsert(ctx context.Context, patch Patch) (Record, error) {
 	return records[0], nil
 }
 
-// UpsertMany applies every patch under one lock and at most one save. A patch
-// that fails to merge is skipped so it cannot block the rest; its error is
-// returned alongside the saved results.
 func (s *FileStore) UpsertMany(ctx context.Context, patches []Patch) (results []Record, resultErr error) {
 	unlock, err := s.locker.Lock(ctx)
 	if err != nil {
@@ -265,9 +257,6 @@ func readCatalogBytes(path string) (contents []byte, resultErr error) {
 	return contents, nil
 }
 
-// DecodeCatalog strictly decodes one jobs.json document and validates it,
-// enforcing the load safety limit. It performs no locking and no
-// assign-times hydration.
 func DecodeCatalog(contents []byte) (Catalog, error) {
 	if len(contents) > maximumJobStateLoad {
 		return Catalog{}, fmt.Errorf("jobs.json exceeds the %d-byte load safety limit", maximumJobStateLoad)
@@ -426,13 +415,6 @@ func terminalTime(record Record) time.Time {
 	return record.CompletedAt
 }
 
-// CompactableUnderCapacityPressure reports whether a save that breaches
-// the save cap may reclaim the record: tombstoned records (tier 1)
-// and closed terminal records that are not still the durable active-job
-// mapping (tier 2). A finalized record whose job completion has not arrived
-// yet is still the mapping ActiveJob and worker enrichment rely on; evicting
-// it would unmark a busy worker until the event lands. Records outside this
-// predicate are the only ones that can permanently wedge index writes.
 func CompactableUnderCapacityPressure(record Record) bool {
 	if record.TombstonedAt != nil {
 		return true

@@ -7,16 +7,10 @@ import (
 	"github.com/melodic-software/ci-runner/internal/childprocess"
 )
 
-// CommandRunner is the process boundary used by host adapters. Keeping it
-// narrow makes command construction and failure handling independently
-// testable without starting Docker Desktop or WSL.
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
-// ExecCommandRunner executes a process directly, without an intermediate
-// shell. None of the host lifecycle adapters pass credentials on command
-// lines.
 type ExecCommandRunner struct{}
 
 func (ExecCommandRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {

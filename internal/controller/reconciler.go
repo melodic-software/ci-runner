@@ -31,26 +31,18 @@ var (
 )
 
 type Dependencies struct {
-	ScaleSets ScaleSetClient
-	Workers   WorkerRuntime
-	Desktop   DesktopManager
-	Power     PowerMonitor
-	Resources ResourceMonitor
-	State     StateStore
-	Jobs      ActiveJobLookup
-	Logs      LogSink
-	Telemetry telemetry.Recorder
-	// EngineMemory cross-checks a configured worker memory budget against the
-	// engine VM's real total memory. Optional: absent, the budget is trusted
-	// as configured.
+	ScaleSets    ScaleSetClient
+	Workers      WorkerRuntime
+	Desktop      DesktopManager
+	Power        PowerMonitor
+	Resources    ResourceMonitor
+	State        StateStore
+	Jobs         ActiveJobLookup
+	Logs         LogSink
+	Telemetry    telemetry.Recorder
 	EngineMemory EngineMemoryProbe
-	// Presence feeds resources.interactiveMaximumConcurrentWorkers. Optional:
-	// absent or failing, the host counts as unattended and keeps its full cap.
-	Presence PresenceMonitor
-	// ACL hardens goroutine dumps to the private runtime ACL that doctor
-	// verifies on every diagnostics entry. Optional: absent, dumps keep the
-	// directory's inherited ACL.
-	ACL Hardener
+	Presence     PresenceMonitor
+	ACL          Hardener
 }
 
 type drainLimit struct {
@@ -108,14 +100,7 @@ type ReconcileResult struct {
 	Plan               Plan
 	CheckpointAge      time.Duration
 	CheckpointAgeValid bool
-	// NewWorkBlocked reports that this step failed in a way that blocks all
-	// new work: a failed resource, worker-inventory, desktop, power, or
-	// job-index observation, or an unreadable desired state (which forces
-	// every listener to zero) — as opposed to a per-target error that leaves
-	// the remaining pools reconciling. The persistent-failure escalation in
-	// the controller loop keys off this so a single misconfigured target can
-	// never consume the scheduled task's bounded restart budget.
-	NewWorkBlocked bool
+	NewWorkBlocked     bool
 }
 
 func NewReconciler(cfg config.Config, version string, deps Dependencies) (*Reconciler, error) {
@@ -174,16 +159,6 @@ func (r *Reconciler) setWatchIntervalForTest(interval time.Duration) error {
 	return nil
 }
 
-// EffectiveMaximumConcurrentWorkers reports the host-wide worker cap the next
-// Step's BuildPlan will apply, honoring any active
-// Desired.TemporaryCapacityOverride. internal/app's per-step watchdog budget
-// calls this before starting each Step so a legitimate temporary scale-up
-// widens the JIT-start portion of the budget instead of tripping the watchdog
-// on a policy-compliant burst reconcile. A desired-state read failure fails
-// safe to the static configured cap -- the same value step() itself falls
-// back to when it cannot load desired state -- rather than assuming an
-// override might be in effect that cannot be verified. The interactive cap
-// only lowers this, so the budget stays an upper bound without it.
 func (r *Reconciler) EffectiveMaximumConcurrentWorkers(ctx context.Context) int {
 	desired, err := r.deps.State.LoadDesired(ctx)
 	if err != nil {
@@ -203,8 +178,6 @@ func (r *Reconciler) readInputIdle() *time.Duration {
 	return &idle
 }
 
-// Step performs one serialized reconciliation. Polling scale-set statistics
-// (and therefore advertising capacity) happens before any idle worker removal.
 func (r *Reconciler) Step(ctx context.Context) (result ReconcileResult, resultErr error) {
 	r.stepMu.Lock()
 	defer r.stepMu.Unlock()
@@ -1658,30 +1631,8 @@ func availableAfterMemoryReservation(available, reserved uint64) uint64 {
 	return available - reserved
 }
 
-// ObservedPersistTimeout bounds a single detached observed-state write. It is
-// deliberately longer than diagnosticLogWriteTimeout: this write must first
-// acquire the very state lock whose contention is the failure being recorded,
-// where a log write contends with nothing.
 const ObservedPersistTimeout = 5 * time.Second
 
-// StepDetachedPersistDrain bounds the total time one cancelled Step can spend
-// finishing detached observed-state writes while it still holds stepMu.
-// internal/app's reconcileStepDrainGrace budgets it, because these writes
-// ignore cycle cancellation by design and so keep running after the watchdog
-// cancels; a grace that did not cover them would declare the Step abandoned
-// for completing writes that were going to return at their own deadlines.
-//
-// Three such writes can run in series on one Step's unwind, and each takes the
-// state lock, so a wedged lock costs every one of them its full bound:
-//
-//   - step's pre-poll checkpoint, written when any pool is ready;
-//   - one cadence checkpoint -- watchPollCadence returns at its next ctx.Done()
-//     select, so at most one write survives cancellation, and step joins that
-//     goroutine on pollWatchDone before it continues, making the write serial
-//     with the two around it rather than concurrent;
-//   - step's closing observed-state write.
-//
-// A new detached persist call site therefore has to raise this count.
 const StepDetachedPersistDrain = 3 * ObservedPersistTimeout
 
 func (r *Reconciler) persistObserved(ctx context.Context, observed model.ObservedState) error {

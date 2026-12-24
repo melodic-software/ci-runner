@@ -1,5 +1,3 @@
-// Package jobindex defines the durable, exact mapping between GitHub job
-// lifecycle events and controller-owned worker artifacts.
 package jobindex
 
 import (
@@ -27,30 +25,23 @@ type Catalog struct {
 }
 
 type Record struct {
-	PoolID            string    `json:"poolId"`
-	RunnerName        string    `json:"runnerName"`
-	ContainerID       string    `json:"containerId,omitempty"`
-	JobID             string    `json:"jobId,omitempty"`
-	Result            string    `json:"result,omitempty"`
-	LogPath           string    `json:"logPath,omitempty"`
-	DiagnosticPath    string    `json:"diagnosticPath,omitempty"`
-	ArtifactStartedAt time.Time `json:"artifactStartedAt,omitempty"`
-	// RunnerAssignedAt is hydrated from the runner-assign-times sidecar. It must
-	// not appear in jobs.json: schemaVersion 1 stays strictly readable by older
-	// controllers that decode with DisallowUnknownFields.
-	RunnerAssignedAt *time.Time `json:"-"`
-	JobStartedAt     time.Time  `json:"jobStartedAt,omitempty"`
-	CompletedAt      time.Time  `json:"completedAt,omitempty"`
-	FinalizedAt      time.Time  `json:"finalizedAt,omitempty"`
-	UpdatedAt        time.Time  `json:"updatedAt"`
-	Open             bool       `json:"open"`
-	TombstonedAt     *time.Time `json:"tombstonedAt,omitempty"`
+	PoolID            string     `json:"poolId"`
+	RunnerName        string     `json:"runnerName"`
+	ContainerID       string     `json:"containerId,omitempty"`
+	JobID             string     `json:"jobId,omitempty"`
+	Result            string     `json:"result,omitempty"`
+	LogPath           string     `json:"logPath,omitempty"`
+	DiagnosticPath    string     `json:"diagnosticPath,omitempty"`
+	ArtifactStartedAt time.Time  `json:"artifactStartedAt,omitempty"`
+	RunnerAssignedAt  *time.Time `json:"-"`
+	JobStartedAt      time.Time  `json:"jobStartedAt,omitempty"`
+	CompletedAt       time.Time  `json:"completedAt,omitempty"`
+	FinalizedAt       time.Time  `json:"finalizedAt,omitempty"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+	Open              bool       `json:"open"`
+	TombstonedAt      *time.Time `json:"tombstonedAt,omitempty"`
 }
 
-// Succeeded reports whether the record carries an explicit successful job
-// completion result. Empty, failed, canceled, or unknown results return false
-// so retention eviction treats only confirmed successes as lower-priority
-// diagnostic evidence.
 func (r Record) Succeeded() bool {
 	switch strings.ToLower(strings.TrimSpace(r.Result)) {
 	case "succeeded", "success":
@@ -183,9 +174,6 @@ func Validate(catalog Catalog) error {
 	return nil
 }
 
-// ResourceEvidencePath derives the terminal resource sidecar path without
-// extending the schemaVersion 1 job record. Older controllers use strict JSON
-// decoding, so adding an indexed field would make their rollback fail closed.
 func ResourceEvidencePath(record Record) (string, error) {
 	if record.DiagnosticPath == "" {
 		return "", nil

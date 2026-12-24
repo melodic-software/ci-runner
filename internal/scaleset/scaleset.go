@@ -1,7 +1,3 @@
-// Package scaleset defines the platform-neutral boundary to GitHub's official
-// Runner Scale Set Client. The live adapter owns authentication and message
-// sessions; controller policy sees only identities, aggregate statistics, and
-// one-job JIT configurations.
 package scaleset
 
 import (
@@ -22,8 +18,6 @@ type Definition struct {
 	Labels         []string
 }
 
-// Identity is persistent per physical host and target. Two controllers must
-// never share either ScaleSetID or ListenerID.
 type Identity struct {
 	ScaleSetID int64
 	ListenerID string
@@ -35,8 +29,6 @@ type Statistics struct {
 
 var ErrStatisticsStale = errors.New("no fresh statistics after an unacknowledged message")
 
-// SecretMaterial contains an in-memory PEM credential loaded from a native
-// secret store. Formatting always redacts it and Reveal returns a copy.
 type SecretMaterial struct{ value []byte }
 
 func NewSecretMaterial(value []byte) SecretMaterial {
@@ -53,14 +45,10 @@ type SecretStore interface {
 	PrivateKey(context.Context, string) (SecretMaterial, error)
 }
 
-// JobLookup exposes acknowledged listener lifecycle events without coupling the
-// controller to the official client's wire message types.
 type JobLookup interface {
 	ActiveJob(poolID, runnerName string) (string, bool)
 }
 
-// JITConfig intentionally has no exported secret-bearing field and redacts all
-// common formatting paths. Reveal returns a copy for the WorkerRuntime boundary.
 type JITConfig struct {
 	encoded  []byte
 	runnerID int64
@@ -80,21 +68,10 @@ func (j JITConfig) Reveal() []byte  { return append([]byte(nil), j.encoded...) }
 func (j JITConfig) RunnerID() int64 { return j.runnerID }
 
 type Client interface {
-	// Ensure verifies or creates this host's scale set and message listener.
-	// previous is nil on first boot and otherwise contains persisted identity.
 	Ensure(context.Context, Definition, *Identity) (Identity, error)
-	// Statistics reports maxCapacity on every listener poll and returns the
-	// authoritative TotalAssignedJobs value from GitHub.
 	Statistics(context.Context, Identity, int) (Statistics, error)
-	// CreateJITConfig returns one ephemeral, one-job runner configuration.
 	CreateJITConfig(context.Context, Identity, string) (JITConfig, error)
-	// RunnerRegistered authoritatively verifies that the exact runner still
-	// exists in its configured scale set. A clean false result means GitHub has
-	// removed the one-job registration; transport and identity failures are
-	// returned as errors and must fail lifecycle cleanup closed.
 	RunnerRegistered(context.Context, string, int64, string) (bool, error)
-	// RemoveRunner deregisters an exact runner only after controller policy has
-	// quiesced its pool and ruled out assigned/active work.
 	RemoveRunner(context.Context, string, int64) error
 }
 

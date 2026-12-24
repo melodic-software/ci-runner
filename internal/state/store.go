@@ -1,5 +1,3 @@
-// Package state defines persistence for desired and observed controller state.
-// Atomic file replacement and the Windows mutex are adapter responsibilities.
 package state
 
 import (
@@ -11,11 +9,7 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("state not found")
-	// ErrCorruptObserved marks observed.json bytes that failed decode or
-	// validation. Transient lock, open, read, and close failures are returned
-	// without this sentinel so callers can retry without quarantining a valid
-	// file.
+	ErrNotFound        = errors.New("state not found")
 	ErrCorruptObserved = errors.New("observed state is corrupt")
 )
 
@@ -26,9 +20,6 @@ type Store interface {
 	SaveObserved(context.Context, model.ObservedState) error
 }
 
-// MemoryStore is a concurrency-safe fake for unit tests and embedding. Values
-// are cloned on both read and write so callers cannot race through shared slices
-// or pointer fields.
 type MemoryStore struct {
 	mu          sync.RWMutex
 	desired     model.DesiredState

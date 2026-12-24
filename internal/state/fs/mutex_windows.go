@@ -61,10 +61,6 @@ func NewPlatformLocker(scope string) (Locker, error) {
 	return &WindowsMutex{name: name, sid: current.Uid, local: local}, nil
 }
 
-// Lock passes through two waits with different holder classes: first the
-// in-process token shared by every locker on this scope, then the named Win32
-// mutex shared with every other process on this host. Each stage times itself
-// and attributes its own failure so the wait that actually blocked is named.
 func (m *WindowsMutex) Lock(ctx context.Context) (func() error, error) {
 	tokenWaitStarted := time.Now()
 	select {

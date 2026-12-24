@@ -51,8 +51,6 @@ type ArtifactPolicy struct {
 	CleanupEvery               time.Duration
 }
 
-// ArtifactSink receives streams copied out of the worker. Implementations must
-// not be exposed to the worker through a bind mount.
 type ArtifactSink interface {
 	OpenLog(context.Context, ArtifactMetadata) (io.WriteCloser, error)
 	WriteDiagnostics(context.Context, ArtifactMetadata, io.Reader) error
@@ -61,10 +59,6 @@ type ArtifactSink interface {
 	AdoptAndCleanup(context.Context, []ArtifactMetadata) error
 }
 
-// FileArtifactSink stores controller-owned worker stdout, compressed _diag
-// archives, and validated terminal resource evidence. One diagnostics policy
-// governs all classes and the durable job catalog is updated atomically as
-// either GitHub events or artifacts arrive.
 type FileArtifactSink struct {
 	logDirectory        string
 	diagnosticDirectory string
@@ -321,9 +315,6 @@ func (s *FileArtifactSink) AdoptAndCleanup(ctx context.Context, adopted []Artifa
 	return err
 }
 
-// CleanupNow is the explicit operator retention escape hatch. Callers must
-// provide a fresh fixed-endpoint Docker inventory; all listed containers are
-// durably marked open and excluded before cleanup begins.
 func (s *FileArtifactSink) CleanupNow(ctx context.Context, adopted []ArtifactMetadata) error {
 	adoptedIDs, now, err := s.adoptInventory(ctx, adopted)
 	if err != nil {
