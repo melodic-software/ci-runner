@@ -87,12 +87,13 @@ test("pr-run-checks-go uses the exact reusable caller contract", () => {
   );
 });
 
-test("run-checks audits the workflow files", () => {
+test("run-checks leaves the shared workflow audit on", () => {
   const block = jobBlock(workflowSource("pr-require-checks.yml"), "run-checks");
-  assert.equal(
-    nestedMapping(block, "with")["run-zizmor"],
-    "true",
-    "job run-checks in .github/workflows/pr-require-checks.yml must pass `run-zizmor: true`, because no other job runs zizmor, the actions.lock check, the workflow schemas and the workflow policies. Fix: restore the line and correct what the audit reports. Not a fix: editing this test.",
+  const options = nestedMapping(block, "with")["options-json"] ?? "";
+  assert.doesNotMatch(
+    options,
+    /"zizmor":/u,
+    "options-json of job run-checks in .github/workflows/pr-require-checks.yml must not set `zizmor`: the shared default turns it on, and no other job runs zizmor, the actions.lock check, the workflow schemas and the workflow policies. Fix: delete the key and correct what the audit reports. Not a fix: editing this test.",
   );
 });
 
