@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s inherit_errexit
 
 version_owner="https://raw.githubusercontent.com/melodic-software/ci-workflows/main/.github/actions/install-golangci-lint/action.yml"
 
